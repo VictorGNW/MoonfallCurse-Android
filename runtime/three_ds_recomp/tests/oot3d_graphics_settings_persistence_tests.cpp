@@ -1564,7 +1564,7 @@ TEST(Oot3dGraphicsSettingsPersistence, EnhancedForMobileUsesTheMobileProfile) {
     EXPECT_EQ(ScaleRenderExtent({1920, 1080}, ResolveInternalResolutionScale(mobile, false)).Height, 864U);
     EXPECT_EQ(mobile.AntiAliasing, AntiAliasingMode::Smaa1x);
     EXPECT_EQ(mobile.MsaaSamples, 1U);
-    EXPECT_EQ(mobile.Anisotropy, 8U);
+    EXPECT_EQ(mobile.Anisotropy, 16U);
     EXPECT_EQ(mobile.TextureMipLimit, 4U);
     EXPECT_FLOAT_EQ(mobile.FovMultiplier, 1.10F);
     EXPECT_TRUE(mobile.ExtendedDrawDistance);

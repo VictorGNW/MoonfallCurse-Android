@@ -26,7 +26,7 @@ assets. Flow, signing, audit and qualification: [docs/TRIAEVUM_ANDROID_RELEASE.m
 - The shared application manifest declares the game category for every APK
   variant. Android and the device manufacturer control Game Mode availability.
 - New installations use Enhanced for Mobile with 80% internal render scale,
-  2x visual interpolation, SMAA 1x, 4x anisotropic filtering, 1.10x scene FOV
+  2x visual interpolation, SMAA 1x, 16x anisotropic filtering, 1.10x scene FOV
   and extended draw distance. The preset uses 80% of the desktop grass budget
   and disables screen-space water reflections. SMAA requires renderer support.
   Authentic and Enhanced for Mobile are the two Android presets in F1 and the

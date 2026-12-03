@@ -664,24 +664,26 @@ bool GenerateOot3dPicaFragmentShader(
               "    float footprint = max(delta.x, delta.y);\n"
               "    return footprint > 0.0 ? log2(footprint) : -128.0;\n"
               "}\n";
+    // The fourth LOD uniform lane is unused by the three PICA samplers.
+    // Keep sampling in each slot's function so the NRI path can construct
+    // its combined image/sampler at the texture instruction itself.
     if (integerTexture0) {
         auto samplerState = state;
         if (parametric) samplerState.Textures[0].Enabled = true;
         source << Shadow2dHelpers(samplerState);
-    } else {
-        source << "vec4 pica_sample_texture0(vec2 coord) {\n"
-                  "    float lod = pica_texture_lod(coord, vec2(textureSize(pica_texture0, 0)));\n"
-                  "    return textureLod(pica_texture0, coord, lod + fragment_uniforms.texture_lod_bias[0]);\n"
+    }
+    for (uint32_t slot = integerTexture0 ? 1U : 0U; slot < 3U; ++slot) {
+        const auto sampler = "pica_texture" + std::to_string(slot);
+        source << "vec4 pica_sample_texture" << slot << "(vec2 coord) {\n"
+               << "    float bias = fragment_uniforms.texture_lod_bias[" << slot << "];\n"
+               << "    if ((uint(fragment_uniforms.texture_lod_bias.w) & " << (1U << slot) << "u) != 0u) {\n"
+                  "        float scale = exp2(max(bias, 0.0));\n"
+                  "        return textureGrad(" << sampler << ", coord, dFdx(coord) * scale, dFdy(coord) * scale);\n"
+                  "    }\n"
+                  "    float lod = pica_texture_lod(coord, vec2(textureSize(" << sampler << ", 0)));\n"
+                  "    return textureLod(" << sampler << ", coord, lod + bias);\n"
                   "}\n";
     }
-    source << "vec4 pica_sample_texture1(vec2 coord) {\n"
-              "    float lod = pica_texture_lod(coord, vec2(textureSize(pica_texture1, 0)));\n"
-              "    return textureLod(pica_texture1, coord, lod + fragment_uniforms.texture_lod_bias[1]);\n"
-              "}\n"
-              "vec4 pica_sample_texture2(vec2 coord) {\n"
-              "    float lod = pica_texture_lod(coord, vec2(textureSize(pica_texture2, 0)));\n"
-              "    return textureLod(pica_texture2, coord, lod + fragment_uniforms.texture_lod_bias[2]);\n"
-              "}\n";
     source << ShadowWriteHelpers(state);
     source << procTexSource;
     if (parametric) {

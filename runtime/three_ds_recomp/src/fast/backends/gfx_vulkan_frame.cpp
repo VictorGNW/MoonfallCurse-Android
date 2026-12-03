@@ -17,7 +17,7 @@ bool GfxRenderingAPIVulkan::ApplyPresentationSettings(const Extension::TitlePres
     auto settings = requestedSettings;
 #ifdef __ANDROID__
     // Android presents to the Activity surface only: fullscreen at its size.
-    settings.WindowMode = 1;
+    settings.WindowMode = static_cast<uint8_t>(Extension::WindowMode::Borderless);
     int32_t outputX = 0, outputY = 0;
     mWindowBackend->GetDimensions(&settings.Width, &settings.Height, &outputX, &outputY);
 #else
@@ -34,8 +34,12 @@ bool GfxRenderingAPIVulkan::ApplyPresentationSettings(const Extension::TitlePres
         settings.Height = resolved.Height;
     }
 #endif
-    if (!mInitialized || mFrameActive || settings.WindowMode > 2U ||
-        settings.Width < 320U || settings.Height < 240U) {
+#if defined(__ANDROID__)
+    const bool validExtent = settings.Width > 0 && settings.Height > 0;
+#else
+    const bool validExtent = settings.Width >= 320U && settings.Height >= 240U;
+#endif
+    if (!mInitialized || mFrameActive || settings.WindowMode > 2U || !validExtent) {
         if (error != nullptr) {
             *error =
                 "invalid or unsafe OOT3D presentation-settings transaction";
@@ -104,6 +108,7 @@ bool GfxRenderingAPIVulkan::ApplyPresentationSettings(const Extension::TitlePres
 
     const auto apply = [&](const Extension::TitlePresentationSettingsView& value,
                            bool allowInjectedFailure) {
+#if !defined(__ANDROID__)
         const bool fullscreen = value.WindowMode != 0U;
         const bool borderless = value.WindowMode == 1U;
         const bool currentlyBorderless =
@@ -154,6 +159,7 @@ bool GfxRenderingAPIVulkan::ApplyPresentationSettings(const Extension::TitlePres
             throw std::runtime_error(
                 "SDL rejected the requested fullscreen flavor");
         }
+#endif
         mVsyncEnabled = value.VSync;
         mSwapchainDirty = true;
         RecreateSwapchain();
@@ -463,6 +469,11 @@ void GfxRenderingAPIVulkan::StartFrame() {
         // samplers retire after the frames that may still use them.
         mTextureAnisotropy = anisotropy;
         mTextureMipLimit = graphicsSettings.TextureMipLimit;
+#if defined(__ANDROID__)
+        std::fprintf(stderr, "TRIAEVUM_TEXTURE_FILTERING anisotropy=%.1f mip_levels=%u sampling=%s\n",
+                     mTextureAnisotropy, static_cast<unsigned>(mTextureMipLimit),
+                     mTextureMipLimit != 0U ? "gradients" : "guest");
+#endif
         for (auto& [key, texture] : mNativePicaTextures) {
             if (texture.Sampler != VK_NULL_HANDLE) RecreateSampler(texture);
         }
@@ -516,11 +527,15 @@ void GfxRenderingAPIVulkan::StartFrame() {
         !mNativeFidelityProfile && aaPolicy.TemporalJitter;
     const float requestedInternalResolutionScale = Extension::ResolveInternalResolutionScale(
         graphicsSettings, UpscalerProviderAvailable(graphicsSettings.Upscaler));
-    mPresentationSgsrEdgeDir = !mNativeFidelityProfile && mSgsrEdgeDirSupported &&
-        graphicsSettings.SgsrEdgeDir && !aaPolicy.TemporalJitter && aaPolicy.MsaaSamples == 1U &&
+    mPromoteNativeUiResolution = !mNativeFidelityProfile && mSgsrEdgeDirSupported &&
+        !aaPolicy.TemporalJitter && aaPolicy.MsaaSamples == 1U &&
         !aaPolicy.PresentationUpscaler && requestedInternalResolutionScale < 1.0F;
+    mPresentationSgsrEdgeDir = mPromoteNativeUiResolution && graphicsSettings.SgsrEdgeDir;
+#if !defined(__ANDROID__)
+    mPromoteNativeUiResolution = mPresentationSgsrEdgeDir;
+#endif
     mPresentationWorldSurface = !mNativeFidelityProfile &&
-        (aaPolicy.PresentationWorldSurface || mPresentationSgsrEdgeDir);
+        (aaPolicy.PresentationWorldSurface || mPromoteNativeUiResolution);
     mSceneAntiAliasing = !mNativeFidelityProfile && aaPolicy.SceneAntiAliasing;
     mPresentationUpscaler = !mNativeFidelityProfile && aaPolicy.PresentationUpscaler &&
                             mNativeUiOverlayPass.Available();

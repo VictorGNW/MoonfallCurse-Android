@@ -2,6 +2,7 @@
 #ifdef ENABLE_OOT3D_VULKAN
 #include "gfx_vulkan_pica_internal.h"
 #include "fast/extension/grass_gpu_memory.h"
+#include "oot3d/renderer/azahar_texture_pack.h"
 #include <chrono>
 
 namespace Fast {
@@ -181,6 +182,11 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
         key.MinMipLevel = texture.MinMipLevel;
         key.MaxMipLevel = texture.MaxMipLevel;
         const bool shadow2d = texture.NativeType == 2U;
+#if defined(__ANDROID__)
+        // Keep nearest base-only UI textures and GPU-produced copies on their guest sampling path.
+        key.EnhancedFiltering = mTextureMipLimit == 4U && !shadow2d && texture.CopyReferences.empty() &&
+            (texture.MinLinear || texture.MaxMipLevel > 0U);
+#endif
         if (shadow2d && !texture.CopyReferences.empty()) {
             throw std::runtime_error(
                 "GPU-produced PICA copies require an RGBA sampler, not a packed shadow sampler");
@@ -401,6 +407,12 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                     // the native minification filter inside each.
                     record.SamplerState.MinFilter = NativePicaMinFilter(
                         texture.MinLinear, /*mipLinear=*/true, mipLevels);
+                    record.SamplerState.MinMipLevel = 0U;
+                    record.SamplerState.MaxMipLevel = static_cast<uint8_t>(mipLevels - 1U);
+                }
+                record.EnhancedFiltering = textureKey.EnhancedFiltering;
+                if (record.EnhancedFiltering) {
+                    record.SamplerState.MinFilter = NativePicaMinFilter(true, true, mipLevels);
                     record.SamplerState.MinMipLevel = 0U;
                     record.SamplerState.MaxMipLevel = static_cast<uint8_t>(mipLevels - 1U);
                 }
@@ -717,6 +729,17 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                     return promoted;
                 }
             }
+        }
+        if (key.EnhancedFiltering && mipLevels < 4U) {
+            const uint32_t lastMip = mipLevels - 1U;
+            const uint32_t width = std::max(1U, uploadWidth >> lastMip);
+            const uint32_t height = std::max(1U, uploadHeight >> lastMip);
+            const size_t bytes = static_cast<size_t>(width) * height * 4U;
+            uint32_t generatedLevels = 1U;
+            const auto missingMips = ::Oot3d::Renderer::BuildAzaharReplacementMipChain(
+                std::span<const uint8_t>(pixels).last(bytes), width, height, generatedLevels, 4U - lastMip);
+            pixels.insert(pixels.end(), missingMips.begin(), missingMips.end());
+            mipLevels += generatedLevels - 1U;
         }
         TextureRecord* record = createTexture(
             key, pixels, uploadWidth, uploadHeight, mipLevels, imageFormat,

@@ -550,7 +550,7 @@ struct LoadJob {
 } // namespace
 
 std::vector<uint8_t> BuildAzaharReplacementMipChain(
-    std::span<const uint8_t> rgba8, uint32_t width, uint32_t height, uint32_t& levels) {
+    std::span<const uint8_t> rgba8, uint32_t width, uint32_t height, uint32_t& levels, uint32_t maxLevels) {
     levels = 1U;
     if (width == 0U || height == 0U || rgba8.size() != static_cast<size_t>(width) * height * 4U) return {};
     // sRGB-encoded texels average in linear light; alpha weights the colour
@@ -597,7 +597,7 @@ std::vector<uint8_t> BuildAzaharReplacementMipChain(
     std::vector<uint8_t> previous(rgba8.begin(), rgba8.end());
     uint32_t previousWidth = width, previousHeight = height;
     std::vector<float> alphas;
-    while (previousWidth > 1U || previousHeight > 1U) {
+    while (levels < maxLevels && (previousWidth > 1U || previousHeight > 1U)) {
         const uint32_t levelWidth = std::max(1U, previousWidth / 2U);
         const uint32_t levelHeight = std::max(1U, previousHeight / 2U);
         std::vector<uint8_t> level(static_cast<size_t>(levelWidth) * levelHeight * 4U);

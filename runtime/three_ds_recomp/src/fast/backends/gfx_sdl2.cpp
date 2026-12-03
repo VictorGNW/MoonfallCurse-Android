@@ -228,9 +228,12 @@ GfxWindowBackendSDL2::~GfxWindowBackendSDL2() {
 
 void GfxWindowBackendSDL2::SetFullscreenImpl(bool on, bool call_callback) {
 #ifdef __ANDROID__
-    // The Activity owns the surface; a windowed request would leave it uncovered.
-    on = true;
-#endif
+    (void)on;
+    // Android owns the fullscreen surface. SDL does not select a display mode.
+    mFullScreen = true;
+    if (mOnFullscreenChanged != nullptr && call_callback)
+        mOnFullscreenChanged(true);
+#else
     if (mFullScreen == on) {
         return;
     }
@@ -291,6 +294,7 @@ void GfxWindowBackendSDL2::SetFullscreenImpl(bool on, bool call_callback) {
     if (mOnFullscreenChanged != nullptr && call_callback) {
         mOnFullscreenChanged(on);
     }
+#endif
 }
 
 void GfxWindowBackendSDL2::GetActiveWindowRefreshRate(uint32_t* refresh_rate) {
@@ -538,7 +542,7 @@ void GfxWindowBackendSDL2::Init(const char* gameName, const char* gfxApiName, bo
 #endif
 
 #ifdef __ANDROID__
-    flags |= SDL_WINDOW_FULLSCREEN;
+    flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
     startFullScreen = true;
 #endif
     if (mUsesVulkan) {

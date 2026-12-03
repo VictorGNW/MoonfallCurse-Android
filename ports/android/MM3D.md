@@ -91,8 +91,8 @@ SHA-256 before staging the library. For offline staging, set
 with `-DTRIAEVUM_ANDROID_TURNIP=OFF` omit the loader and driver.
 
 The Android graphics menu offers Off, FXAA and SMAA. Old MSAA and TAA
-selections become FXAA. The texture filtering toggle selects up to 8×
-anisotropy and four existing mip levels when enabled. SGSR remains a separate
+selections become FXAA. The texture filtering toggle selects up to 16×
+anisotropy and up to four mip levels when enabled. SGSR remains a separate
 upscaling option.
 
 For a device comparison, use the same graphics preset and scene with each
@@ -103,8 +103,8 @@ version, GPU and Turnip package version.
 ## Enhanced for Mobile
 
 The revised preset keeps the 2× interpolation option and extended draw
-distance. It selects SMAA 1x with FXAA as a capability fallback, up to 8×
-anisotropy and a four-level sampling limit on the existing mip chain. The
+distance. It selects SMAA 1x with FXAA as a capability fallback, up to 16×
+anisotropy and up to four mip levels, generating missing levels for eligible textures. The
 scene uses 80% of the presentation extent, and Authentic uses 50%.
 Android supplies the fullscreen surface size automatically. The Android host
 config can still set a developer cap with `maximum_surface_short_edge`.

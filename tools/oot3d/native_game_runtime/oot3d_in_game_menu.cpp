@@ -61,6 +61,7 @@ Row Heading(std::string key) {
   return row;
 }
 
+#if !defined(__ANDROID__)
 struct ResolutionPreset {
   const char *Label;
   std::uint32_t Width, Height;
@@ -75,6 +76,7 @@ constexpr std::array<ResolutionPreset, 8> kResolutions{{
     {"2560 x 1440 (1440p)", 2560, 1440},
     {"3840 x 2160 (4K)", 3840, 2160},
 }};
+#endif
 
 // Photo mode free camera speeds (units per second) behind a 1..10 level.
 constexpr std::array<float, 10> kPhotoSpeeds{25.0F, 50.0F, 100.0F, 200.0F, 400.0F,
@@ -407,6 +409,7 @@ void InGameMenu::BuildVideoTab(Menu::Document &document) {
     row.Modified = [this] { return mGraphics.Preset != mBaseline.Preset; };
     tab.Rows.push_back(std::move(row));
   }
+#if !defined(__ANDROID__)
   const auto hostWindow = [this] { return mCapabilities.Has(GraphicsCapability::HostWindowOutput); };
   const auto hostWindowReason = [this] { return mCapabilities.Get(GraphicsCapability::HostWindowOutput).Reason; };
   {
@@ -418,18 +421,21 @@ void InGameMenu::BuildVideoTab(Menu::Document &document) {
     row.UnavailableReason = hostWindowReason();
     tab.Rows.push_back(std::move(row));
   }
+#endif
   tab.Rows.push_back(graphicsChoice(
       "Aspect ratio",
-      "The shape of the picture. A fixed ratio is centred with black bars where the window or the screen is "
-      "wider or taller; in a window it also resizes the window to that shape. Free fills the window as you "
-      "shape it and the whole screen in fullscreen. The scene shows more at the sides as the picture widens, "
-      "never stretched; the HUD keeps its place.",
+      mobile ? "Fixed ratios preserve the picture with black bars if needed. Free fills the screen."
+             : "The shape of the picture. A fixed ratio is centred with black bars where the window or the screen is "
+               "wider or taller; in a window it also resizes the window to that shape. Free fills the window as you "
+               "shape it and the whole screen in fullscreen. The scene shows more at the sides as the picture widens, "
+               "never stretched; the HUD keeps its place.",
       {"Original 3DS (5:3)", "16:9", "21:9", "Free"}, [](const auto &s) { return static_cast<int>(s.Aspect); },
       [](auto &s, int value) {
         s.Aspect = static_cast<Fast::Extension::AspectRatioMode>(value);
         (void)Fast::Extension::SnapWindowedOutputToAspect(s);
       },
       true));
+#if !defined(__ANDROID__)
   {
     Row row;
     row.Key = "Resolution";
@@ -458,6 +464,7 @@ void InGameMenu::BuildVideoTab(Menu::Document &document) {
     row.Modified = [this] { return mGraphics.OutputProvenance == Fast::WindowExtentProvenance::User; };
     tab.Rows.push_back(std::move(row));
   }
+#endif
   tab.Rows.push_back(graphicsToggle(
       "VSync", "Waits for the display refresh: no tearing, a little more latency.",
       [](const auto &s) { return s.VSync; }, [](auto &s, bool value) { s.VSync = value; }, true));
@@ -490,12 +497,14 @@ void InGameMenu::BuildVideoTab(Menu::Document &document) {
   tab.Rows.push_back(Heading("Rendering"));
   {
     Row row;
-    row.Key = "Render scale";
+    row.Key = mobile ? "Internal resolution" : "Render scale";
     row.Kind = RowKind::Number;
-    row.Help = "The scene is rendered at this fraction of the output and scaled. Above 100% it supersamples.";
+    row.Help = mobile
+        ? "Changes the resolution used to draw the scene. Lower values reduce GPU work and the game stays fullscreen."
+        : "The scene is rendered at this fraction of the output and scaled. Above 100% it supersamples.";
     row.Minimum = 50;
     row.Maximum = 200;
-    row.Step = 10;
+    row.Step = mobile ? 5 : 10;
     row.Format = Percent;
     row.Read = [this] { return static_cast<int>(std::lround(mGraphics.InternalResolutionScale * 100.0F)); };
     row.Write = [this](int value) {
@@ -549,10 +558,10 @@ void InGameMenu::BuildVideoTab(Menu::Document &document) {
     sgsr.UnavailableReason = "Requires the Vulkan scene composition path.";
     tab.Rows.push_back(std::move(sgsr));
     tab.Rows.push_back(graphicsToggle(
-        "Texture filtering", "Uses up to 8x anisotropy and four existing mip levels.",
+        "Texture filtering", "Uses up to 16x anisotropy and four mip levels on eligible textures.",
         [](const auto &s) { return s.Anisotropy > 1U || s.TextureMipLimit != 0U; },
         [](auto &s, bool enabled) {
-          s.Anisotropy = enabled ? 8U : 1U;
+          s.Anisotropy = enabled ? 16U : 1U;
           s.TextureMipLimit = enabled ? 4U : 0U;
         }));
   } else {

@@ -3579,13 +3579,11 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
             copyOutput->SceneEffectsResolved = true;
             if (applyBoundaryFxaa)
                 mDiagnostics.RecordBeforeUiAntiAliasing(true, false);
-            if (sgsr) {
-                static bool logged = false;
-                if (!logged) {
-                    std::fprintf(stderr, "TRIAEVUM_SGSR_EDGEDIR result=active source=%ux%u output=%ux%u\n",
-                                 compositionSource->Width, compositionSource->Height, compositionWidth, compositionHeight);
-                    logged = true;
-                }
+            if (outputResolutionUi && mPromoteNativeUiResolution && mLastSgsrComposition != sgsr) {
+                std::fprintf(stderr, "TRIAEVUM_SGSR_EDGEDIR result=%s source=%ux%u output=%ux%u\n",
+                             sgsr ? "active" : "bilinear",
+                             compositionSource->Width, compositionSource->Height, compositionWidth, compositionHeight);
+                mLastSgsrComposition = sgsr;
             }
             mDiagnostics.RecordDisplayEffectGraphExecution(
                 effectExecution.Summary());

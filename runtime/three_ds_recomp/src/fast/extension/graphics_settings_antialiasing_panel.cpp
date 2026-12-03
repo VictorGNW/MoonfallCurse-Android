@@ -94,12 +94,12 @@ bool GraphicsSettingsPanel::DrawAntialiasingSettings(
                                              : "SGSR requires the Vulkan scene composition path.");
     bool filtering = settings.Anisotropy > 1U || settings.TextureMipLimit != 0U;
     if (ImGui::Checkbox("Texture filtering", &filtering)) {
-        settings.Anisotropy = filtering ? 8U : 1U;
+        settings.Anisotropy = filtering ? 16U : 1U;
         settings.TextureMipLimit = filtering ? 4U : 0U;
         changed = true;
     }
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Up to 8x anisotropy and four existing mip levels when enabled.");
+        ImGui::SetTooltip("Up to 16x anisotropy and four mip levels for distant textures.");
 #else
     const char* const anisotropy[] = {"Off", "2x", "4x", "8x", "16x"};
     changed |= SettingsUi::ValidatedCombo<int>(

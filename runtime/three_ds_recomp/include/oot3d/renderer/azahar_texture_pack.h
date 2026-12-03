@@ -88,7 +88,8 @@ struct AzaharTextureReplacement {
 // alpha-tested coverage on every level. `levels` receives the level count
 // including the base.
 [[nodiscard]] std::vector<uint8_t> BuildAzaharReplacementMipChain(
-    std::span<const uint8_t> rgba8, uint32_t width, uint32_t height, uint32_t& levels);
+    std::span<const uint8_t> rgba8, uint32_t width, uint32_t height, uint32_t& levels,
+    uint32_t maxLevels = 32U);
 
 enum class AzaharTextureResolveState : uint8_t {
     Disabled = 0,

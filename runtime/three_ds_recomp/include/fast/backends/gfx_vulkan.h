@@ -412,6 +412,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
         GfxNativeSamplerState SamplerState{};
         GfxNativeSamplerState AppliedSamplerState{};
         bool SamplerStateApplied = false;
+        bool EnhancedFiltering = false;
         bool NriOwnedImage = false;
         // Ownership is explicit, never inferred from ImageLayout: the image is
         // another owner's (a live Shadow2D render target, or an immutable raw
@@ -669,6 +670,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
         uint8_t MinMipLevel = 0;
         uint8_t MaxMipLevel = 0;
         bool CustomReplacement = false;
+        bool EnhancedFiltering = false;
 
         auto operator<=>(const NativePicaTextureKey&) const = default;
     };
@@ -2241,6 +2243,8 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     // the scene it completed (SceneBeforeUi) for it.
     bool mPresentationUpscaler = false;
     bool mPresentationSgsrEdgeDir = false;
+    bool mPromoteNativeUiResolution = false;
+    std::optional<bool> mLastSgsrComposition;
     bool mSgsrEdgeDirSupported = false;
     bool mSgsrFloatSourceSupported = false;
     // The native UI overlay of this frame's upscaled display (reused with it).

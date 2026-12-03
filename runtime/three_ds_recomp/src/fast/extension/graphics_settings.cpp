@@ -211,6 +211,7 @@ bool GraphicsSettingsValidation::Accepted() const {
 GraphicsSettingsService::GraphicsSettingsService(GraphicsSettings initial)
     : mCurrent(std::move(initial)) {
 #if defined(__ANDROID__)
+    mCurrent.Window = kDefaultWindowMode;
     ApplyAndroidEffectsPolicy(mCurrent.Effects);
     if (mCurrent.AntiAliasing == AntiAliasingMode::Msaa || mCurrent.AntiAliasing == AntiAliasingMode::Taa)
         mCurrent.AntiAliasing = AntiAliasingMode::Fxaa;
@@ -235,7 +236,7 @@ GraphicsSettings GraphicsSettingsService::Preset(GraphicsPreset preset) {
         value.AntiAliasing = AntiAliasingMode::Smaa1x;
         value.SgsrEdgeDir = true;
         value.MsaaSamples = 1;
-        value.Anisotropy = 8;
+        value.Anisotropy = 16;
         value.TextureMipLimit = 4;
         value.FovMultiplier = 1.10F;
         value.ExtendedDrawDistance = true;
@@ -376,6 +377,9 @@ GraphicsSettings GraphicsSettingsService::KeepHostOwnedSettings(
 GraphicsSettingsValidation GraphicsSettingsService::Validate(
     GraphicsSettings value, const GraphicsCapabilities& capabilities) {
     GraphicsSettingsValidation result;
+#if defined(__ANDROID__)
+    value.Window = kDefaultWindowMode;
+#endif
     value.OutputWidth = std::max(320U, value.OutputWidth);
     value.OutputHeight = std::max(240U, value.OutputHeight);
     value.RefreshRate = std::clamp(value.RefreshRate, 30U, 1000U);
@@ -956,7 +960,7 @@ GraphicsSettingsValidation GraphicsSettingsService::Validate(
     // Android filter setting. A device without anisotropy still selects mips.
     if (value.Anisotropy == 2U || value.Anisotropy == 4U ||
         value.Anisotropy == 8U || value.Anisotropy == 16U || value.TextureMipLimit != 0U) {
-        value.Anisotropy = capabilities.Has(GraphicsCapability::AnisotropicFiltering) ? 8U : 1U;
+        value.Anisotropy = capabilities.Has(GraphicsCapability::AnisotropicFiltering) ? 16U : 1U;
         value.TextureMipLimit = 4U;
     }
 #endif

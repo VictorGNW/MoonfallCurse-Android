@@ -759,7 +759,12 @@ VkSamplerCreateInfo GfxRenderingAPIVulkan::BuildTextureSamplerInfo(
         std::min(texture.SamplerState.MaxMipLevel, highestUploadedMip));
     // Graphics.Textures.Anisotropy, for linearly minified textures only:
     // a texture the title samples nearest keeps its sharp texels.
-    if (mTextureAnisotropy > 1.0F && samplerInfo.minFilter == VK_FILTER_LINEAR) {
+    const bool eligible = samplerInfo.minFilter == VK_FILTER_LINEAR
+#if defined(__ANDROID__)
+        && texture.EnhancedFiltering
+#endif
+        ;
+    if (eligible && mTextureAnisotropy > 1.0F) {
         samplerInfo.anisotropyEnable = VK_TRUE;
         samplerInfo.maxAnisotropy = mTextureAnisotropy;
     }

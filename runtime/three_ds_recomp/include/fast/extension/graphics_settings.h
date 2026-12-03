@@ -22,6 +22,11 @@ namespace Fast::Extension {
 // in their own order (BuiltInGraphicsPresets).
 enum class GraphicsPreset : uint8_t { Authentic, Enhanced, Toon, Custom, EnhancedForMobile };
 enum class WindowMode : uint8_t { Windowed, Borderless, ExclusiveFullscreen };
+#if defined(__ANDROID__)
+inline constexpr WindowMode kDefaultWindowMode = WindowMode::Borderless;
+#else
+inline constexpr WindowMode kDefaultWindowMode = WindowMode::Windowed;
+#endif
 // The picture's aspect ratio: the original top screen (5:3), 16:9, 21:9 (7:3)
 // or Free (the output's own ratio: the window as the user shapes it, the
 // whole screen in a fullscreen mode).
@@ -374,7 +379,7 @@ struct TexturePackSettings {
 
 struct GraphicsSettings {
     GraphicsPreset Preset = GraphicsPreset::Authentic;
-    WindowMode Window = WindowMode::Windowed;
+    WindowMode Window = kDefaultWindowMode;
     uint32_t DisplayIndex = 0;
     uint32_t OutputWidth = 1280;
     uint32_t OutputHeight = 720;
