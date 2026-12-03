@@ -114,6 +114,8 @@ class InstallerActivity : Activity() {
     private lateinit var hdDownload: Button
     private lateinit var hdImport: Button
     private lateinit var hdApply: Button
+    private lateinit var customTextures: Button
+    private lateinit var customRomfs: Button
     private lateinit var hdPage: Button
     private lateinit var languageButton: Button
     /** The last `ui_pack_status` result; null while unknown. */
@@ -417,6 +419,65 @@ class InstallerActivity : Activity() {
         startActivityForResult(pick, PICK_HD_PACK)
     }
 
+    private fun chooseEnhancement(romfs: Boolean) {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (romfs) R.string.forge_romfs_import else R.string.forge_texture_import)
+            .setMessage(if (romfs) R.string.forge_romfs_description else R.string.forge_texture_description)
+            .setNegativeButton(R.string.forge_cancel, null)
+            .setPositiveButton(R.string.forge_enhancement_choose_zip) { _, _ ->
+                val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                @Suppress("DEPRECATION")
+                startActivityForResult(pick, if (romfs) PICK_CUSTOM_ROMFS else PICK_CUSTOM_TEXTURES)
+            }
+        val data = getExternalFilesDir(null)?.let { File(it, "data/mods/custom-romfs") }
+        if (romfs && data?.isDirectory == true) {
+            dialog.setNeutralButton(R.string.forge_romfs_apply) { _, _ ->
+                maintain(ForgeJob.APPLY_ROMFS, HUD_KEEP, false)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun importEnhancement(uri: Uri, romfs: Boolean) {
+        var applyRomfs = false
+        runJob(getString(R.string.forge_enhancement_importing), "forge-enhancement-import", start = {
+            try {
+                val profile = profileRoot()
+                if (profile == null) {
+                    null
+                } else {
+                    val importRequest = request(if (romfs) "romfs_import" else "texture_import")
+                        .put("package_root", ForgePackage.prepare(this).absolutePath)
+                        .put("android", InstallService.androidTarget(this, profile))
+                        .put("flat_confirmed", !romfs)
+                    val descriptor = contentResolver.openFileDescriptor(uri, "r") ?: error("Missing document")
+                    descriptor.use { importRequest.put("source", JSONObject().put("fd", it.detachFd())) }
+                }
+            } catch (error: Exception) {
+                Log.w(TAG, "Cannot open enhancement archive", error)
+                post(getString(R.string.forge_cannot_open))
+                null
+            }
+        }, onEvent = { event ->
+            when (event.optString("event")) {
+                "succeeded" -> {
+                    val result = event.getJSONObject("result")
+                    applyRomfs = romfs
+                    status.setText(if (romfs) R.string.forge_romfs_imported else R.string.forge_texture_imported)
+                    detail.text = result.opt("settings_error").let { if (it is String) it else "" }
+                }
+                "failed" -> {
+                    status.setText(R.string.forge_enhancement_failed)
+                    detail.text = event.optJSONObject("error")?.optString("message").orEmpty()
+                }
+                "cancelled" -> status.setText(R.string.forge_enhancement_cancelled)
+            }
+        }, then = {
+            if (applyRomfs) maintain(ForgeJob.APPLY_ROMFS, HUD_KEEP, false)
+        })
+    }
+
     private fun openHdPage() {
         val page = hdPage.tag as? String ?: return
         try {
@@ -488,7 +549,13 @@ class InstallerActivity : Activity() {
         val selectedMode = TurnipDriver.mode(this)
         AlertDialog.Builder(this)
             .setTitle(R.string.forge_gpu_driver)
-            .setSingleChoiceItems(modes.map { getString(it.second) }.toTypedArray(),
+            .setSingleChoiceItems(modes.map { (mode, label) ->
+                if (TurnipDriver.hasUnfinishedTrial(this, mode)) {
+                    getString(R.string.forge_turnip_retry, getString(label))
+                } else {
+                    getString(label)
+                }
+            }.toTypedArray(),
                 modes.indexOfFirst { it.first == selectedMode }.coerceAtLeast(0)) { dialog, index ->
                 dialog.dismiss()
                 try {
@@ -518,6 +585,12 @@ class InstallerActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data
+        if (requestCode == PICK_CUSTOM_TEXTURES || requestCode == PICK_CUSTOM_ROMFS) {
+            if (resultCode == RESULT_OK && uri != null) {
+                importEnhancement(uri, requestCode == PICK_CUSTOM_ROMFS)
+            }
+            return
+        }
         if (requestCode == PICK_TURNIP && resultCode == RESULT_OK && uri != null && !importingTurnip) {
             importingTurnip = true
             Thread({
@@ -731,6 +804,7 @@ class InstallerActivity : Activity() {
                         ForgeJob.REFRESH -> R.string.forge_state_updating
                         ForgeJob.REPAIR -> R.string.forge_state_repairing
                         ForgeJob.APPLY_ENHANCEMENTS -> R.string.hd_applying
+                        ForgeJob.APPLY_ROMFS -> R.string.forge_romfs_applying
                         ForgeJob.HD_DOWNLOAD, ForgeJob.HD_IMPORT -> R.string.forge_state_hd_working
                         else -> R.string.forge_state_installing
                     },
@@ -1276,6 +1350,10 @@ class InstallerActivity : Activity() {
         hdDownload.isEnabled = !busy
         hdImport.isEnabled = !busy
         hdApply.isEnabled = !busy
+        for (action in listOf(customTextures, customRomfs)) {
+            action.visibility = if (plan.play) View.VISIBLE else View.GONE
+            action.isEnabled = !busy
+        }
         refreshInstall(busy)
         // A recognition runs only while this screen is in front; the service's jobs do not need it.
         if (screenJob) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1477,6 +1555,20 @@ class InstallerActivity : Activity() {
             })
         }
         body.addView(hdBox, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+        customTextures = Button(this).apply {
+            setText(R.string.forge_texture_import)
+            minHeight = dp(48)
+            visibility = View.GONE
+            setOnClickListener { chooseEnhancement(romfs = false) }
+        }
+        customRomfs = Button(this).apply {
+            setText(R.string.forge_romfs_import)
+            minHeight = dp(48)
+            visibility = View.GONE
+            setOnClickListener { chooseEnhancement(romfs = true) }
+        }
+        body.addView(customTextures, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        body.addView(customRomfs, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         status = TextView(this).apply {
             setTextColor(TEXT_COLOR)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
@@ -1556,7 +1648,7 @@ class InstallerActivity : Activity() {
                 addView(styleButton(Button(context).apply {
                     text = getString(R.string.forge_gpu_driver)
                     setOnClickListener { chooseGpuDriver() }
-                }), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                }), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
             }
             addView(CheckBox(context).apply {
                 text = getString(R.string.forge_disable_bcn_transcoding)
@@ -1650,6 +1742,8 @@ class InstallerActivity : Activity() {
         private const val REQUEST_NOTIFICATIONS = 2
         private const val PICK_HD_PACK = 3
         private const val PICK_TURNIP = 4
+        private const val PICK_CUSTOM_TEXTURES = 5
+        private const val PICK_CUSTOM_ROMFS = 6
         private const val PREFERENCES = "installer"
         private const val KEY_NOTIFICATIONS_ASKED = "notifications_asked"
         private const val KEY_REFRESH_TRIED = "refresh_tried"

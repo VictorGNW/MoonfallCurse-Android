@@ -93,8 +93,23 @@
     <string name="forge_turnip_imported">Turnip importado. O jogo vai testar o driver na próxima abertura. Se ele falhar antes do primeiro frame, a próxima abertura usa o driver do sistema. Importe ZIPs apenas de fontes de confiança.</string>
     <string name="forge_turnip_use_bundled">Automático · Turnip 26.3.0 integrado (Adreno 600)</string>
     <string name="forge_turnip_use_imported">Usar Turnip importado</string>
+    <string name="forge_turnip_retry">%1$s · A abertura anterior ficou incompleta. Selecione para tentar de novo.</string>
     <string name="forge_driver_next_start">O driver selecionado será usado na próxima abertura do jogo.</string>
     <string name="forge_turnip_import">Importar ZIP do Turnip</string>
     <string name="forge_driver_use_system">Usar driver do sistema</string>
     <string name="forge_turnip_failed">Não foi possível alterar o driver da GPU.</string>
+    <string name="forge_texture_import">Adicionar texturas personalizadas</string>
+    <string name="forge_romfs_import">Adicionar mod RomFS</string>
+    <string name="forge_texture_description">Escolha um ZIP com texturas do Azahar ou Citra para este jogo. A importação substitui o pacote de texturas personalizadas atual.</string>
+    <string name="forge_romfs_description">Escolha um ZIP com arquivos de substituição do RomFS, como uma tradução para este jogo. A importação substitui o mod RomFS personalizado atual.</string>
+    <string name="forge_enhancement_choose_zip">Selecionar ZIP</string>
+    <string name="forge_romfs_apply">Aplicar mod importado</string>
+    <string name="forge_enhancement_importing">Importando ZIP…</string>
+    <string name="forge_romfs_imported">Mod RomFS importado.</string>
+    <string name="forge_texture_imported">Texturas personalizadas importadas.</string>
+    <string name="forge_enhancement_failed">Não foi possível importar o ZIP.</string>
+    <string name="forge_enhancement_cancelled">Importação cancelada.</string>
+    <string name="forge_romfs_applying">Aplicando o mod RomFS…</string>
+    <string name="forge_romfs_applied">Mod RomFS aplicado.</string>
+    <string name="forge_romfs_unconfirmed">Não foi possível confirmar se o mod RomFS importado foi aplicado.</string>
 </resources>

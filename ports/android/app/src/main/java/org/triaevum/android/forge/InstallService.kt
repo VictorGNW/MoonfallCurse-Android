@@ -167,6 +167,7 @@ class InstallService : Service() {
             when (kind) {
                 ForgeJob.REFRESH -> R.string.forge_updating
                 ForgeJob.APPLY_ENHANCEMENTS -> R.string.hd_applying
+                ForgeJob.APPLY_ROMFS -> R.string.forge_romfs_applying
                 else -> R.string.forge_repairing
             },
         )
@@ -322,7 +323,7 @@ class InstallService : Service() {
         if (synchronized(jobLock) { cancelRequested }) return null
         return JSONObject()
             .put("format", "triaevum_forge_request_v1")
-            .put("job", kind.code)
+            .put("job", if (kind == ForgeJob.APPLY_ROMFS) ForgeJob.APPLY_ENHANCEMENTS.code else kind.code)
             .put("package_root", packageRoot.absolutePath)
             .put("android", androidTarget(this, profileRoot))
             .put("hud_layout", hudLayout)
@@ -481,6 +482,14 @@ class InstallService : Service() {
             }
             ForgeJob.REPAIR -> getString(R.string.forge_repaired, keptText)
             ForgeJob.APPLY_ENHANCEMENTS -> getString(R.string.hd_applied, keptText)
+            ForgeJob.APPLY_ROMFS -> {
+                val mod = result.optJSONObject("enhancements")?.optJSONObject("custom_romfs")
+                getString(if (mod?.optBoolean("applied_current") == true) {
+                    R.string.forge_romfs_applied
+                } else {
+                    R.string.forge_romfs_unconfirmed
+                })
+            }
             else -> getString(R.string.forge_ready)
         }
         val lines = ArrayList<String>()
