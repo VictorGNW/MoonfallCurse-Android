@@ -863,9 +863,7 @@ bool GfxRenderingAPIVulkan::RestorePicaColorTargets(
         const auto restoreSettings =
             Extension::GraphicsSettingsRuntime::Instance().SnapshotForRendering().Value;
         const float settingsScale = Extension::ResolveInternalResolutionScale(
-            restoreSettings, UpscalerProviderAvailable(restoreSettings.Upscaler),
-            Extension::ResolvePresentationPicture(mSwapchainExtent.width, mSwapchainExtent.height,
-                                                  restoreSettings.Aspect).Height);
+            restoreSettings, UpscalerProviderAvailable(restoreSettings.Upscaler));
         float restoreScale = mInternalResolutionScale;
         if (guestExtent) {
             restoreScale = settingsScale;

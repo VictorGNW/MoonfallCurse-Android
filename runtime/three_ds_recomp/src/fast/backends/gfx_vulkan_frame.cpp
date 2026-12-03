@@ -514,10 +514,8 @@ void GfxRenderingAPIVulkan::StartFrame() {
         graphicsSettings.Preset == Extension::GraphicsPreset::Authentic;
     mTemporalJitterEnabled =
         !mNativeFidelityProfile && aaPolicy.TemporalJitter;
-    const auto outputPicture = Extension::ResolvePresentationPicture(
-        mSwapchainExtent.width, mSwapchainExtent.height, graphicsSettings.Aspect);
     const float requestedInternalResolutionScale = Extension::ResolveInternalResolutionScale(
-        graphicsSettings, UpscalerProviderAvailable(graphicsSettings.Upscaler), outputPicture.Height);
+        graphicsSettings, UpscalerProviderAvailable(graphicsSettings.Upscaler));
     mPresentationSgsrEdgeDir = !mNativeFidelityProfile && mSgsrEdgeDirSupported &&
         graphicsSettings.SgsrEdgeDir && !aaPolicy.TemporalJitter && aaPolicy.MsaaSamples == 1U &&
         !aaPolicy.PresentationUpscaler && requestedInternalResolutionScale < 1.0F;

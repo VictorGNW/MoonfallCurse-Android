@@ -9,7 +9,7 @@ import android.view.ViewGroup;
 import org.libsdl.app.SDLSurface;
 import org.triaevum.android.diagnostics.StartupDiagnostics;
 
-/** SDL retains lifecycle/input ownership; only the Android buffer extent is constrained. */
+/** SDL retains lifecycle/input ownership; an optional developer limit constrains the Android buffer. */
 final class TriAevumSurface extends SDLSurface {
     private final int maximumShortEdge;
     private int presentationRate;
@@ -66,6 +66,7 @@ final class TriAevumSurface extends SDLSurface {
 
     @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
         super.onSizeChanged(width, height, oldWidth, oldHeight);
+        if (maximumShortEdge == 0) return;
         int[] extent = SurfaceExtentPolicy.fit(width, height, maximumShortEdge);
         getHolder().setFixedSize(extent[0], extent[1]);
     }
@@ -74,7 +75,7 @@ final class TriAevumSurface extends SDLSurface {
         int viewWidth = getWidth() > 0 ? getWidth() : width;
         int viewHeight = getHeight() > 0 ? getHeight() : height;
         int[] extent = SurfaceExtentPolicy.fit(viewWidth, viewHeight, maximumShortEdge);
-        if (width != extent[0] || height != extent[1]) {
+        if (maximumShortEdge > 0 && (width != extent[0] || height != extent[1])) {
             holder.setFixedSize(extent[0], extent[1]);
             return; // Do not start Vulkan against the transient full-resolution buffer.
         }

@@ -105,10 +105,9 @@ version, GPU and Turnip package version.
 The revised preset keeps the 2× interpolation option and extended draw
 distance. It selects SMAA 1x with FXAA as a capability fallback, up to 8×
 anisotropy and a four-level sampling limit on the existing mip chain. The
-scene uses 80% of the presentation height up to a 720-line target under the
-existing minimum render-scale limit. The default 720-line Android surface
-therefore renders an internal 576-line scene. Larger output buffers remain
-configurable with `maximum_surface_short_edge` in the Android host config.
+scene uses 80% of the presentation extent, and Authentic uses 50%.
+Android supplies the fullscreen surface size automatically. The Android host
+config can still set a developer cap with `maximum_surface_short_edge`.
 
 SGSR v1 Edge Direction runs inside the Vulkan offscreen scene composition
 at a proven before-HUD boundary. SMAA is resolved before this composition.

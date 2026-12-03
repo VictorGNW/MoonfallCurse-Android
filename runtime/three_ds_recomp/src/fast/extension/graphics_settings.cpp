@@ -10,6 +10,14 @@
 
 namespace Fast::Extension {
 
+namespace {
+#if defined(__ANDROID__)
+constexpr float kAuthenticRenderScale = 0.5F;
+#else
+constexpr float kAuthenticRenderScale = 1.0F;
+#endif
+} // namespace
+
 const GrassMaskRule* FindGrassMaskRule(const std::vector<GrassMaskRule>& rules, uint64_t hash, uint16_t width,
                                        uint16_t height) {
     const auto found = std::find_if(rules.begin(), rules.end(), [&](const auto& rule) {
@@ -255,6 +263,7 @@ GraphicsSettings GraphicsSettingsService::Preset(GraphicsPreset preset) {
     } else if (preset == GraphicsPreset::Custom) {
         value.Preset = GraphicsPreset::Custom;
     }
+    if (preset == GraphicsPreset::Authentic) value.InternalResolutionScale = kAuthenticRenderScale;
 #if defined(__ANDROID__)
     ApplyAndroidEffectsPolicy(value.Effects);
 #endif
@@ -1092,7 +1101,7 @@ GraphicsSettingsValidation GraphicsSettingsService::Validate(
         auto grassRules = std::move(value.Grass.Rules);
         auto grassMasks = std::move(value.Grass.Masks);
         auto reflectionMaterials = std::move(value.Effects.ReflectionMaterials);
-        value.InternalResolutionScale = 1.0F;
+        value.InternalResolutionScale = kAuthenticRenderScale;
         value.SgsrEdgeDir = false;
         value.TextureMipLimit = 0;
         value.AntiAliasing = AntiAliasingMode::Off;

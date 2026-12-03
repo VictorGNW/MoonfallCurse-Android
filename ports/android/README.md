@@ -25,13 +25,14 @@ assets. Flow, signing, audit and qualification: [docs/TRIAEVUM_ANDROID_RELEASE.m
   shared service interfaces. No Android-specific renderer or new decompilation.
 - The shared application manifest declares the game category for every APK
   variant. Android and the device manufacturer control Game Mode availability.
-- New installations use Enhanced for Mobile with native render scale (100%),
+- New installations use Enhanced for Mobile with 80% internal render scale,
   2x visual interpolation, SMAA 1x, 4x anisotropic filtering, 1.10x scene FOV
   and extended draw distance. The preset uses 80% of the desktop grass budget
   and disables screen-space water reflections. SMAA requires renderer support.
   Authentic and Enhanced for Mobile are the two Android presets in F1 and the
   in-game menu. Android turns off active upscaling in older configurations.
-  Reapply the preset to load its new defaults. Free aspect remains Android's
+  Authentic uses 50% internal render scale. Both scale from the fullscreen
+  surface supplied by Android. Reapply a preset to load its defaults. Free aspect remains Android's
   display default.
   `NativePresentationPolicy` is no longer forced on Android; F2 toggles the
   native mask on every platform.

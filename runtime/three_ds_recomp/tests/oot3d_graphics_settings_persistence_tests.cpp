@@ -1560,9 +1560,8 @@ TEST(Oot3dGraphicsSettingsPersistence, EnhancedForMobileUsesTheMobileProfile) {
     EXPECT_EQ(mobile.FrameRate, FrameRateMode::Interpolated2x);
     EXPECT_FLOAT_EQ(mobile.InternalResolutionScale, 0.8F);
     EXPECT_TRUE(mobile.SgsrEdgeDir);
-    EXPECT_FLOAT_EQ(ResolveInternalResolutionScale(mobile, false, 720U), 0.8F);
-    EXPECT_FLOAT_EQ(ResolveInternalResolutionScale(mobile, false, 1080U), 720.0F / 1080.0F);
-    EXPECT_EQ(ScaleRenderExtent({1920, 1080}, ResolveInternalResolutionScale(mobile, false, 1080U)).Height, 720U);
+    EXPECT_FLOAT_EQ(ResolveInternalResolutionScale(mobile, false), 0.8F);
+    EXPECT_EQ(ScaleRenderExtent({1920, 1080}, ResolveInternalResolutionScale(mobile, false)).Height, 864U);
     EXPECT_EQ(mobile.AntiAliasing, AntiAliasingMode::Smaa1x);
     EXPECT_EQ(mobile.MsaaSamples, 1U);
     EXPECT_EQ(mobile.Anisotropy, 8U);
@@ -1653,7 +1652,7 @@ TEST(Oot3dGraphicsSettingsPersistence, LoadsConfigurationsWithAndWithoutEnhanced
     const auto keptMobile = DeserializeGraphicsSettings(legacyMobile, saved);
     EXPECT_FALSE(keptMobile.Value.SgsrEdgeDir);
     EXPECT_EQ(keptMobile.Value.TextureMipLimit, 0U);
-    EXPECT_FLOAT_EQ(ResolveInternalResolutionScale(keptMobile.Value, false, 1080U), 1.0F);
+    EXPECT_FLOAT_EQ(ResolveInternalResolutionScale(keptMobile.Value, false), 1.0F);
 
     // A document from before anisotropic filtering takes the preset's 4x.
     auto withoutTextures = document;

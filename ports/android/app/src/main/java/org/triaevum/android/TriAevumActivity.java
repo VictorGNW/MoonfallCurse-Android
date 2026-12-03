@@ -25,7 +25,7 @@ public final class TriAevumActivity extends SDLActivity {
     private AzaharInputAdapter touchAdapter;
 
     @Override protected SDLSurface createSDLSurface(Context context) {
-        int maximumShortEdge = 720;
+        int maximumShortEdge = 0;
         File config = new File(getExternalFilesDir(null), "TriAevum.android.host.json");
         if (config.isFile()) {
             try {
@@ -33,8 +33,8 @@ public final class TriAevumActivity extends SDLActivity {
                     .optInt("maximum_surface_short_edge", maximumShortEdge);
                 if (maximumShortEdge < 0) throw new IllegalArgumentException("Negative surface limit");
             } catch (Exception error) {
-                Log.w("TriAevum", "Invalid Android host config; using 720p surface limit", error);
-                maximumShortEdge = 720;
+                Log.w("TriAevum", "Invalid Android host config; using the display surface size", error);
+                maximumShortEdge = 0;
             }
         }
         return new TriAevumSurface(context, maximumShortEdge);
