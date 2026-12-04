@@ -44,10 +44,11 @@ VulkanQueueTopologyPlan ResolveVulkanQueueTopology(
     uint32_t graphicsFamily, uint32_t presentFamily,
     uint32_t graphicsQueueCount, VulkanPresentDispatchMode mode,
     std::string_view videoDriver) {
-    // A separate present queue flashes on the qualified Wayland WSI, even with
-    // inline host dispatch. Keep rendering/presentation ordered on one queue;
-    // this adds no host fence or queue-idle wait and leaves other surfaces alone.
-    if (mode == VulkanPresentDispatchMode::Automatic && videoDriver == "wayland")
+    // A separate present queue flashes on Wayland. On Android, use the same
+    // compatibility path after release-image timeouts on a Mali driver.
+    // A shared queue orders rendering and presentation without a host wait.
+    if (mode == VulkanPresentDispatchMode::Automatic &&
+        (videoDriver == "wayland" || videoDriver == "Android" || videoDriver == "android"))
         mode = VulkanPresentDispatchMode::GraphicsQueue;
     VulkanQueueTopologyPlan plan;
     plan.GraphicsFamily = graphicsFamily;
@@ -106,11 +107,16 @@ bool IsVulkanAdapterSuitable(
 
 namespace {
 // A presentation-capable adapter whose driver is too old: the reason a user
-// can act on (update the driver), instead of a generic refusal.
+// can act on.
 std::string OutdatedVulkanReason(const VulkanAdapterCandidate& candidate) {
+#if defined(__ANDROID__)
+    constexpr auto remedy = "check for an Android system update or try a compatible driver in the installer";
+#else
+    constexpr auto remedy = "update the graphics driver from the GPU maker's site";
+#endif
     return "the graphics driver of " + candidate.Name + " supports Vulkan " +
            std::to_string(candidate.ApiMajor) + "." + std::to_string(candidate.ApiMinor) +
-           "; TriAevum needs Vulkan 1.2 or newer: update the graphics driver from the GPU maker's site";
+           "; TriAevum needs Vulkan 1.2 or newer: " + remedy;
 }
 
 bool PresentationCapable(const VulkanAdapterCandidate& candidate) {

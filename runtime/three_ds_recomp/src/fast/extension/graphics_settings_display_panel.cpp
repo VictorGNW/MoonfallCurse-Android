@@ -23,6 +23,7 @@ bool GraphicsSettingsPanel::DrawDisplaySettings(GraphicsSettings& settings, cons
             ImGui::Text("Scene image: %u x %u (%.2fx)", observed.SceneWidth,
                         observed.SceneHeight, observed.InternalScale);
     }
+#if !defined(__ANDROID__)
     const bool hostWindow = capabilities.Has(GraphicsCapability::HostWindowOutput);
     ImGui::BeginDisabled(!hostWindow);
     const char* const windowModes[] = { "Windowed", "Borderless", "Exclusive fullscreen" };
@@ -31,6 +32,7 @@ bool GraphicsSettingsPanel::DrawDisplaySettings(GraphicsSettings& settings, cons
         [](auto& value, auto mode) { value.Window = mode; },
         [](const auto& value) { return value.Window; });
     ImGui::EndDisabled();
+#endif
     const char* const aspectRatios[] = { "Original 3DS (5:3)", "16:9", "21:9", "Free" };
     if (EnumCombo("Aspect ratio", settings.Aspect, aspectRatios)) {
         // A windowed output takes the chosen shape at once; the window stays
@@ -43,6 +45,7 @@ bool GraphicsSettingsPanel::DrawDisplaySettings(GraphicsSettings& settings, cons
                           "Free fills the window as you shape it, and the whole screen in fullscreen. The "
                           "scene shows more at the sides as the picture widens, never stretched; the HUD "
                           "keeps its place.");
+#if !defined(__ANDROID__)
     struct ResolutionPreset {
         const char* Label;
         uint32_t Width;
@@ -104,12 +107,18 @@ bool GraphicsSettingsPanel::DrawDisplaySettings(GraphicsSettings& settings, cons
         ImGui::TextDisabled("%s", capabilities.Get(GraphicsCapability::HostWindowOutput).Reason.c_str());
     else if (settings.Window == WindowMode::Borderless)
         ImGui::TextDisabled("Borderless uses the desktop resolution.");
+#endif
     if (!mRenderScaleEditing) {
         mPendingRenderScale = settings.InternalResolutionScale;
     }
     const bool upscalerOwnsScale = settings.AntiAliasing == AntiAliasingMode::Upscaler;
     ImGui::BeginDisabled(upscalerOwnsScale);
-    if (ImGui::SliderFloat("Internal render scale", &mPendingRenderScale,
+#if defined(__ANDROID__)
+    const char* scaleLabel = "Internal resolution";
+#else
+    const char* scaleLabel = "Internal render scale";
+#endif
+    if (ImGui::SliderFloat(scaleLabel, &mPendingRenderScale,
                            0.5F, 2.0F, "%.2fx")) {
         mRenderScaleEditing = true;
     }

@@ -673,8 +673,7 @@ void Oot3dNativePicaSubmissionQueue::RegisterTiledTransferProducer(
     uint32_t outputPhysicalAddress, const Oot3dPicaDisplayTransfer& transfer) {
     // Only an output in tiled (texture) layout can be sampled; the linear
     // output of a scanout transfer never is.
-    const bool outputTiled =
-        ((transfer.Flags & 2U) != 0U) != ((transfer.Flags & 0x20U) != 0U);
+    const bool outputTiled = Fast::Renderer3ds::PicaDisplayTransferOutputIsTiled(transfer.Flags);
     if (transfer.TextureCopyBytes != 0U || !outputTiled || !mGuestWriteRegistrar) {
         return;
     }

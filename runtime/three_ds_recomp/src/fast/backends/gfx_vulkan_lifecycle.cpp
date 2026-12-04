@@ -1,6 +1,7 @@
 // Vulkan backend: construction, Init and Shutdown, and the recorded DLSS feature.
 #ifdef ENABLE_OOT3D_VULKAN
 #include "gfx_vulkan_internal.h"
+#include "../extension/android_vulkan_compatibility.h"
 #include "fast/extension/grass_texture_source_cache.h"
 #include "fast/backends/startup_checkpoints.h"
 
@@ -193,6 +194,9 @@ void GfxRenderingAPIVulkan::Init() {
     }
     CreateLogicalDevice();
     StartupCheckpoint("vulkan_device");
+    if (Extension::AvoidBarrierHeavyMobileEffects(mPhysicalDevice))
+        StartupCheckpoint("vulkan_adreno610_compatibility");
+
     CreatePipelineCache();
     CreateCommandResources();
     if (mNriInterop.Initialize(mInstance, mPhysicalDevice, mDevice, mGraphicsQueueFamily,
@@ -299,9 +303,18 @@ void GfxRenderingAPIVulkan::Init() {
         // The title's own cache file (VulkanPipelineCachePath): another
         // title's pipelines are never loaded, nor replaced by this title's.
         const auto nriCachePath = VulkanPipelineCachePath(true);
-        LoadPipelineCacheData(nriCachePath, MakePipelineCacheHeader(properties), data,
-                              kMaximumNriPipelineCacheBytes);
+        LoadTitlePipelineCache(true, MakePipelineCacheHeader(properties), data);
+#if defined(__ANDROID__)
+        const auto cacheImportStart = std::chrono::steady_clock::now();
+#endif
         const bool initialized = mNriPicaPipelineBridge.InitializePipelineCache(data);
+#if defined(__ANDROID__)
+        std::fprintf(stderr, "TRIAEVUM_PIPELINE_CACHE_IMPORT nri=1 input_bytes=%zu accepted_bytes=%llu ok=%u ms=%.1f\n",
+                     data.size(), static_cast<unsigned long long>(
+                         mNriPicaPipelineBridge.PipelineStatistics().InitialCacheBytes), unsigned(initialized),
+                     std::chrono::duration<double, std::milli>(
+                         std::chrono::steady_clock::now() - cacheImportStart).count());
+#endif
         SPDLOG_INFO("NRI PICA pipeline cache: initialized={}, accepted {} bytes", initialized,
                     mNriPicaPipelineBridge.PipelineStatistics().InitialCacheBytes);
         // Pipelines compiled this session reach the disk while it runs, not
@@ -309,9 +322,21 @@ void GfxRenderingAPIVulkan::Init() {
         // the shutdown-only store for comparisons).
         if (const char* flush = std::getenv("TRIAEVUM_NRI_PIPELINE_CACHE_FLUSH");
             initialized && (flush == nullptr || std::string_view(flush) != "0")) {
+            Renderer3ds::PipelineCacheFlushPolicy flushPolicy;
+#if defined(__ANDROID__)
+            // Leave large snapshots to clean shutdown. The driver's size
+            // query lets the periodic worker skip the allocation and copy.
+            flushPolicy.MinimumIntervalSeconds = 60.0;
+            constexpr uint64_t snapshotBudget = Renderer3ds::kMaximumAndroidPeriodicNriSnapshotBytes;
+#else
+            constexpr uint64_t snapshotBudget = kMaximumNriPipelineCacheBytes;
+#endif
             mNriPipelineCacheFlusher.Start(
-                nriCachePath, MakePipelineCacheHeader(properties), kMaximumNriPipelineCacheBytes,
-                [this] { return mNriPicaPipelineBridge.GetPipelineCacheData(); });
+                nriCachePath, MakePipelineCacheHeader(properties), snapshotBudget,
+                [this] {
+                    if (mDeviceLossReported.load()) return std::vector<uint8_t>{};
+                    return mNriPicaPipelineBridge.GetPipelineCacheData(snapshotBudget);
+                }, flushPolicy);
         }
     }
     LoadDlssFeatureRecord();
@@ -407,6 +432,7 @@ void GfxRenderingAPIVulkan::Init() {
         SPDLOG_INFO("OOT3D Vulkan Hi-Z unavailable: {}",
                     mHiZDepthPyramidPass.UnavailableReason());
     }
+    StartupCheckpoint("vulkan_init_reflections");
     if (!mHiZReflectionPass.Initialize(
             mPhysicalDevice, mDevice, mNriInterop)) {
         SPDLOG_INFO("OOT3D Vulkan SSR unavailable: {}",
@@ -616,12 +642,27 @@ void GfxRenderingAPIVulkan::Init() {
     CreateSyncObjects();
     CreateSwapchainResources();
     StartupCheckpointf("vulkan_swapchain %ux%u", mSwapchainExtent.width, mSwapchainExtent.height);
+    StartupCheckpoint("vulkan_init_scanout");
     if (!mNriPicaScanoutPass.Initialize(mDevice, mNriInterop) ||
         !mNriPicaScanoutPass.Configure(mSwapchainFormat)) {
         SPDLOG_INFO("OOT3D Vulkan NRI PICA scanout unavailable: {}",
                     mNriPicaScanoutPass.UnavailableReason());
     }
+#if defined(__ANDROID__)
+    const auto canFilter = [this](VkFormat format) {
+        VkFormatProperties properties{};
+        vkGetPhysicalDeviceFormatProperties(mPhysicalDevice, format, &properties);
+        return (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0U;
+    };
+    mSgsrEdgeDirSupported = mNriPicaScanoutPass.Available() && mNriPicaDisplayCopyPass.Available() &&
+        canFilter(VK_FORMAT_R8G8B8A8_UNORM);
+    mSgsrFloatSourceSupported = canFilter(VK_FORMAT_R16G16B16A16_SFLOAT);
+    settingsRuntime.SetCapability(Extension::GraphicsCapability::SgsrEdgeDir, mSgsrEdgeDirSupported);
+#endif
+    StartupCheckpoint("vulkan_scanout_initialized");
+    StartupCheckpoint("vulkan_init_shader_resources");
     CreateShaderResources();
+    StartupCheckpoint("vulkan_shader_resources_initialized");
     bool picaDynamicRenderingEnabled = mDynamicRenderingEnabled;
     if (const char* overrideValue =
             std::getenv("OOT3D_GRAPHICS_PICA_DYNAMIC_RENDERING");
@@ -675,6 +716,7 @@ void GfxRenderingAPIVulkan::Init() {
         Extension::GraphicsSettingsRuntime::Instance().SetCapability(
             Extension::GraphicsCapability::ScreenSpaceGlobalIllumination, supported, reason);
     }
+    StartupCheckpoint("vulkan_init_interactive_grass");
     if (!mInteractiveGrassPass.Initialize(mPhysicalDevice, mDevice,
                                           mNriInterop.Shaders(),
                                           mNativePicaCanonicalRenderPass,
@@ -685,14 +727,19 @@ void GfxRenderingAPIVulkan::Init() {
         SPDLOG_INFO("OOT3D Vulkan interactive grass unavailable: {}",
                     mInteractiveGrassPass.UnavailableReason());
     }
+    StartupCheckpoint("vulkan_interactive_grass_initialized");
     mWorldDebugLinePass.Initialize(mPhysicalDevice, mDevice, mNriInterop.Shaders(),
                                    mNativePicaCanonicalRenderPass, mNativePicaRenderPass,
                                    mNativePicaSampleCount, mPicaDynamicRenderingScope.Available(),
                                    mDepthFormat, mPipelineCache);
+    StartupCheckpoint("vulkan_init_frame_resources");
     CreateFrameResources();
+    StartupCheckpoint("vulkan_frame_resources_initialized");
     mScanoutProbe.Initialize(mPhysicalDevice, mDevice, kFramesInFlight);
+    const char* gpuSummary = std::getenv("TRIAEVUM_GPU_SUMMARY");
+    mGpuSummaryEnabled = gpuSummary != nullptr && std::string_view(gpuSummary) == "1";
     mGpuProfiler.Initialize(mPhysicalDevice, mDevice, mGraphicsQueueFamily,
-                            mDiagnostics.Enabled());
+                            mDiagnostics.Enabled() || mGpuSummaryEnabled);
     mGpuProfiler.AttachBreadcrumbs(mBreadcrumbs.Active() ? &mBreadcrumbs : nullptr);
     if (mGpuProfiler.TimelineEnabled() && mNriInterop.Available())
         mNriInterop.SetTimelineMark([this](uint32_t frameSlot, const char* label) {
@@ -715,7 +762,7 @@ void GfxRenderingAPIVulkan::Shutdown() {
     if (mDevice != VK_NULL_HANDLE) {
         WaitForAllPresents();
         StopPresentWorker();
-        vkDeviceWaitIdle(mDevice);
+        ReportDeviceLoss(vkDeviceWaitIdle(mDevice), "vkDeviceWaitIdle(shutdown)");
         // Preparation still running finishes first: what it creates belongs
         // in the persisted pipeline caches.
         JoinStartupPreparation();
@@ -745,6 +792,9 @@ void GfxRenderingAPIVulkan::Shutdown() {
         mNativeUiOverlayPass.Shutdown();
         mSceneCompositePass.Shutdown();
         mSmaa1xPass.Shutdown();
+#ifdef __ANDROID__
+        DestroyBcnAstcPipeline();
+#endif
         mNriEffectGraphTransientImageArena.Shutdown();
         mTemporalAaPass.Shutdown();
         mInteractiveGrassPass.Shutdown();
@@ -816,6 +866,9 @@ void GfxRenderingAPIVulkan::Shutdown() {
             frame.RetiredUniformBuffers.clear();
             for (auto& buffer : frame.RetiredVertexBuffers) DestroyBuffer(buffer);
             frame.RetiredVertexBuffers.clear();
+#ifdef __ANDROID__
+            ResetBcnAstcFrame(frame, true);
+#endif
         }
         for (auto& [key, shader] : mShaders) {
             if (shader.VertexShader != VK_NULL_HANDLE) {

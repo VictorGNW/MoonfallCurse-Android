@@ -5,6 +5,11 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 public final class SurfaceExtentPolicyTest {
+    @Test public void nativeSurfaceTracksTheDisplayInBothOrientations() {
+        assertArrayEquals(new int[] {2712, 1220}, SurfaceExtentPolicy.fit(2712, 1220, 0));
+        assertArrayEquals(new int[] {1220, 2712}, SurfaceExtentPolicy.fit(1220, 2712, 0));
+    }
+
     @Test public void preservesLandscapeAndPortraitAspect() {
         assertArrayEquals(new int[] {1560, 720}, SurfaceExtentPolicy.fit(2340, 1080, 720));
         assertArrayEquals(new int[] {720, 1560}, SurfaceExtentPolicy.fit(1080, 2340, 720));

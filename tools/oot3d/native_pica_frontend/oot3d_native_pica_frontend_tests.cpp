@@ -896,6 +896,9 @@ int main(int argc, char** argv) {
                 generatedFragment.Source.find("pica_color = vec4") !=
                     std::string::npos,
             "native PICA TEV fragment GLSL was not generated");
+    Require(generatedFragment.Source.find("textureGrad(pica_texture0, coord") != std::string::npos &&
+                generatedFragment.Source.find("textureLod(pica_texture0, coord, lod + bias)") != std::string::npos,
+            "PICA fragment GLSL is missing enhanced or guest sampling");
     auto secondaryColorPacket = fragmentPacket;
     secondaryColorPacket.Registers[0x0C0U] = 0x00020002U;
     Require(Oot3dNativeGame::GenerateOot3dPicaFragmentShader(

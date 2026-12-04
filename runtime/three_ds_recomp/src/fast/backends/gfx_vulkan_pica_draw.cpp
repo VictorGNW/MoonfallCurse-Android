@@ -200,13 +200,14 @@ void GfxRenderingAPIVulkan::ExecuteNativePicaBeforeDrawAnchors(
             // The opted-in native overlay owns an output-density attachment.
             // Reconstruct the reduced scene FIRST; native blend/alpha/depth then
             // compose the UI directly over it, without changed-pixel inference.
-            if (mPresentationUpscaler && draw.Composition.PreserveNativeUiSampling &&
+            if ((mPresentationUpscaler || mPromoteNativeUiResolution) &&
+                draw.Composition.PreserveNativeUiSampling &&
                 mNativePicaSampleCount == VK_SAMPLE_COUNT_1_BIT &&
                 Extension::IsNativeTopScreenTarget({target.Key.Width, target.Key.Height})) {
                 GpuTextureCopySourceImport reconstructed;
                 std::string error;
                 if (!ComposeNativePicaSceneForCopy(target, draw.SubmissionId, reconstructed,
-                        &error, beforeUi, false, true))
+                        &error, beforeUi, mPromoteNativeUiResolution && fxaaBeforeUi, true))
                     throw std::runtime_error(error);
                 auto& ui = GetOrCreateNativePicaRenderTarget(draw, 0, 0, true);
                 EndNativePicaRenderPass();
@@ -2408,11 +2409,14 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
         }
         if (selectedPipeline == nullptr) {
             const auto completionStart = std::chrono::steady_clock::now();
+            Renderer3ds::SlowStepTrace preparationSteps("pica_preparation");
             AdoptNativePicaProgram(shaderIt->second, true);
+            preparationSteps.Mark("shader_program");
             selectedPipeline = &GetOrCreateNativePicaPipeline(
                 effectiveDraw, shaderIt->second, shaderVariant.Reactive,
                 shaderVariant.Domain, shaderVariant.RequestedFeatures,
                 shaderVariant.AppliedFeatures);
+            preparationSteps.Mark("device_pipeline");
             if (mPreparationQueue) {
                 ++mNativePicaPreparationCounters.CompletedDraws;
                 const double milliseconds = std::chrono::duration<double, std::milli>(
@@ -2838,10 +2842,30 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
             uploadUniform(draw.VertexUniformBytes);
         const VkDeviceSize previousVertexUniformOffset =
             uploadUniform(previousVertexUniformBytes);
-        const VkDeviceSize fragmentUniformOffset =
-            uploadUniform(draw.FragmentUniformBytes);
+#if defined(__ANDROID__)
+        uint32_t gradientTextureMask = 0U;
+        if (mTextureMipLimit != 0U) {
+            for (size_t slot = 0; slot < nativeTextures.size(); ++slot) {
+                if (nativeTextures[slot]->EnhancedFiltering && !integerTextures[slot])
+                    gradientTextureMask |= 1U << slot;
+            }
+        }
+        const auto uploadFragmentUniform = [&](std::span<const uint8_t> bytes) {
+            constexpr size_t maskOffset = Extension::kPicaPackedFragmentTextureLodBiasOffset + 3U * sizeof(float);
+            const auto offset = uploadUniform(bytes);
+            if (bytes.size() >= maskOffset + sizeof(float)) {
+                const float mask = static_cast<float>(gradientTextureMask);
+                std::memcpy(static_cast<uint8_t*>(frame.UniformBuffer.Mapped) + offset + maskOffset,
+                            &mask, sizeof(mask));
+            }
+            return offset;
+        };
+#else
+        const auto& uploadFragmentUniform = uploadUniform;
+#endif
+        const VkDeviceSize fragmentUniformOffset = uploadFragmentUniform(draw.FragmentUniformBytes);
         const VkDeviceSize directionalShadowUniformOffset = uniformShadow
-            ? uploadUniform(std::span<const uint8_t>(
+            ? uploadFragmentUniform(std::span<const uint8_t>(
                 reinterpret_cast<const uint8_t*>(&directionalShadowUniforms),
                 static_cast<size_t>(directionalShadowUniformSize)))
             : fragmentUniformOffset;
@@ -2852,7 +2876,7 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
             (NativePicaAbSwitches() & Extension::kPicaAbShadowReceiverCull) != 0U) {
             auto unculled = directionalShadowUniforms;
             unculled.Receiver[3] = shadowReceiverOriginalMask;
-            shadowReceiverUnculledOffset = uploadUniform(std::span<const uint8_t>(
+            shadowReceiverUnculledOffset = uploadFragmentUniform(std::span<const uint8_t>(
                 reinterpret_cast<const uint8_t*>(&unculled), static_cast<size_t>(directionalShadowUniformSize)));
         }
         // Inactive extension bindings reuse an existing range; no upload.
@@ -3325,7 +3349,7 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
             nriDraw.VertexOrIndexCount =
                 draw.Indexed ? indexCount : draw.VertexCount;
             nriDraw.BaseVertex = draw.BaseVertex;
-            const auto bindTexture = [anisotropy = mTextureAnisotropy](Extension::NriPicaTextureBindingDesc& destination,
+            const auto bindTexture = [anisotropy = mTextureAnisotropy, mipLimit = mTextureMipLimit](Extension::NriPicaTextureBindingDesc& destination,
                                         const TextureRecord& texture, const TextureRecord& sampler,
                                         VkFormat format, bool integer) {
                 destination.Image = texture.NriImage;
@@ -3342,13 +3366,21 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
                 destination.AddressU = ToNativePicaVkAddressMode(sampler.SamplerState.WrapS);
                 destination.AddressV = ToNativePicaVkAddressMode(sampler.SamplerState.WrapT);
                 destination.MipBias = sampler.SamplerState.LodBias;
-                const uint32_t highestMip = texture.UploadedMipLevels > 0U ? texture.UploadedMipLevels - 1U : 0U;
+                uint32_t highestMip = texture.UploadedMipLevels > 0U ? texture.UploadedMipLevels - 1U : 0U;
+                if (mipLimit > 0U) {
+                    const uint32_t firstMip = std::min(sampler.SamplerState.MinMipLevel, highestMip);
+                    highestMip = std::min(highestMip, firstMip + mipLimit - 1U);
+                }
                 destination.MaxLod = static_cast<float>(std::min(sampler.SamplerState.MaxMipLevel, highestMip));
                 destination.MinLod = static_cast<float>(std::min(sampler.SamplerState.MinMipLevel, highestMip));
                 destination.Integer = integer;
                 // Graphics.Textures.Anisotropy, as RecreateSampler applies it.
-                destination.Anisotropy = !integer && destination.MinFilter == VK_FILTER_LINEAR
-                    ? static_cast<uint8_t>(anisotropy) : uint8_t{1};
+                const bool eligible = !integer && destination.MinFilter == VK_FILTER_LINEAR
+#if defined(__ANDROID__)
+                    && sampler.EnhancedFiltering
+#endif
+                    ;
+                destination.Anisotropy = eligible ? static_cast<uint8_t>(anisotropy) : uint8_t{1};
             };
             for (size_t slot = 0; slot < nriDraw.Textures.size(); ++slot)
                 bindTexture(nriDraw.Textures[slot], *textures[slot], *nativeTextures[slot],
@@ -4127,7 +4159,8 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
             shadingRate = Renderer3ds::PicaVrs::DrawRate(
                 true, draw.DepthTestEnabled || draw.DepthWriteEnabled,
                 fragment.find("gl_FragDepth") != std::string_view::npos,
-                RunsDiscardingAlphaTest(draw) || fragment.find("discard") != std::string_view::npos);
+                RunsDiscardingAlphaTest(draw) || fragment.find("discard") != std::string_view::npos,
+                mNativePicaSampleCount);
         }
         nriDraw.ShadingRate = shadingRate;
         // Records the draw once per scissor part with `drawPipeline` (the
