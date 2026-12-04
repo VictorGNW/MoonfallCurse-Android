@@ -5,6 +5,7 @@
 #include "fast/extension/pica_attachment_formats.h"
 #include "fast/extension/presentation_freeze.h"
 #include "fast/renderer3ds/pica_surface_debug.h"
+#include "fast/renderer3ds/pica_texture_copy_plan.h"
 #include "fast/extension/native_ui_overlay.h"
 
 namespace Fast {
@@ -87,17 +88,24 @@ bool GfxRenderingAPIVulkan::SubmitPicaDisplayTransfer(
                 "native PICA display transfer mode is unsupported");
         }
         if (!transfer.Present) {
-            NativePicaRenderTarget* source = nullptr;
-            for (auto& [key, target] : mNativePicaRenderTargets) {
-                if (key.RenderTargetNamespace ==
-                        transfer.RenderTargetNamespace &&
-                    key.ColorPhysicalAddress ==
-                    transfer.InputPhysicalAddress) {
-                    source = &target;
-                    break;
-                }
+#if defined(__ANDROID__)
+            // The recomp replays native-memory work before drawing the
+            // presentation in a separate namespace. A linear LCD transfer
+            // here has no texture producer and is never presented. Leave the
+            // render pass open and let the presentation replay make its own
+            // snapshot. Raw copies and tile-producing transfers still run.
+            if (!transfer.MaterializeGuest &&
+                mCanonicalRenderTargetNamespace == transfer.RenderTargetNamespace &&
+                mNativePicaCompositionSchedule.Purpose() == Renderer3ds::PicaCompositionPurpose::NativeMemory &&
+                !Renderer3ds::PicaDisplayTransferOutputIsTiled(transfer.Flags)) {
+                return true;
             }
-            if (source == nullptr) {
+#endif
+            const auto candidate = mNativePicaRenderTargets.lower_bound(
+                NativePicaRenderTargetKey{transfer.RenderTargetNamespace, transfer.InputPhysicalAddress});
+            if (candidate == mNativePicaRenderTargets.end() ||
+                candidate->first.RenderTargetNamespace != transfer.RenderTargetNamespace ||
+                candidate->first.ColorPhysicalAddress != transfer.InputPhysicalAddress) {
                 // No draw reached this framebuffer since its target was
                 // created or reset: after a state load, after a target-extent
                 // reset at frame start, or for a screen whose draws the UI
@@ -117,7 +125,7 @@ bool GfxRenderingAPIVulkan::SubmitPicaDisplayTransfer(
                 }
                 return true;
             }
-            source = &ResolveNativePicaUiTarget(*source);
+            auto* source = &ResolveNativePicaUiTarget(candidate->second);
             if (transfer.InputWidth > source->Key.Width ||
                 transfer.InputHeight > source->Key.Height) {
                 throw std::runtime_error(
@@ -242,14 +250,14 @@ bool GfxRenderingAPIVulkan::SubmitPicaDisplayTransfer(
             const VkImage displayCopySource = source->ColorImage;
             const bool nriDisplayCopy =
                 mNriPicaDisplayCopyPass.Execute({
-                    mCurrentFrame,
-                    mFrameCounter,
-                    displayCopySource,
-                    display.Image,
-                    VK_FORMAT_R8G8B8A8_UNORM,
-                    *transferPlan,
-                    false,
-                    display.Initialized,
+                    .FrameIndex = mCurrentFrame,
+                    .FrameId = mFrameCounter,
+                    .SourceImage = displayCopySource,
+                    .DestinationImage = display.Image,
+                    .Format = VK_FORMAT_R8G8B8A8_UNORM,
+                    .Plan = *transferPlan,
+                    .DestinationInitialized = display.Initialized,
+                    .AllowExactTransfer = true,
                 });
             if (nriDisplayCopy) {
                 mDiagnostics.RecordNriPicaDisplayCopy(

@@ -1,4 +1,4 @@
-# Desktop (Windows, Linux) publisher builds must not carry the build machine's
+# Publisher builds must not carry the build machine's
 # source, dependency, build or home paths: __FILE__ reaches every log line
 # (spdlog's [%@] source location) and assertion text. Each known root is
 # mapped to a short relative name, so a log shows runtime/three_ds_recomp/...
@@ -23,6 +23,9 @@ if(DEFINED VCPKG_ROOT AND NOT "${VCPKG_ROOT}" STREQUAL "")
     list(APPEND triaevum_remap_pairs "${VCPKG_ROOT}" "vcpkg")
 endif()
 list(APPEND triaevum_remap_pairs "${CMAKE_SOURCE_DIR}" "." "${CMAKE_BINARY_DIR}" "build")
+if(NOT PROJECT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    list(APPEND triaevum_remap_pairs "${PROJECT_SOURCE_DIR}" ".")
+endif()
 if(DEFINED FETCHCONTENT_BASE_DIR AND NOT "${FETCHCONTENT_BASE_DIR}" STREQUAL "")
     list(APPEND triaevum_remap_pairs "${FETCHCONTENT_BASE_DIR}" "deps")
 endif()

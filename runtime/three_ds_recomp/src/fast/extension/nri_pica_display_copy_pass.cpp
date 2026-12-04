@@ -297,7 +297,7 @@ bool NriPicaDisplayCopyPass::Execute(
     seed(destinationKey,
          desc.DestinationColorAttachment ? ResourceAccess::ColorAttachment :
          desc.DestinationInitialized ? ResourceAccess::ShaderRead : ResourceAccess::Undefined);
-    if (desc.DestinationColorAttachment) {
+    if (desc.UsesExactTransfer()) {
         auto* source = NriInteropAccess::Texture(*mImpl->Interop, desc.SourceImage);
         auto* destination = NriInteropAccess::Texture(*mImpl->Interop, desc.DestinationImage);
         if (source == nullptr || destination == nullptr) return false;
@@ -315,7 +315,8 @@ bool NriPicaDisplayCopyPass::Execute(
         mImpl->Core->CmdCopyTexture(*command, *destination, nullptr, *source, nullptr);
         const std::array<ResourceTransition, 2> after{{
             mImpl->States.PlanTransition(sourceKey, {sourceInitial, 0}),
-            mImpl->States.PlanTransition(destinationKey, {ResourceAccess::ColorAttachment, 0}),
+            mImpl->States.PlanTransition(destinationKey, {
+                desc.DestinationColorAttachment ? ResourceAccess::ColorAttachment : ResourceAccess::ShaderRead, 0}),
         }};
         const std::array<NriTextureTransitionDesc, 2> afterDescs{{
             {desc.SourceImage, after[0], 0, 1},

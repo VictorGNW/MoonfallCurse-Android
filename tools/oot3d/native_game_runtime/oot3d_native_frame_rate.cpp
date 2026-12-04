@@ -257,6 +257,39 @@ NativeVisualSampleCadence::Stats() const noexcept {
     return mStats;
 }
 
+void NativeInterpolationBudget::Observe(
+    std::chrono::steady_clock::time_point presentedAt, uint32_t targetHz) noexcept {
+    if (targetHz != mTargetHz || targetHz == 0U ||
+        presentedAt - mPreviousPresentation > std::chrono::milliseconds(250)) {
+        // A rate change, resume or isolated long stall starts a fresh window.
+        *this = {};
+        mTargetHz = targetHz;
+        mPreviousPresentation = presentedAt;
+        return;
+    }
+
+    const auto interval = presentedAt - mPreviousPresentation;
+    mPreviousPresentation = presentedAt;
+    const auto period = std::chrono::nanoseconds(1000000000LL / targetHz);
+    const bool late = interval > period + period / 4;
+    if (mBypassed) {
+        // Recover slowly to avoid alternating between modes as the load
+        // moves around the 60 Hz deadline.
+        mOnTimeStreak = late ? 0U : mOnTimeStreak + 1U;
+        if (mOnTimeStreak >= 90U) {
+            mBypassed = false;
+            mOnTimeStreak = 0U;
+        }
+        return;
+    }
+
+    mLate += late ? 1U : 0U;
+    if (++mSamples >= 12U) {
+        mBypassed = mLate >= 6U;
+        mLate = mSamples = 0U;
+    }
+}
+
 NativePresentationScheduler::NativePresentationScheduler(
     uint32_t visualSampleRateHz,
     NativeSimulationCatchUpPolicy catchUpPolicy,

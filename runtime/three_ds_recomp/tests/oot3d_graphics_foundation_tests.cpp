@@ -5097,6 +5097,9 @@ TEST(Oot3dPicaNriDisplayCopy, RejectsInvalidOrAliasedCopies) {
     desc.Plan.DestinationWidth = 400U;
     desc.Plan.DestinationHeight = 240U;
     EXPECT_TRUE(Fast::Extension::ValidateNriPicaDisplayCopyDesc(desc));
+    EXPECT_FALSE(desc.UsesExactTransfer());
+    desc.AllowExactTransfer = true;
+    EXPECT_TRUE(desc.UsesExactTransfer());
     desc.DestinationColorAttachment = true;
     EXPECT_FALSE(Fast::Extension::ValidateNriPicaDisplayCopyDesc(desc));
     desc.DestinationInitialized = true;
@@ -5105,6 +5108,7 @@ TEST(Oot3dPicaNriDisplayCopy, RejectsInvalidOrAliasedCopies) {
     desc.Plan.HorizontalSamples = 2U;
     EXPECT_FALSE(Fast::Extension::ValidateNriPicaDisplayCopyDesc(desc));
     desc.DestinationColorAttachment = false;
+    EXPECT_FALSE(desc.UsesExactTransfer());
     EXPECT_TRUE(Fast::Extension::ValidateNriPicaDisplayCopyDesc(desc));
     desc.DestinationImage = desc.SourceImage;
     EXPECT_FALSE(Fast::Extension::ValidateNriPicaDisplayCopyDesc(desc));
@@ -7418,7 +7422,11 @@ TEST(Oot3dVulkanAdapter, RequiresVulkan12AndExplainsAnOutdatedDriver) {
     EXPECT_FALSE(refused.CandidatePosition.has_value());
     EXPECT_NE(refused.Reason.find("old integrated"), std::string::npos);
     EXPECT_NE(refused.Reason.find("Vulkan 1.1"), std::string::npos);
+#if defined(__ANDROID__)
+    EXPECT_NE(refused.Reason.find("check for an Android system update"), std::string::npos);
+#else
     EXPECT_NE(refused.Reason.find("update the graphics driver"), std::string::npos);
+#endif
 
     const auto explicitRefusal = SelectVulkanAdapter(outdated, 0U);
     EXPECT_FALSE(explicitRefusal.CandidatePosition.has_value());

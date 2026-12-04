@@ -1407,6 +1407,10 @@ void GfxRenderingAPIVulkan::CreateSwapchainResources() {
                               VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                               VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
     dependency.dstStageMask = dependency.srcStageMask;
+#if defined(__ANDROID__)
+    // Presentation and its overlay access the same attachment pixels.
+    dependency.dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+#endif
     // Discarding depth contents does not discard prior depth writes. Both the
     // clear pass and the load-color overlay reuse this attachment in one frame.
     dependency.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
@@ -1843,21 +1847,28 @@ void GfxRenderingAPIVulkan::CreateDepthResources() {
         imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         CheckVk(vkCreateImage(mDevice, &imageInfo, nullptr, &mDepthImages[index]),
                 "vkCreateImage(depth)");
-        VkMemoryRequirements requirements{};
-        vkGetImageMemoryRequirements(mDevice, mDepthImages[index], &requirements);
-        VkMemoryAllocateInfo allocationInfo{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
-        allocationInfo.allocationSize = requirements.size;
-        VkResult allocated = VK_ERROR_OUT_OF_DEVICE_MEMORY;
-        const uint32_t compatibleLazyTypes = requirements.memoryTypeBits & lazyTypes;
-        if (compatibleLazyTypes != 0U) {
-            allocationInfo.memoryTypeIndex =
-                FindMemoryType(compatibleLazyTypes, VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT);
-            allocated = vkAllocateMemory(mDevice, &allocationInfo, nullptr, &mDepthMemories[index]);
-        }
+        const auto allocateDepth = [&](VkMemoryPropertyFlags flags, uint32_t filter) {
+            VkMemoryRequirements requirements{};
+            vkGetImageMemoryRequirements(mDevice, mDepthImages[index], &requirements);
+            const uint32_t types = requirements.memoryTypeBits & filter;
+            if (types == 0U)
+                return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            VkMemoryAllocateInfo allocationInfo{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            allocationInfo.allocationSize = requirements.size;
+            allocationInfo.memoryTypeIndex = FindMemoryType(types, flags);
+            return vkAllocateMemory(mDevice, &allocationInfo, nullptr, &mDepthMemories[index]);
+        };
+        VkResult allocated = allocateDepth(VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT, lazyTypes);
         if (allocated == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
-            allocationInfo.memoryTypeIndex = FindMemoryType(requirements.memoryTypeBits & ~lazyTypes,
-                                                            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-            allocated = vkAllocateMemory(mDevice, &allocationInfo, nullptr, &mDepthMemories[index]);
+            if (imageInfo.usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT) {
+                // Transient and regular images can expose different memory types.
+                vkDestroyImage(mDevice, mDepthImages[index], nullptr);
+                mDepthImages[index] = VK_NULL_HANDLE;
+                imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+                CheckVk(vkCreateImage(mDevice, &imageInfo, nullptr, &mDepthImages[index]),
+                        "vkCreateImage(regular depth fallback)");
+            }
+            allocated = allocateDepth(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, ~lazyTypes);
         }
         CheckVk(allocated, "vkAllocateMemory(depth)");
         CheckVk(vkBindImageMemory(mDevice, mDepthImages[index], mDepthMemories[index], 0),

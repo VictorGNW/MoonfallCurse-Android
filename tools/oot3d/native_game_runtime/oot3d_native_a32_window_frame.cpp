@@ -810,7 +810,7 @@ bool NativeA32WindowSession::RunFrame() {
         });
       }
 #endif
-      PresentVisualFrame(presentationElapsedSeconds, visualInterpolationAlpha);
+      PresentVisualFrame(presentationElapsedSeconds, visualInterpolationAlpha, guestHeld);
     }
     frameCount += advanceGuest ? 1U : 0U;
   }
@@ -1040,6 +1040,9 @@ bool NativeA32WindowSession::RunFrame() {
                        presentationSerial = presentationFrameCount,
                        admittedRefreshFrame = frameAdmitted && guestRefreshesDue != 0U,
                        overlappedRefreshFrame = !frameAdmitted && guestRefreshesDue != 0U,
+#if defined(__ANDROID__)
+                         guestHeld,
+#endif
                        forcedScreenshot = std::exchange(pendingForcedScreenshot, {})] {
     if (!forcedScreenshot.empty()) screenshotState.ForcedPath = forcedScreenshot;
     if (rendererFrameSkipped) {
@@ -1093,7 +1096,22 @@ bool NativeA32WindowSession::RunFrame() {
     // Queue GPU work before waiting for the presentation deadline.
     // The driver can render during the pacing wait.
     window.EndFrame(paceFrame);
-    realtimePacer.ObservePresentation(std::chrono::steady_clock::now());
+    const auto presentedAt = std::chrono::steady_clock::now();
+    realtimePacer.ObservePresentation(presentedAt);
+    static const bool adaptiveInterpolation = [] {
+      const auto* value = std::getenv("TRIAEVUM_ANDROID_ADAPTIVE_INTERPOLATION");
+      return value == nullptr || std::string_view(value) != "0";
+    }();
+    const bool pacedInterpolation = adaptiveInterpolation && !guestHeld &&
+        hostArgs.FixedDeltaSeconds <= 0.0 && realtimePacer.Enabled() &&
+        visualInterpolationEnabled && frameCompositionPolicy.FixedMultiplier();
+    const bool wasInterpolating = visualInterpolationBudget.ShouldInterpolate();
+    visualInterpolationBudget.Observe(presentedAt, pacedInterpolation ? realtimePacer.TargetRateHz() : 0U);
+    if (wasInterpolating != visualInterpolationBudget.ShouldInterpolate()) {
+      std::fprintf(stderr, "TRIAEVUM_INTERPOLATION_BUDGET mode=%s target_hz=%u\n",
+                   visualInterpolationBudget.ShouldInterpolate() ? "interpolated" : "latest_frame",
+                   realtimePacer.TargetRateHz());
+    }
 #else
     paceFrame();
     window.EndFrame();
@@ -2412,7 +2430,7 @@ void NativeA32WindowSession::RecordNativeButtonLabels() {
 // Presents the host frame: selects the top-screen transfer and replays the visual frame or its samples.
 void NativeA32WindowSession::PresentVisualFrame(
     const double &presentationElapsedSeconds,
-    const float &visualInterpolationAlpha) {
+    const float &visualInterpolationAlpha, [[maybe_unused]] bool guestHeld) {
   auto &hostServices = *hostServicesStorage;
   auto &process = *processStorage;
   auto &uiLifecycleBridge = *uiLifecycleBridgeStorage;
@@ -2541,12 +2559,23 @@ void NativeA32WindowSession::PresentVisualFrame(
                              frameActors, suppressTopScreenBackdrop,
                              presentationElapsedSeconds,
                              visualInterpolationAlpha, frameCount = frameCount,
+#if defined(__ANDROID__)
+                             guestHeld,
+#endif
                              guestReferences =
                                  CollectGuestCopyReferences()] {
         if (rendererFrameSkipped) return;
         guestCopyReferences = guestReferences;
         bool presentedVisualSample = false;
         bool selectedNewVisualFrame = false;
+        const bool interpolate = visualInterpolationEnabled
+#if defined(__ANDROID__)
+            && visualInterpolationBudget.ShouldInterpolate()
+#endif
+            ;
+#if defined(__ANDROID__)
+        if (completedFrame != nullptr) lastFixedVisualSampleAlpha = -1.0F;
+#endif
         {
           if (completedFrame != nullptr && supersededFrames != nullptr) {
             for (auto &superseded : *supersededFrames) {
@@ -2567,7 +2596,7 @@ void NativeA32WindowSession::PresentVisualFrame(
                       NativeFrame,
                   false, nativeTemporalSample,
                   kNativeDependencyRenderTargetNamespace);
-              if (visualInterpolationEnabled) {
+              if (interpolate) {
                 Oot3dNativeGame::ComposeTopScreenFrontendFrame(
                     superseded, suppressTopScreenBackdrop);
                 preparedVisualTransition.Reset();
@@ -2605,7 +2634,7 @@ void NativeA32WindowSession::PresentVisualFrame(
                 kNativeDependencyRenderTargetNamespace);
             Oot3dNativeGame::ComposeTopScreenFrontendFrame(
                 *currentVisualFrame, suppressTopScreenBackdrop);
-            if (!visualInterpolationEnabled) {
+            if (!interpolate) {
               if (Oot3dNativeGame::ViewOot3dPicaVisualFrame(
                       *currentVisualFrame, sample)) {
                 const auto temporalSample =
@@ -2752,6 +2781,9 @@ void NativeA32WindowSession::PresentVisualFrame(
                       sample.InterpolatedPerInstanceVertexDraws;
                   visualStats.InterpolatedPerVertexDrawCount +=
                       sample.InterpolatedPerVertexDraws;
+#if defined(__ANDROID__)
+                  lastFixedVisualSampleAlpha = sampleAlpha;
+#endif
                   presentedVisualSample = true;
                 } else {
                   resynchronizeVisualNamespace = true;
@@ -2792,7 +2824,7 @@ void NativeA32WindowSession::PresentVisualFrame(
           }
         }
         if (!selectedNewVisualFrame && !presentedVisualSample &&
-            visualInterpolationEnabled &&
+            interpolate &&
             latestVisualTransitionContinuous &&
             previousVisualFrame.has_value() &&
             latestVisualFrame.has_value() &&
@@ -2801,7 +2833,14 @@ void NativeA32WindowSession::PresentVisualFrame(
           const float sampleAlpha =
               visualSampleCadence.Resolve(
                   false, visualInterpolationAlpha);
-          if (preparedVisualTransition.Sample(
+          bool replay = true;
+#if defined(__ANDROID__)
+          // Once the fixed cadence is at its endpoint, another identical
+          // sample can use the already rendered display snapshot.
+          replay = guestHeld || !frameCompositionPolicy.FixedMultiplier() || sampleAlpha != lastFixedVisualSampleAlpha ||
+              !picaPresentationScheduler.HasSnapshot(topSelection, presentationRenderTargetNamespace);
+#endif
+          if (replay && preparedVisualTransition.Sample(
                   *previousVisualFrame, *latestVisualFrame, sampleAlpha,
                   sample, &visualInterpolationTiming)) {
             const auto temporalSample =
@@ -2825,6 +2864,9 @@ void NativeA32WindowSession::PresentVisualFrame(
                 sample.InterpolatedPerInstanceVertexDraws;
             visualStats.InterpolatedPerVertexDrawCount +=
                 sample.InterpolatedPerVertexDraws;
+#if defined(__ANDROID__)
+            lastFixedVisualSampleAlpha = sampleAlpha;
+#endif
             presentedVisualSample = true;
           }
         }

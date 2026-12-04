@@ -286,7 +286,7 @@ private:
   // With the button labels on: the native letters the draws just drained
   // show (staff notes, Items labels, A ring), kept for their frame.
   void RecordNativeButtonLabels();
-  void PresentVisualFrame(const double &presentationElapsedSeconds, const float &visualInterpolationAlpha);
+  void PresentVisualFrame(const double &presentationElapsedSeconds, const float &visualInterpolationAlpha, bool guestHeld);
   void Finish();
   // The setup's former lambdas.
   void ApplyTopScreenConfigSnapshot();
@@ -564,6 +564,10 @@ private:
   NativeA32SavestateStats savestateStats;
   std::optional<Oot3dNativeGame::NativePresentationScheduler> presentationSchedulerStorage;
   Oot3dNativeGame::NativeVisualSampleCadence visualSampleCadence;
+#if defined(__ANDROID__)
+  Oot3dNativeGame::NativeInterpolationBudget visualInterpolationBudget;
+  float lastFixedVisualSampleAlpha = -1.0F;
+#endif
   Oot3dNativeGame::Oot3dPicaPresentationScheduler picaPresentationScheduler;
   Oot3dNativeGame::Oot3dPicaVisualContinuityTracker visualContinuityTracker;
   Oot3dNativeGame::Oot3dPicaPreparedVisualTransition preparedVisualTransition;

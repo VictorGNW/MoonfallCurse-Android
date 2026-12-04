@@ -1,6 +1,7 @@
 // Vulkan backend: construction, Init and Shutdown, and the recorded DLSS feature.
 #ifdef ENABLE_OOT3D_VULKAN
 #include "gfx_vulkan_internal.h"
+#include "../extension/android_vulkan_compatibility.h"
 #include "fast/extension/grass_texture_source_cache.h"
 #include "fast/backends/startup_checkpoints.h"
 
@@ -193,6 +194,9 @@ void GfxRenderingAPIVulkan::Init() {
     }
     CreateLogicalDevice();
     StartupCheckpoint("vulkan_device");
+    if (Extension::AvoidBarrierHeavyMobileEffects(mPhysicalDevice))
+        StartupCheckpoint("vulkan_adreno610_compatibility");
+
     CreatePipelineCache();
     CreateCommandResources();
     if (mNriInterop.Initialize(mInstance, mPhysicalDevice, mDevice, mGraphicsQueueFamily,
@@ -428,6 +432,7 @@ void GfxRenderingAPIVulkan::Init() {
         SPDLOG_INFO("OOT3D Vulkan Hi-Z unavailable: {}",
                     mHiZDepthPyramidPass.UnavailableReason());
     }
+    StartupCheckpoint("vulkan_init_reflections");
     if (!mHiZReflectionPass.Initialize(
             mPhysicalDevice, mDevice, mNriInterop)) {
         SPDLOG_INFO("OOT3D Vulkan SSR unavailable: {}",
@@ -637,6 +642,7 @@ void GfxRenderingAPIVulkan::Init() {
     CreateSyncObjects();
     CreateSwapchainResources();
     StartupCheckpointf("vulkan_swapchain %ux%u", mSwapchainExtent.width, mSwapchainExtent.height);
+    StartupCheckpoint("vulkan_init_scanout");
     if (!mNriPicaScanoutPass.Initialize(mDevice, mNriInterop) ||
         !mNriPicaScanoutPass.Configure(mSwapchainFormat)) {
         SPDLOG_INFO("OOT3D Vulkan NRI PICA scanout unavailable: {}",
@@ -653,7 +659,10 @@ void GfxRenderingAPIVulkan::Init() {
     mSgsrFloatSourceSupported = canFilter(VK_FORMAT_R16G16B16A16_SFLOAT);
     settingsRuntime.SetCapability(Extension::GraphicsCapability::SgsrEdgeDir, mSgsrEdgeDirSupported);
 #endif
+    StartupCheckpoint("vulkan_scanout_initialized");
+    StartupCheckpoint("vulkan_init_shader_resources");
     CreateShaderResources();
+    StartupCheckpoint("vulkan_shader_resources_initialized");
     bool picaDynamicRenderingEnabled = mDynamicRenderingEnabled;
     if (const char* overrideValue =
             std::getenv("OOT3D_GRAPHICS_PICA_DYNAMIC_RENDERING");
@@ -707,6 +716,7 @@ void GfxRenderingAPIVulkan::Init() {
         Extension::GraphicsSettingsRuntime::Instance().SetCapability(
             Extension::GraphicsCapability::ScreenSpaceGlobalIllumination, supported, reason);
     }
+    StartupCheckpoint("vulkan_init_interactive_grass");
     if (!mInteractiveGrassPass.Initialize(mPhysicalDevice, mDevice,
                                           mNriInterop.Shaders(),
                                           mNativePicaCanonicalRenderPass,
@@ -717,14 +727,19 @@ void GfxRenderingAPIVulkan::Init() {
         SPDLOG_INFO("OOT3D Vulkan interactive grass unavailable: {}",
                     mInteractiveGrassPass.UnavailableReason());
     }
+    StartupCheckpoint("vulkan_interactive_grass_initialized");
     mWorldDebugLinePass.Initialize(mPhysicalDevice, mDevice, mNriInterop.Shaders(),
                                    mNativePicaCanonicalRenderPass, mNativePicaRenderPass,
                                    mNativePicaSampleCount, mPicaDynamicRenderingScope.Available(),
                                    mDepthFormat, mPipelineCache);
+    StartupCheckpoint("vulkan_init_frame_resources");
     CreateFrameResources();
+    StartupCheckpoint("vulkan_frame_resources_initialized");
     mScanoutProbe.Initialize(mPhysicalDevice, mDevice, kFramesInFlight);
+    const char* gpuSummary = std::getenv("TRIAEVUM_GPU_SUMMARY");
+    mGpuSummaryEnabled = gpuSummary != nullptr && std::string_view(gpuSummary) == "1";
     mGpuProfiler.Initialize(mPhysicalDevice, mDevice, mGraphicsQueueFamily,
-                            mDiagnostics.Enabled());
+                            mDiagnostics.Enabled() || mGpuSummaryEnabled);
     mGpuProfiler.AttachBreadcrumbs(mBreadcrumbs.Active() ? &mBreadcrumbs : nullptr);
     if (mGpuProfiler.TimelineEnabled() && mNriInterop.Available())
         mNriInterop.SetTimelineMark([this](uint32_t frameSlot, const char* label) {

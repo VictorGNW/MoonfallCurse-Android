@@ -73,6 +73,10 @@ public final class TurnipDriver {
         writeMode(root, mode);
     }
 
+    public static boolean hasUnfinishedTrial(Context context, Mode mode) {
+        return mode != Mode.SYSTEM && new File(directory(context), trialName(mode)).isFile();
+    }
+
     private static String trialName(Mode mode) {
         return mode == Mode.BUNDLED ? BUNDLED_TRIAL : STARTUP_TRIAL;
     }
@@ -109,7 +113,7 @@ public final class TurnipDriver {
             File trial = new File(root, trialName(mode));
             if (!beginTrial(root, mode)) {
                 Log.w("TriAevum", "Previous Turnip startup did not reach presentation; using system Vulkan");
-                return "turnip_unavailable_using_system";
+                return "turnip_previous_startup_incomplete_using_system";
             }
             String nativeDir = context.getApplicationInfo().nativeLibraryDir;
             boolean bundled = mode == Mode.BUNDLED;

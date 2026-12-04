@@ -2082,6 +2082,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     float mTextureAnisotropy = 1.0F;
     uint8_t mTextureMipLimit = 0;
     VkResolveModeFlagBits mNativePicaDepthResolveMode = VK_RESOLVE_MODE_NONE;
+    bool mGpuSummaryEnabled = false;
     bool mFrameSubmitted = false;
     std::atomic<bool> mImGuiInitialized{false};
     VkViewport mViewport{};

@@ -1,5 +1,14 @@
 # Changelog do Moonfall Curse Android
 
+## 0.5.0-alpha.2 · Desempenho móvel
+
+- O modo tela cheia usa a resolução detectada do celular. Os presets Authentic e Enhanced for Mobile renderizam a cena com escala inicial de 50% e 80%, respectivamente. Reaplique o preset para atualizar valores salvos.
+- O instalador localiza automaticamente os arquivos de packs de textura e mods RomFS, inclusive em pastas intermediárias de um ZIP. Mods de tradução podem ser importados pelo botão de RomFS.
+- A filtragem de texturas usa até 16× de anisotropia e até quatro níveis de mipmap quando a GPU e a textura oferecem suporte. SGSR Edge Direction pode ampliar a cena 3D antes da composição da interface.
+- O Android ajusta a admissão de quadros no modo de baixa latência e evita gerar um quadro intermediário quando a apresentação estiver atrasada.
+- O renderizador evita cópias redundantes em transferências de GPU equivalentes e no caminho de captura linear do LCD. A medição agregada da GPU fica disponível no modo de diagnóstico.
+- As compilações de publicação omitem caminhos locais do runtime Android e da biblioteca Forge.
+
 ## 0.5.0-alpha.2 · Teste Turnip R5
 
 Pré-release ARM64 para Android 10 ou posterior com Vulkan compatível. As mudanças abaixo comparam esta build com a [0.5.0-alpha.2](https://github.com/VictorGNW/MoonfallCurse-Android/releases/tag/v0.5.0-alpha.2).

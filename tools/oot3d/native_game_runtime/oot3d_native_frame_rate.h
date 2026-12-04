@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -165,6 +166,22 @@ class NativeVisualSampleCadence {
     uint8_t mFixedSampleMultiplier = 0U;
     bool mHasSourceFrame = false;
     NativeVisualSampleCadenceStats mStats;
+};
+
+// Only the visual replay is optional. The guest refresh and its latest
+// authoritative image still run while the presentation budget is exceeded.
+class NativeInterpolationBudget {
+  public:
+    void Observe(std::chrono::steady_clock::time_point presentedAt, uint32_t targetHz) noexcept;
+    [[nodiscard]] bool ShouldInterpolate() const noexcept { return !mBypassed; }
+
+  private:
+    std::chrono::steady_clock::time_point mPreviousPresentation{};
+    uint32_t mTargetHz = 0U;
+    uint32_t mSamples = 0U;
+    uint32_t mLate = 0U;
+    uint32_t mOnTimeStreak = 0U;
+    bool mBypassed = false;
 };
 
 struct NativePresentationStep {

@@ -986,8 +986,19 @@ void GfxRenderingAPIVulkan::StartFrame() {
         nriAcquire);
     if (const auto timings = mGpuProfiler.BeginFrame(mCurrentFrame, mFrameCounter, mCommandBuffers[mCurrentFrame]);
         mFrameCounter > kFramesInFlight) {
-        if (timings)
-            mDiagnostics.SetGpuTimings(mFrameCounter - kFramesInFlight, *timings);
+        if (timings) {
+            const auto measuredFrame = mFrameCounter - kFramesInFlight;
+            mDiagnostics.SetGpuTimings(measuredFrame, *timings);
+            if (mGpuSummaryEnabled && timings->FrameMilliseconds.has_value() && measuredFrame % 120U == 0U) {
+                std::fprintf(stderr,
+                    "TRIAEVUM_GPU_SUMMARY frame=%u total_ms=%.2f pica_ms=%.2f transfer_ms=%.2f "
+                    "composition_ms=%.2f aa_ms=%.2f scanout_ms=%.2f\n",
+                    measuredFrame, *timings->FrameMilliseconds, timings->NativePicaMilliseconds.value_or(-1.0),
+                    timings->DisplayTransferMilliseconds.value_or(-1.0),
+                    timings->SceneCompositeMilliseconds.value_or(-1.0),
+                    timings->AntiAliasingMilliseconds.value_or(-1.0), timings->ScanoutMilliseconds.value_or(-1.0));
+            }
+        }
         if (Extension::GrassStageProfileEnabled()) {
             const auto measured = timings.value_or(Oot3dVulkanGpuTimings{});
             Extension::ReportGrassStageFrame(

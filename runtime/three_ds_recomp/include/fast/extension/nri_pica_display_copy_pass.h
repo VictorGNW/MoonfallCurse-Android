@@ -26,6 +26,17 @@ struct NriPicaDisplayCopyDesc {
     // Commit a fully composed scene before native UI. Exact transfer copy,
     // restoring the destination's attachment layout without storage usage.
     bool DestinationColorAttachment = false;
+    // The caller knows the underlying source has transfer-source usage.
+    // Snapshots sampled as textures do not all have that usage.
+    bool AllowExactTransfer = false;
+
+    [[nodiscard]] bool UsesExactTransfer() const noexcept {
+        return DestinationColorAttachment ||
+            (AllowExactTransfer && Format == VK_FORMAT_R8G8B8A8_UNORM &&
+             Plan.SourceWidth == Plan.DestinationWidth &&
+             Plan.SourceHeight == Plan.DestinationHeight &&
+             Plan.HorizontalSamples == 1U && Plan.VerticalSamples == 1U);
+    }
 };
 
 [[nodiscard]] inline bool ValidateNriPicaDisplayCopyDesc(
