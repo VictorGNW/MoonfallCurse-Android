@@ -1538,6 +1538,8 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     Extension::PicaGraphicsPipelineManifest mPicaPipelineManifest;
     std::set<uint64_t> mPicaPipelinePrewarmedProfiles;
     std::mutex mPicaAotShaderLogMutex;
+    std::set<std::tuple<Extension::PicaAotShaderStage, uint64_t, uint64_t, size_t>>
+        mNativeFragmentArtifactMissesLogged;
     std::set<std::pair<Extension::PicaAotShaderStage, uint64_t>>
         mPicaAotShaderMissesLogged;
     // Distinct pack modules served, for release qualification (counts per

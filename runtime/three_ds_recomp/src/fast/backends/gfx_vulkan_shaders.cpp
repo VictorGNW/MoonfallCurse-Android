@@ -127,6 +127,7 @@ void GfxRenderingAPIVulkan::ConfigureNativePicaAotShaders() {
     JoinStartupPreparation();
     if (mPreparationQueue) mPreparationQueue->Drain();
     mPicaAotShaderMissesLogged.clear();
+    mNativeFragmentArtifactMissesLogged.clear();
     mPicaAotShaderHitIdentities.clear();
     mPicaAotShaderHits = 0;
     mNativeFragmentArtifactHits = 0;
@@ -372,17 +373,25 @@ GfxRenderingAPIVulkan::ResolveNativePicaShaderSpirv(
     if (!vertexShader && (stage == Extension::PicaAotShaderStage::Fragment ||
                           stage == Extension::PicaAotShaderStage::NriFragment)) {
         // The same order device preparation resolves (Forge's prepared pipelines).
+        const auto identity = Renderer3ds::IdentifyPicaShaderSource(source);
         const auto artifact = Extension::FindPicaBuiltInFragmentSpirv(
-            Renderer3ds::IdentifyPicaShaderSource(source), stage == Extension::PicaAotShaderStage::NriFragment);
+            identity, stage == Extension::PicaAotShaderStage::NriFragment);
         if (!artifact.empty()) {
             ++mNativeFragmentArtifactHits;
             return {artifact.begin(), artifact.end()};
         }
-        const auto identity = Renderer3ds::IdentifyPicaShaderSource(source);
-        const auto stageName = Extension::PicaAotShaderStageName(stage);
-        std::fprintf(stderr, "TRIAEVUM_FRAGMENT_ARTIFACT_MISS stage=%.*s source=%llu bytes=%zu\n",
-                     static_cast<int>(stageName.size()), stageName.data(),
-                     static_cast<unsigned long long>(identity.Id), source.size());
+        bool firstMiss = false;
+        {
+            std::lock_guard lock(mPicaAotShaderLogMutex);
+            firstMiss = mNativeFragmentArtifactMissesLogged
+                            .emplace(stage, identity.Id, identity.SecondaryHash, source.size()).second;
+        }
+        if (firstMiss) {
+            const auto stageName = Extension::PicaAotShaderStageName(stage);
+            std::fprintf(stderr, "TRIAEVUM_FRAGMENT_ARTIFACT_MISS stage=%.*s source=%llu bytes=%zu\n",
+                         static_cast<int>(stageName.size()), stageName.data(),
+                         static_cast<unsigned long long>(identity.Id), source.size());
+        }
     }
     if (!mPicaAotShaderPack.Loaded()) {
         return CompileShaderSpirv(std::string(source), vertexShader,

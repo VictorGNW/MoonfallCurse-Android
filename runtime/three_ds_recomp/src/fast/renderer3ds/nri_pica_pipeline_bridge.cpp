@@ -441,19 +441,19 @@ bool NriPicaPipelineBridge::InitializePipelineCache(std::span<const uint8_t> dat
 #endif
 }
 
-std::vector<uint8_t> NriPicaPipelineBridge::GetPipelineCacheData() const {
+std::vector<uint8_t> NriPicaPipelineBridge::GetPipelineCacheData(uint64_t maximumBytes) const {
 #ifndef ENABLE_RENDERER3DS_NRI
+    (void)maximumBytes;
     return {};
 #else
     if (!Available() || mImpl->PipelineCache == nullptr) return {};
     auto* core = mImpl->Interop->Core();
     uint64_t size = 0;
-    // No size policy here: the store keeps or drops the cache (it outgrows the
-    // plain 64 MiB limit; capping it here once left it silently unsaved).
-    // Only an implausible size is refused before allocating it.
+    // Periodic snapshots can skip data too large to store. Final stores
+    // still inspect the snapshot to decide whether to remove the old file.
     constexpr uint64_t kImplausibleBytes = 4ULL * kMaximumNriPipelineCacheBytes;
     if (core->GetPipelineCacheData(*mImpl->PipelineCache, nullptr, size) != nri::Result::SUCCESS ||
-        size == 0 || size > kImplausibleBytes) return {};
+        size == 0 || size > kImplausibleBytes || size > maximumBytes) return {};
     std::vector<uint8_t> data(static_cast<size_t>(size));
     if (core->GetPipelineCacheData(*mImpl->PipelineCache, data.data(), size) != nri::Result::SUCCESS ||
         size == 0 || size > data.size()) return {};

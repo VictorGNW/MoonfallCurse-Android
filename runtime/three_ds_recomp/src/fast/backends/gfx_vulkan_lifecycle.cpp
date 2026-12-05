@@ -311,7 +311,7 @@ void GfxRenderingAPIVulkan::Init() {
             initialized && (flush == nullptr || std::string_view(flush) != "0")) {
             mNriPipelineCacheFlusher.Start(
                 nriCachePath, MakePipelineCacheHeader(properties), kMaximumNriPipelineCacheBytes,
-                [this] { return mNriPicaPipelineBridge.GetPipelineCacheData(); });
+                [this] { return mNriPicaPipelineBridge.GetPipelineCacheData(kMaximumNriPipelineCacheBytes); });
         }
     }
     LoadDlssFeatureRecord();

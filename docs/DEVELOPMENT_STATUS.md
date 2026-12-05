@@ -18,3 +18,16 @@
 - Integrações opcionais de driver Turnip de PR externa.
 
 Para atualizar: registrar commit, branch, versão, dispositivo, driver, cenário, tempo, evidência e limitações. Não assumir correlação como causalidade.
+
+## Revisão estática do runtime Vulkan
+
+- O branch já grava o cache NRI em segundo plano. A gravação periódica agora
+  consulta o tamanho antes de copiar o cache para a RAM e pula snapshots acima
+  do limite de persistência atual. O fechamento continua inspecionando o
+  snapshot para decidir se deve descartar um cache antigo.
+- Misses de artefatos fragment PICA são registrados uma vez por identidade de
+  shader e estágio em cada sessão do renderizador. A resolução via pack e o
+  fallback de compilação continuam iguais.
+- O aviso histórico de ~171 MB usava outro limite. A revisão identifica uma
+  cópia temporária evitável acima do limite atual, mas ainda faltam medições
+  de RSS, latência de submit e frame pacing no Android.
