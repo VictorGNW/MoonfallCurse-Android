@@ -167,6 +167,9 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
   public:
     explicit GfxRenderingAPIVulkan(GfxWindowBackendSDL2* windowBackend);
     ~GfxRenderingAPIVulkan() override;
+#if defined(__ANDROID__)
+    [[nodiscard]] Extension::PerformanceHudSample ReadPerformanceHud() const override;
+#endif
     void PrepareNativePicaPrograms(std::span<const Renderer3ds::PicaVertexArtifact> vertices) override;
     [[nodiscard]] bool UsesAlwaysAvailablePrograms() const override;
     void SetFrameReproducibleProgramSelection(bool reproducible) override {
@@ -2083,6 +2086,19 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     uint8_t mTextureMipLimit = 0;
     VkResolveModeFlagBits mNativePicaDepthResolveMode = VK_RESOLVE_MODE_NONE;
     bool mGpuSummaryEnabled = false;
+#if defined(__ANDROID__)
+    void RecordPerformanceHudPresentation();
+    std::chrono::steady_clock::time_point mHudPreviousPresent{};
+    bool mHudTracking = false;
+    double mHudWindowSeconds = 0.0;
+    uint32_t mHudWindowFrames = 0;
+    double mHudSessionSeconds = 0.0;
+    uint64_t mHudSessionFrames = 0;
+    double mHudLongestFrameSeconds = 0.0;
+    float mHudGpuMilliseconds = -1.0F;
+    mutable std::mutex mHudSampleMutex;
+    Extension::PerformanceHudSample mHudSample;
+#endif
     bool mFrameSubmitted = false;
     std::atomic<bool> mImGuiInitialized{false};
     VkViewport mViewport{};

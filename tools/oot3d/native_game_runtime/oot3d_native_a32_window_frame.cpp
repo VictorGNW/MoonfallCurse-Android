@@ -11,6 +11,8 @@
 #include "three_ds_touch_overlay_settings.h"
 #if defined(__ANDROID__)
 #include "android_host.h"
+
+#include <unistd.h>
 #endif
 
 namespace Oot3dA32Window {
@@ -144,6 +146,66 @@ void AppendTopScreenDpadPickerHoldRings(
 
 } // namespace
 
+#if defined(__ANDROID__)
+void NativeA32WindowSession::DrawPerformanceHud() {
+  constexpr auto slate = IM_COL32(15, 19, 28, 204);
+  constexpr auto lavender = IM_COL32(218, 190, 255, 255);
+  constexpr auto white = IM_COL32(239, 239, 245, 255);
+  const auto now = std::chrono::steady_clock::now();
+  if (now >= performanceHudNextUpdate) {
+    performanceHudNextUpdate = now + std::chrono::milliseconds(500);
+    const auto sample = titleRenderBackend == nullptr ? Fast::Extension::PerformanceHudSample{}
+                                                     : titleRenderBackend->ReadPerformanceHud();
+    const auto formatRate = [](auto& text, float fps) {
+      if (fps > 0.0F) std::snprintf(text.data(), text.size(), "%.0f", fps);
+      else std::snprintf(text.data(), text.size(), "--");
+    };
+    std::array<char, 16> fps{}, average{}, minimum{}, gpu{}, ram{};
+    formatRate(fps, sample.Fps);
+    formatRate(average, sample.AverageFps);
+    formatRate(minimum, sample.MinimumFps);
+    if (sample.GpuMilliseconds >= 0.0F)
+      std::snprintf(gpu.data(), gpu.size(), "%.1f ms", sample.GpuMilliseconds);
+    else
+      std::snprintf(gpu.data(), gpu.size(), "--");
+
+    std::ifstream statm("/proc/self/statm");
+    uint64_t virtualPages = 0, residentPages = 0;
+    const long pageSize = sysconf(_SC_PAGESIZE);
+    if (pageSize > 0 && (statm >> virtualPages >> residentPages))
+      std::snprintf(ram.data(), ram.size(), "%.1f GB", residentPages * double(pageSize) / 1e9);
+    else
+      std::snprintf(ram.data(), ram.size(), "--");
+
+    std::snprintf(performanceHudFps.data(), performanceHudFps.size(), "%s FPS", fps.data());
+    std::snprintf(performanceHudDetails.data(), performanceHudDetails.size(),
+                  "  |  AVG %s  |  MIN %s  |  GPU %s  |  RAM %s",
+                  average.data(), minimum.data(), gpu.data(), ram.data());
+  }
+  const auto* viewport = ImGui::GetMainViewport();
+  auto* font = ImGui::GetFont();
+  const float maxWidth = viewport->Size.x;
+  float fontSize = std::clamp(viewport->Size.y * 0.024F, 13.0F, 32.0F);
+  const auto textWidth = [&](const char* text) {
+    return font->CalcTextSizeA(fontSize, std::numeric_limits<float>::max(), 0.0F, text).x;
+  };
+  float fpsWidth = textWidth(performanceHudFps.data());
+  float totalWidth = fpsWidth + textWidth(performanceHudDetails.data());
+  if (totalWidth + fontSize * 2.5F > maxWidth) {
+    fontSize *= maxWidth / (totalWidth + fontSize * 2.5F);
+    fpsWidth = textWidth(performanceHudFps.data());
+    totalWidth = fpsWidth + textWidth(performanceHudDetails.data());
+  }
+  const ImVec2 bar{viewport->Pos.x + fontSize * 0.6F, viewport->Pos.y + fontSize * 0.6F};
+  const ImVec2 text{bar.x + fontSize * 0.5F, bar.y + fontSize * 0.27F};
+  auto* draw = ImGui::GetForegroundDrawList();
+  draw->AddRectFilled(bar, {bar.x + totalWidth + fontSize, bar.y + fontSize * 1.55F},
+                      slate, fontSize * 0.34F);
+  draw->AddText(font, fontSize, text, lavender, performanceHudFps.data());
+  draw->AddText(font, fontSize, {text.x + fpsWidth, text.y}, white, performanceHudDetails.data());
+}
+#endif
+
 bool NativeA32WindowSession::RunFrame() {
 #if defined(TRIAEVUM_DEVELOPER_TOOLS)
   if(controlConfigRuntime) Oot3dNativeGame::DriveOverlayAcceptance(presentationFrameCount,*controlConfigRuntime);
@@ -173,11 +235,9 @@ bool NativeA32WindowSession::RunFrame() {
   widescreenProjection.CurrentHostFrame =
       static_cast<uint32_t>(presentationFrameCount);
   WindowDemoFrameTiming frameTiming;
+  const auto frameGraphicsSettings = Fast::Extension::GraphicsSettingsRuntime::Instance().Snapshot();
   const auto requestedPresentationPolicy =
-      Fast::Extension::ResolvePresentationPacingPolicy(
-          Fast::Extension::GraphicsSettingsRuntime::Instance()
-              .Snapshot()
-              .FrameRate);
+      Fast::Extension::ResolvePresentationPacingPolicy(frameGraphicsSettings.FrameRate);
 #if defined(__ANDROID__)
   if (inputAdmissionFollowsFrameGeneration) {
     // Only fixed-rate Frame Gen supplies presentation deadlines for adaptive
@@ -1059,6 +1119,12 @@ bool NativeA32WindowSession::RunFrame() {
   Fast::Renderer3ds::SlowStepTrace presentSteps("present");
   // The first frames render under the preparation screen.
   preparationScreen.Draw(preparationStatus);
+#if defined(__ANDROID__)
+  if (frameGraphicsSettings.PerformanceHud && !inGameMenu.IsOpen())
+    DrawPerformanceHud();
+  else
+    performanceHudNextUpdate = {};
+#endif
   gui->EndDraw();
   presentSteps.Mark("gui_end_draw");
   const bool measureMainWork = mainPerformanceHint.Active() && presentationPeriodMicroseconds != 0U;

@@ -132,11 +132,13 @@ bool EnvironmentFlag(const char* name) {
 
 void Oot3dVulkanGpuProfiler::Initialize(
     VkPhysicalDevice physicalDevice, VkDevice device,
-    uint32_t queueFamily, bool enabled) {
+    uint32_t queueFamily, bool detailed, bool allowFrameTiming) {
     Shutdown();
     // Either developer trace enables the timestamps by itself.
     const bool timeline = EnvironmentFlag("TRIAEVUM_GPU_TIMELINE");
-    if (!(enabled || timeline || EnvironmentFlag("TRIAEVUM_GPU_GAP_TRACE") || Extension::GrassStageProfileEnabled()) ||
+    mGapTrace = EnvironmentFlag("TRIAEVUM_GPU_GAP_TRACE");
+    mDetailed = detailed || timeline || mGapTrace || Extension::GrassStageProfileEnabled();
+    if (!(mDetailed || allowFrameTiming) ||
         physicalDevice == VK_NULL_HANDLE || device == VK_NULL_HANDLE) {
         return;
     }
@@ -167,8 +169,6 @@ void Oot3dVulkanGpuProfiler::Initialize(
     }
     mDevice = device;
     mNanosecondsPerTick = properties.limits.timestampPeriod;
-    const char* gapTrace = std::getenv("TRIAEVUM_GPU_GAP_TRACE");
-    mGapTrace = gapTrace != nullptr && std::string_view(gapTrace) == "1";
     if (timeline) {
         VkQueryPoolCreateInfo timelineInfo{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         timelineInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
@@ -306,6 +306,7 @@ void Oot3dVulkanGpuProfiler::Shutdown() {
     mPool = VK_NULL_HANDLE;
     mNanosecondsPerTick = 0.0;
     mFrames = {};
+    mTimingFrame = false;
 }
 
 uint32_t Oot3dVulkanGpuProfiler::Query(
@@ -332,19 +333,24 @@ std::optional<double> Oot3dVulkanGpuProfiler::ReadMilliseconds(
 
 std::optional<Oot3dVulkanGpuTimings>
 Oot3dVulkanGpuProfiler::BeginFrame(
-    uint32_t slot, uint64_t, VkCommandBuffer commandBuffer) {
+    uint32_t slot, uint64_t, VkCommandBuffer commandBuffer, bool frameTiming) {
+    mTimingFrame = mDetailed || frameTiming;
     if (mPool == VK_NULL_HANDLE || slot >= kFramesInFlight ||
         commandBuffer == VK_NULL_HANDLE) {
         return std::nullopt;
     }
 
     auto& frame = mFrames[slot];
+    if (!mTimingFrame) {
+        frame.Pending = false;
+        return std::nullopt;
+    }
     std::optional<Oot3dVulkanGpuTimings> result;
     if (frame.Pending) {
         Oot3dVulkanGpuTimings timings;
         bool anyTiming = false;
         for (size_t index = 0;
-             index < Extension::kGpuProfileScopeCount; ++index) {
+             index < (mDetailed ? Extension::kGpuProfileScopeCount : 1U); ++index) {
             const auto scope =
                 static_cast<Extension::GpuProfileScope>(index);
             if (!frame.Plan.Written(scope)) {
@@ -368,7 +374,7 @@ Oot3dVulkanGpuProfiler::BeginFrame(
     vkCmdResetQueryPool(
         commandBuffer, mPool,
         slot * Extension::kGpuProfileQueriesPerFrame,
-        Extension::kGpuProfileQueriesPerFrame);
+        mDetailed ? Extension::kGpuProfileQueriesPerFrame : 2U);
     if (mTimelinePool != VK_NULL_HANDLE) {
         vkCmdResetQueryPool(commandBuffer, mTimelinePool, slot * kTimelineMarksPerFrame,
                             kTimelineMarksPerFrame);
@@ -380,7 +386,7 @@ Oot3dVulkanGpuProfiler::BeginFrame(
 
 void Oot3dVulkanGpuProfiler::EndFrame(
     uint32_t slot, VkCommandBuffer commandBuffer) {
-    if (mPool == VK_NULL_HANDLE || slot >= kFramesInFlight ||
+    if (!mTimingFrame || mPool == VK_NULL_HANDLE || slot >= kFramesInFlight ||
         commandBuffer == VK_NULL_HANDLE) {
         return;
     }
@@ -406,6 +412,7 @@ void Oot3dVulkanGpuProfiler::BeginScope(
     }
     if (mPool == VK_NULL_HANDLE || slot >= kFramesInFlight ||
         commandBuffer == VK_NULL_HANDLE ||
+        !mTimingFrame || (!mDetailed && scope != Extension::GpuProfileScope::Frame) ||
         !mFrames[slot].Plan.Begin(scope)) {
         return;
     }
@@ -422,6 +429,7 @@ void Oot3dVulkanGpuProfiler::EndScope(
     }
     if (mPool == VK_NULL_HANDLE || slot >= kFramesInFlight ||
         commandBuffer == VK_NULL_HANDLE ||
+        !mTimingFrame || (!mDetailed && scope != Extension::GpuProfileScope::Frame) ||
         !mFrames[slot].Plan.End(scope)) {
         return;
     }

@@ -1605,7 +1605,13 @@ SerializeGraphicsSettings(const GraphicsSettings& settings) {
         {"FrameRate",
          {{"Mode", EnumName(PlatformFrameRateMode(settings.FrameRate),
                             kFrameRateNames)}}},
-        {"Presentation", {{"VSync", settings.VSync}}},
+        {"Presentation",
+         {
+             {"VSync", settings.VSync},
+#if defined(__ANDROID__)
+             {"PerformanceHud", settings.PerformanceHud},
+#endif
+         }},
         {"Camera",
          {{"FovMultiplier", settings.FovMultiplier},
           {"ExtendedDrawDistance", settings.ExtendedDrawDistance}}},
@@ -1943,6 +1949,12 @@ GraphicsSettingsLoadResult DecodeGraphicsSettings(
                           "Graphics.Presentation", result)) {
         ReadScalar(*presentation, "VSync", result.Value.VSync,
                    "Graphics.Presentation.VSync", result);
+#if defined(__ANDROID__)
+        if (FindMember(*presentation, "PerformanceHud") != nullptr) {
+            ReadScalar(*presentation, "PerformanceHud", result.Value.PerformanceHud,
+                       "Graphics.Presentation.PerformanceHud", result);
+        }
+#endif
     }
     if (const Json* camera =
             RequireObject(document, "Camera", "Graphics.Camera",

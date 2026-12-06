@@ -271,6 +271,12 @@ private:
   void InstallProductCrashDiagnostics();
   // One iteration of the frame loop; false when the frame closed the window.
   bool RunFrame();
+#if defined(__ANDROID__)
+  void DrawPerformanceHud();
+  std::chrono::steady_clock::time_point performanceHudNextUpdate{};
+  std::array<char, 24> performanceHudFps{};
+  std::array<char, 100> performanceHudDetails{};
+#endif
   // The phases of one guest refresh inside RunFrame() (oot3d_native_a32_window_frame.cpp).
   bool SampleGuestRefreshInput(
       const uint32_t &guestRefreshIndex,

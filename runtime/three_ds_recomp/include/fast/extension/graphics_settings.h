@@ -443,6 +443,9 @@ struct GraphicsSettings {
     std::vector<std::string> RemovedTitleGrassRules;
     EffectsSettings Effects;
     TexturePackSettings TexturePacks;
+#if defined(__ANDROID__)
+    bool PerformanceHud = false;
+#endif
 };
 
 struct GraphicsSettingsIssue {

@@ -365,6 +365,9 @@ GraphicsSettings GraphicsSettingsService::KeepHostOwnedSettings(
     value.RefreshRate = current.RefreshRate;
     value.Aspect = current.Aspect;
     value.VSync = current.VSync;
+#if defined(__ANDROID__)
+    value.PerformanceHud = current.PerformanceHud;
+#endif
     value.TexturePacks = current.TexturePacks;
     value.Grass.Rules = current.Grass.Rules;
     value.Grass.Masks = current.Grass.Masks;

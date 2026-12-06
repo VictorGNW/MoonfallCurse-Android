@@ -984,11 +984,30 @@ void GfxRenderingAPIVulkan::StartFrame() {
         static_cast<uint32_t>(mSwapchainImages.size()),
         nriAcquire,
         nriAcquire);
-    if (const auto timings = mGpuProfiler.BeginFrame(mCurrentFrame, mFrameCounter, mCommandBuffers[mCurrentFrame]);
+#if defined(__ANDROID__)
+    const bool hudGpuTiming = mFrameGraphicsSettings.PerformanceHud;
+    if (!hudGpuTiming && mHudTracking) {
+        mHudPreviousPresent = {};
+        mHudWindowSeconds = mHudSessionSeconds = mHudLongestFrameSeconds = 0.0;
+        mHudWindowFrames = 0;
+        mHudSessionFrames = 0;
+        mHudGpuMilliseconds = -1.0F;
+        std::scoped_lock lock(mHudSampleMutex);
+        mHudSample = {};
+    }
+    mHudTracking = hudGpuTiming;
+#else
+    constexpr bool hudGpuTiming = false;
+#endif
+    if (const auto timings = mGpuProfiler.BeginFrame(mCurrentFrame, mFrameCounter, mCommandBuffers[mCurrentFrame], hudGpuTiming);
         mFrameCounter > kFramesInFlight) {
         if (timings) {
             const auto measuredFrame = mFrameCounter - kFramesInFlight;
             mDiagnostics.SetGpuTimings(measuredFrame, *timings);
+#if defined(__ANDROID__)
+            if (hudGpuTiming && timings->FrameMilliseconds.has_value())
+                mHudGpuMilliseconds = static_cast<float>(*timings->FrameMilliseconds);
+#endif
             if (mGpuSummaryEnabled && timings->FrameMilliseconds.has_value() && measuredFrame % 120U == 0U) {
                 std::fprintf(stderr,
                     "TRIAEVUM_GPU_SUMMARY frame=%u total_ms=%.2f pica_ms=%.2f transfer_ms=%.2f "
@@ -1077,12 +1096,47 @@ void GfxRenderingAPIVulkan::EndFrame() {
     mFrameSubmitted = true;
 }
 
+#if defined(__ANDROID__)
+Extension::PerformanceHudSample GfxRenderingAPIVulkan::ReadPerformanceHud() const {
+    std::scoped_lock lock(mHudSampleMutex);
+    return mHudSample;
+}
+
+void GfxRenderingAPIVulkan::RecordPerformanceHudPresentation() {
+    const auto now = std::chrono::steady_clock::now();
+    const auto previous = std::exchange(mHudPreviousPresent, now);
+    if (previous == std::chrono::steady_clock::time_point{}) return;
+    const double seconds = std::chrono::duration<double>(now - previous).count();
+    if (seconds <= 0.0) return;
+
+    mHudWindowSeconds += seconds;
+    ++mHudWindowFrames;
+    mHudSessionSeconds += seconds;
+    ++mHudSessionFrames;
+    mHudLongestFrameSeconds = std::max(mHudLongestFrameSeconds, seconds);
+    if (mHudWindowSeconds < 0.5) return;
+
+    std::scoped_lock lock(mHudSampleMutex);
+    mHudSample = {
+        static_cast<float>(mHudWindowFrames / mHudWindowSeconds),
+        static_cast<float>(mHudSessionFrames / mHudSessionSeconds),
+        static_cast<float>(1.0 / mHudLongestFrameSeconds),
+        mHudGpuMilliseconds,
+    };
+    mHudWindowSeconds = 0.0;
+    mHudWindowFrames = 0;
+}
+#endif
+
 void GfxRenderingAPIVulkan::FinishRender() {
     Renderer3ds::SlowStepScope slowStep("finish_render");
     if (!mFrameSubmitted) {
         return;
     }
     bool nriPresented = false;
+#if defined(__ANDROID__)
+    bool queuedForPresentation = false;
+#endif
     if (mBenchmarkNoPresent) {
         // Throughput benchmark: the frame is complete once submitted.
     } else if (mNriSwapchain.Active()) {
@@ -1099,6 +1153,9 @@ void GfxRenderingAPIVulkan::FinishRender() {
                 mNriSwapchain.UnavailableReason());
         } else {
             nriPresented = true;
+#if defined(__ANDROID__)
+            queuedForPresentation = true;
+#endif
         }
     } else if (mAsyncPresentSupported) {
         PresentRequest request;
@@ -1113,6 +1170,9 @@ void GfxRenderingAPIVulkan::FinishRender() {
             mPresentRequests.push_back(request);
         }
         mPresentRequestCondition.notify_one();
+#if defined(__ANDROID__)
+        queuedForPresentation = true;
+#endif
     } else {
         VkPresentInfoKHR presentInfo{ VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
         presentInfo.waitSemaphoreCount = 1;
@@ -1125,6 +1185,9 @@ void GfxRenderingAPIVulkan::FinishRender() {
             std::lock_guard swapchainLock(mSwapchainCallMutex);
             present = vkQueuePresentKHR(mPresentQueue, &presentInfo);
         }
+#if defined(__ANDROID__)
+        queuedForPresentation = present == VK_SUCCESS || present == VK_SUBOPTIMAL_KHR;
+#endif
         if (present == VK_ERROR_OUT_OF_DATE_KHR) {
             std::fprintf(stderr, "TRIAEVUM_SWAPCHAIN_DIRTY reason=present_out_of_date\n");
             mSwapchainDirty = true;
@@ -1144,6 +1207,10 @@ void GfxRenderingAPIVulkan::FinishRender() {
         if (!firstPresentReported.exchange(true, std::memory_order_relaxed))
             StartupCheckpointf("first_frame_presented %ux%u", mSwapchainExtent.width, mSwapchainExtent.height);
     }
+#if defined(__ANDROID__)
+    if (queuedForPresentation && mFrameGraphicsSettings.PerformanceHud)
+        RecordPerformanceHudPresentation();
+#endif
     mDiagnostics.RecordNriSwapchainPresent(nriPresented);
     mDiagnostics.RecordEffectGeometryProvider(
         mInteractiveGrassProviderExecution.Summary());

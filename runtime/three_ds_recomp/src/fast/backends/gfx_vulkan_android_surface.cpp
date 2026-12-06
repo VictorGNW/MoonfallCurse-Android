@@ -29,6 +29,7 @@ void GfxRenderingAPIVulkan::NoteAndroidSurfaceLost(const char* where) noexcept {
 }
 
 void GfxRenderingAPIVulkan::DropAndroidSurface(const char* reason) {
+    mHudPreviousPresent = {};
     WaitForAllPresents();
     StopPresentWorker();
     CheckVk(vkDeviceWaitIdle(mDevice), "vkDeviceWaitIdle(drop Android surface)");

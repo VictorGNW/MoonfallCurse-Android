@@ -757,8 +757,13 @@ void GfxRenderingAPIVulkan::Init() {
     mScanoutProbe.Initialize(mPhysicalDevice, mDevice, kFramesInFlight);
     const char* gpuSummary = std::getenv("TRIAEVUM_GPU_SUMMARY");
     mGpuSummaryEnabled = gpuSummary != nullptr && std::string_view(gpuSummary) == "1";
+#if defined(__ANDROID__)
+    constexpr bool allowHudTiming = true;
+#else
+    constexpr bool allowHudTiming = false;
+#endif
     mGpuProfiler.Initialize(mPhysicalDevice, mDevice, mGraphicsQueueFamily,
-                            mDiagnostics.Enabled() || mGpuSummaryEnabled);
+                            mDiagnostics.Enabled() || mGpuSummaryEnabled, allowHudTiming);
     mGpuProfiler.AttachBreadcrumbs(mBreadcrumbs.Active() ? &mBreadcrumbs : nullptr);
     if (mGpuProfiler.TimelineEnabled() && mNriInterop.Available())
         mNriInterop.SetTimelineMark([this](uint32_t frameSlot, const char* label) {

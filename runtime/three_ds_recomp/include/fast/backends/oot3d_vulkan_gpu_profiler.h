@@ -24,11 +24,11 @@ class Oot3dVulkanGpuProfiler {
     static constexpr uint32_t kFramesInFlight = 2;
 
     void Initialize(VkPhysicalDevice physicalDevice, VkDevice device,
-                    uint32_t queueFamily, bool enabled);
+                    uint32_t queueFamily, bool detailed, bool allowFrameTiming = false);
     void Shutdown();
 
     std::optional<Oot3dVulkanGpuTimings> BeginFrame(
-        uint32_t slot, uint64_t frameIndex, VkCommandBuffer commandBuffer);
+        uint32_t slot, uint64_t frameIndex, VkCommandBuffer commandBuffer, bool frameTiming = false);
     void EndFrame(uint32_t slot, VkCommandBuffer);
 
     void BeginScope(uint32_t slot, Extension::GpuProfileScope scope,
@@ -90,6 +90,8 @@ class Oot3dVulkanGpuProfiler {
     VkQueryPool mPool = VK_NULL_HANDLE;
     double mNanosecondsPerTick = 0.0;
     std::array<FrameState, kFramesInFlight> mFrames{};
+    bool mDetailed = false;
+    bool mTimingFrame = false;
     bool mGapTrace = false;
     uint64_t mGapTraceLastEnd = 0;
     double mGapTraceBusy = 0.0;
