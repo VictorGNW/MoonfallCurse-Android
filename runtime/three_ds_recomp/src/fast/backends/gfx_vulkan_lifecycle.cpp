@@ -662,6 +662,20 @@ void GfxRenderingAPIVulkan::Init() {
     mSgsrEdgeDirSupported = mNriPicaScanoutPass.Available() && mNriPicaDisplayCopyPass.Available() &&
         canFilter(VK_FORMAT_R8G8B8A8_UNORM);
     mSgsrFloatSourceSupported = canFilter(VK_FORMAT_R16G16B16A16_SFLOAT);
+    VkPhysicalDeviceDriverProperties scanoutDriver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceProperties2 scanoutProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    scanoutProperties.pNext = &scanoutDriver;
+    vkGetPhysicalDeviceProperties2(mPhysicalDevice, &scanoutProperties);
+    if (mSgsrEdgeDirSupported &&
+        Renderer3ds::PicaXclipse960ConservativeCompilation(scanoutDriver.driverID,
+                                                           scanoutProperties.properties.deviceName)) {
+        // Prepare this one optional pipeline before gameplay on the driver that
+        // stalled the presentation loop on its first use.
+        StartupCheckpoint("vulkan_xclipse960_sgsr_pipeline_start");
+        const bool ready = mNriPicaScanoutPass.ConfigureOffscreen(VK_FORMAT_R8G8B8A8_UNORM, true);
+        StartupCheckpoint(ready ? "vulkan_xclipse960_sgsr_pipeline_ready"
+                                : "vulkan_xclipse960_sgsr_pipeline_fallback");
+    }
     settingsRuntime.SetCapability(Extension::GraphicsCapability::SgsrEdgeDir, mSgsrEdgeDirSupported);
 #endif
     StartupCheckpoint("vulkan_scanout_initialized");
