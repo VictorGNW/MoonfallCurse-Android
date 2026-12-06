@@ -173,6 +173,26 @@ bool NativeA32WindowSession::RunFrame() {
   widescreenProjection.CurrentHostFrame =
       static_cast<uint32_t>(presentationFrameCount);
   WindowDemoFrameTiming frameTiming;
+  const auto requestedPresentationPolicy =
+      Fast::Extension::ResolvePresentationPacingPolicy(
+          Fast::Extension::GraphicsSettingsRuntime::Instance()
+              .Snapshot()
+              .FrameRate);
+#if defined(__ANDROID__)
+  if (inputAdmissionFollowsFrameGeneration) {
+    // Only fixed-rate Frame Gen supplies presentation deadlines for adaptive
+    // admission. Uncapped presentation also interpolates, but has no deadline.
+    const bool frameGenerationEnabled = requestedPresentationPolicy.Composition.FixedMultiplier() &&
+        frameRateContract.VisualInterpolationAllowed;
+    using Oot3dNativeGame::NativeInputAdmissionMode;
+    const auto mode = frameGenerationEnabled ? NativeInputAdmissionMode::Auto
+                                            : NativeInputAdmissionMode::Off;
+    if (mode != inputAdmission.Mode()) {
+      inputAdmission.SetMode(mode);
+      inputSampleDelay.Reset();
+    }
+  }
+#endif
   // Input sampling waits come first. With parallel presentation the next
   // frame starts only once the previous one has ended (presented); then it
   // begins its renderer frame (frame slot fence and swapchain image
@@ -220,11 +240,6 @@ bool NativeA32WindowSession::RunFrame() {
   std::chrono::steady_clock::duration mainWorkIdle{};
   // The SDL events just pumped are the physical input this frame polls.
   auto inputPumpTime = std::chrono::steady_clock::now();
-  const auto requestedPresentationPolicy =
-      Fast::Extension::ResolvePresentationPacingPolicy(
-          Fast::Extension::GraphicsSettingsRuntime::Instance()
-              .Snapshot()
-              .FrameRate);
   if (Fast::Extension::PresentationPacingPolicyChanged(
           presentationPacingPolicy, requestedPresentationPolicy)) {
     const auto requestedCompositionPolicy =

@@ -55,6 +55,8 @@ class NativeInputAdmissionController final {
         NativeInputAdmissionMode mode = NativeInputAdmissionMode::On,
         NativeInputAdmissionTuning tuning = {}) noexcept;
 
+    void SetMode(NativeInputAdmissionMode mode) noexcept;
+
     // Called once per host frame, before the frame decides whether to wait.
     // The counts are the refresh frames observed (admitted, paced) since the
     // previous call and how many of them were late.

@@ -1958,6 +1958,9 @@ void NativeA32WindowSession::Setup() {
         (void)Oot3dNativeGame::ParseNativeInputAdmissionMode(value, &admissionMode);
       }
     }
+#if defined(__ANDROID__)
+    inputAdmissionFollowsFrameGeneration = admissionMode == Oot3dNativeGame::NativeInputAdmissionMode::Auto;
+#endif
     inputAdmission = Oot3dNativeGame::NativeInputAdmissionController(admissionMode);
   }
 

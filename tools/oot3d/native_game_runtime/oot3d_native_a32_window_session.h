@@ -668,6 +668,9 @@ private:
   // admitted refresh frames it paced and how many missed their deadline.
   Oot3dNativeGame::NativeInputAdmissionController inputAdmission;
   bool inputAdmissionLateSampling = true;
+#if defined(__ANDROID__)
+  bool inputAdmissionFollowsFrameGeneration = false;
+#endif
   std::atomic<uint64_t> admittedRefreshFramesPaced{0};
   std::atomic<uint64_t> admittedRefreshFramesLate{0};
   uint64_t admittedRefreshFramesPacedSeen = 0;
