@@ -159,7 +159,7 @@ bool HiZReflectionPass::Initialize(VkPhysicalDevice physicalDevice,
                                    NriInteropContext& interop) {
     Shutdown();
     if (AvoidBarrierHeavyMobileEffects(physicalDevice)) {
-        mImpl->Reason = "screen-space reflections are disabled on Android Adreno 610";
+        mImpl->Reason = "screen-space reflections are disabled by the Android GPU compatibility profile";
         return false;
     }
     mImpl->Device = device;

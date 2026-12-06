@@ -18,7 +18,7 @@ bool NriUpscalerPass::Initialize(VkPhysicalDevice physicalDevice,
                                  NriInteropContext& interop) {
     Shutdown();
     if (AvoidBarrierHeavyMobileEffects(physicalDevice)) {
-        mUnavailableReason = "compute upscaling is disabled on Android Adreno 610";
+        mUnavailableReason = "compute upscaling is disabled by the Android GPU compatibility profile";
         return false;
     }
     mDevice = device;

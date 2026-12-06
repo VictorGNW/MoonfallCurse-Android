@@ -194,7 +194,12 @@ void GfxRenderingAPIVulkan::Init() {
     }
     CreateLogicalDevice();
     StartupCheckpoint("vulkan_device");
-    if (Extension::AvoidBarrierHeavyMobileEffects(mPhysicalDevice))
+    VkPhysicalDeviceProperties compatibilityProperties{};
+    vkGetPhysicalDeviceProperties(mPhysicalDevice, &compatibilityProperties);
+    const bool xclipseCompatibility = Extension::UseXclipse540Compatibility(compatibilityProperties);
+    if (xclipseCompatibility)
+        StartupCheckpoint("vulkan_xclipse540_compatibility");
+    else if (Extension::AvoidBarrierHeavyMobileEffects(compatibilityProperties))
         StartupCheckpoint("vulkan_adreno610_compatibility");
 
     CreatePipelineCache();
@@ -663,7 +668,7 @@ void GfxRenderingAPIVulkan::Init() {
     StartupCheckpoint("vulkan_init_shader_resources");
     CreateShaderResources();
     StartupCheckpoint("vulkan_shader_resources_initialized");
-    bool picaDynamicRenderingEnabled = mDynamicRenderingEnabled;
+    bool picaDynamicRenderingEnabled = mDynamicRenderingEnabled && !xclipseCompatibility;
     if (const char* overrideValue =
             std::getenv("OOT3D_GRAPHICS_PICA_DYNAMIC_RENDERING");
         overrideValue != nullptr &&

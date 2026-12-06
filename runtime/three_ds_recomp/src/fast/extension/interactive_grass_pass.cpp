@@ -1303,7 +1303,7 @@ bool InteractiveGrassPass::Initialize(VkPhysicalDevice physicalDevice,
     VkPhysicalDeviceProperties grassDeviceProperties{};
     vkGetPhysicalDeviceProperties(physicalDevice, &grassDeviceProperties);
     if (AvoidBarrierHeavyMobileEffects(grassDeviceProperties)) {
-        mImpl->Reason = "interactive grass is disabled on Android Adreno 610";
+        mImpl->Reason = "interactive grass is disabled by the Android GPU compatibility profile";
         return false;
     }
     mImpl->PhysicalDevice = physicalDevice;
