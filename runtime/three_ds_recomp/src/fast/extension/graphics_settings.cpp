@@ -211,6 +211,7 @@ bool GraphicsSettingsValidation::Accepted() const {
 GraphicsSettingsService::GraphicsSettingsService(GraphicsSettings initial)
     : mCurrent(std::move(initial)) {
 #if defined(__ANDROID__)
+    mCurrent.FrameRate = PlatformFrameRateMode(mCurrent.FrameRate);
     mCurrent.Window = kDefaultWindowMode;
     ApplyAndroidEffectsPolicy(mCurrent.Effects);
     if (mCurrent.AntiAliasing == AntiAliasingMode::Msaa || mCurrent.AntiAliasing == AntiAliasingMode::Taa)
@@ -378,6 +379,7 @@ GraphicsSettingsValidation GraphicsSettingsService::Validate(
     GraphicsSettings value, const GraphicsCapabilities& capabilities) {
     GraphicsSettingsValidation result;
 #if defined(__ANDROID__)
+    value.FrameRate = PlatformFrameRateMode(value.FrameRate);
     value.Window = kDefaultWindowMode;
 #endif
     value.OutputWidth = std::max(320U, value.OutputWidth);

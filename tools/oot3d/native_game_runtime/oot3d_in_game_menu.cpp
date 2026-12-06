@@ -468,12 +468,20 @@ void InGameMenu::BuildVideoTab(Menu::Document &document) {
   tab.Rows.push_back(graphicsToggle(
       "VSync", "Waits for the display refresh: no tearing, a little more latency.",
       [](const auto &s) { return s.VSync; }, [](auto &s, bool value) { s.VSync = value; }, true));
+#if defined(__ANDROID__)
+  tab.Rows.push_back(graphicsChoice(
+      "Frame rate", "The game updates at 30 FPS. Interpolated 2x adds intermediate frames for 60 FPS.",
+      {"Original 30 FPS", "Interpolated 2x (60 FPS)", "Uncapped"},
+      [](const auto &s) { return Fast::Extension::AndroidFrameRateChoice(s.FrameRate); },
+      [](auto &s, int value) { s.FrameRate = Fast::Extension::kAndroidFrameRateModes[value]; }));
+#else
   tab.Rows.push_back(graphicsChoice(
       "Frame rate", "The game runs at its original 30 frames per second; the interpolated modes present 60 or 90 by "
                     "interpolating the rendered frames. Uncapped presents every rendered frame as it is ready.",
       {"Original 30 FPS", "Interpolated 2x (60 FPS)", "Interpolated 3x (90 FPS)", "Uncapped"},
       [](const auto &s) { return static_cast<int>(s.FrameRate); },
       [](auto &s, int value) { s.FrameRate = static_cast<FrameRateMode>(value); }));
+#endif
   {
     // Recovery from the pad when F1 is out of sight (#93, #109, #51): the
     // host-owned reset the safe presentation applies after a launch that

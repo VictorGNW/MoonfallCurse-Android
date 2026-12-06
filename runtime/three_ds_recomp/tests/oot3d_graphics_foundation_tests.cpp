@@ -2778,9 +2778,16 @@ TEST(Oot3dPresentationPacing,
 
     const auto interpolated3x = ResolvePresentationPacingPolicy(FrameRateMode::Interpolated3x);
     EXPECT_TRUE(interpolated3x.Enabled);
+#if defined(__ANDROID__)
+    EXPECT_EQ(interpolated3x.TargetRateHz, 60U);
+    EXPECT_EQ(interpolated3x.Composition.Interpolation, NativeVisualInterpolationMode::Fixed2x);
+    EXPECT_EQ(interpolated3x.Composition.FixedSampleMultiplier, 2U);
+    EXPECT_EQ(kAndroidFrameRateModes[AndroidFrameRateChoice(FrameRateMode::Uncapped)], FrameRateMode::Uncapped);
+#else
     EXPECT_EQ(interpolated3x.TargetRateHz, 90U);
     EXPECT_EQ(interpolated3x.Composition.Interpolation, NativeVisualInterpolationMode::Fixed3x);
     EXPECT_EQ(interpolated3x.Composition.FixedSampleMultiplier, 3U);
+#endif
 
     const auto uncapped =
         ResolvePresentationPacingPolicy(FrameRateMode::Uncapped);
@@ -2791,7 +2798,11 @@ TEST(Oot3dPresentationPacing,
 
     EXPECT_FALSE(PresentationPacingPolicyChanged(original, original));
     EXPECT_TRUE(PresentationPacingPolicyChanged(original, interpolated2x));
+#if defined(__ANDROID__)
+    EXPECT_FALSE(PresentationPacingPolicyChanged(interpolated2x, interpolated3x));
+#else
     EXPECT_TRUE(PresentationPacingPolicyChanged(interpolated2x, interpolated3x));
+#endif
     EXPECT_TRUE(PresentationPacingPolicyChanged(interpolated3x, uncapped));
 
     const auto x2Sample = BuildNativeFrameTemporalSample(interpolated2x.Composition,
@@ -2801,12 +2812,14 @@ TEST(Oot3dPresentationPacing,
     EXPECT_EQ(x2Sample.SampleOrdinal, 1U);
     EXPECT_FLOAT_EQ(x2Sample.SampleDeltaSeconds, 1.0F / 60.0F);
 
+#if !defined(__ANDROID__)
     const auto x3Sample = BuildNativeFrameTemporalSample(
         interpolated3x.Composition, NativeFrameTemporalSampleKind::Transition, 11U, 12U, 2U, 2.0F / 3.0F);
     EXPECT_TRUE(x3Sample.Available());
     EXPECT_TRUE(x3Sample.Synthetic);
     EXPECT_EQ(x3Sample.SampleOrdinal, 2U);
     EXPECT_FLOAT_EQ(x3Sample.SampleDeltaSeconds, 1.0F / 90.0F);
+#endif
 }
 
 TEST(Oot3dRenderResolution,

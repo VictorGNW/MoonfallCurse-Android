@@ -29,7 +29,7 @@ Fast::Extension::GraphicsSettings CompleteSettings() {
     settings.TaaHistoryWeight = 0.87F;
     settings.TaaClampExpansion = 0.12F;
     settings.TaaSharpness = 0.28F;
-    settings.FrameRate = FrameRateMode::Interpolated3x;
+    settings.FrameRate = PlatformFrameRateMode(FrameRateMode::Interpolated3x);
     settings.VSync = false;
     settings.FovMultiplier = 1.32F;
     settings.TexturePacks.Azahar.DumpTextures = true;
@@ -643,6 +643,21 @@ TEST(Oot3dGraphicsSettingsPersistence, MigratesLegacyFixed60NameToInterpolated2x
     ASSERT_TRUE(loaded.Found);
     EXPECT_EQ(loaded.Value.FrameRate, Fast::Extension::FrameRateMode::Interpolated2x);
     EXPECT_EQ(Fast::Extension::SerializeGraphicsSettings(loaded.Value)["FrameRate"]["Mode"], "Interpolated2x");
+}
+
+TEST(Oot3dGraphicsSettingsPersistence, LegacyFrameRateFollowsPlatformPolicy) {
+    using namespace Fast::Extension;
+    auto document = SerializeGraphicsSettings(CompleteSettings());
+    document["FrameRate"]["Mode"] = "Interpolated3x";
+    const auto loaded = DeserializeGraphicsSettings(document);
+#if defined(__ANDROID__)
+    EXPECT_TRUE(loaded.NeedsRewrite);
+    EXPECT_EQ(loaded.Value.FrameRate, FrameRateMode::Interpolated2x);
+    EXPECT_EQ(SerializeGraphicsSettings(loaded.Value)["FrameRate"]["Mode"], "Interpolated2x");
+#else
+    EXPECT_EQ(loaded.Value.FrameRate, FrameRateMode::Interpolated3x);
+    EXPECT_EQ(SerializeGraphicsSettings(loaded.Value)["FrameRate"]["Mode"], "Interpolated3x");
+#endif
 }
 
 TEST(Oot3dGraphicsSettingsPersistence,

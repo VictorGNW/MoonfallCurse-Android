@@ -41,6 +41,25 @@ enum class FrameRateMode : uint8_t {
     // fixed-60 presentation mode. Persistence emits Interpolated2x.
     Fixed60 = Interpolated2x,
 };
+[[nodiscard]] constexpr FrameRateMode PlatformFrameRateMode(FrameRateMode mode) {
+#if defined(__ANDROID__)
+    if (mode == FrameRateMode::Interpolated3x) return FrameRateMode::Interpolated2x;
+#endif
+    return mode;
+}
+
+#if defined(__ANDROID__)
+inline constexpr std::array kAndroidFrameRateModes{
+    FrameRateMode::Original30, FrameRateMode::Interpolated2x, FrameRateMode::Uncapped,
+};
+
+[[nodiscard]] constexpr int AndroidFrameRateChoice(FrameRateMode mode) {
+    mode = PlatformFrameRateMode(mode);
+    return mode == FrameRateMode::Uncapped ? 2 :
+           mode == FrameRateMode::Interpolated2x ? 1 : 0;
+}
+#endif
+
 enum class AmbientOcclusionMode : uint8_t { Off, Gtao, Cacao, Mxao };
 // iMMERSE MXAO estimators: ground-truth horizons, solid angle, and the
 // visibility bitmask with a cosine-weighted or solid-angle integral.

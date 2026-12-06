@@ -1603,7 +1603,7 @@ SerializeGraphicsSettings(const GraphicsSettings& settings) {
               }},
          }},
         {"FrameRate",
-         {{"Mode", EnumName(settings.FrameRate,
+         {{"Mode", EnumName(PlatformFrameRateMode(settings.FrameRate),
                             kFrameRateNames)}}},
         {"Presentation", {{"VSync", settings.VSync}}},
         {"Camera",
@@ -1932,6 +1932,11 @@ GraphicsSettingsLoadResult DecodeGraphicsSettings(
         ReadEnum(*frameRate, "Mode", result.Value.FrameRate,
                  kFrameRateNames, "Graphics.FrameRate.Mode",
                  result);
+        const auto supportedRate = PlatformFrameRateMode(result.Value.FrameRate);
+        if (supportedRate != result.Value.FrameRate) {
+            result.Value.FrameRate = supportedRate;
+            result.NeedsRewrite = true;
+        }
     }
     if (const Json* presentation =
             RequireObject(document, "Presentation",

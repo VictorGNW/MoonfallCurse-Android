@@ -180,7 +180,7 @@ GraphicsSettingsRuntime::GraphicsSettingsRuntime() {
             customized = true;
         } else if (mode == "Interpolated3x" || mode == "3x" ||
                    mode == "90") {
-            initial.FrameRate = FrameRateMode::Interpolated3x;
+            initial.FrameRate = PlatformFrameRateMode(FrameRateMode::Interpolated3x);
             customized = true;
         } else if (mode == "Uncapped" || mode == "0") {
             initial.FrameRate = FrameRateMode::Uncapped;

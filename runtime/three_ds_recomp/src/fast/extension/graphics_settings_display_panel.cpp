@@ -137,10 +137,20 @@ bool GraphicsSettingsPanel::DrawMotionSettings(GraphicsSettings& settings,
                                                const GraphicsCapabilities& capabilities) {
     bool changed = false;
     ImGui::SeparatorText("Motion and camera");
+#if defined(__ANDROID__)
+    const char* const frameRates[] = {"Original 30 FPS", "Interpolated 2x (60 FPS)", "Uncapped"};
+    static_assert(std::size(frameRates) == kAndroidFrameRateModes.size());
+    int frameRateChoice = AndroidFrameRateChoice(settings.FrameRate);
+    if (ImGui::Combo("Frame rate", &frameRateChoice, frameRates, std::size(frameRates))) {
+        settings.FrameRate = kAndroidFrameRateModes[frameRateChoice];
+        changed = true;
+    }
+#else
     const char* const frameRates[] = {
         "Original 30 FPS", "Interpolated 2x (60 FPS)",
         "Interpolated 3x (90 FPS)", "Uncapped"};
     changed |= EnumCombo("Frame rate", settings.FrameRate, frameRates);
+#endif
     // The title applies the FOV to its own projection; without that, the
     // stored value is kept and has no effect.
     const bool sceneFov = capabilities.Has(GraphicsCapability::TitleSceneFov);

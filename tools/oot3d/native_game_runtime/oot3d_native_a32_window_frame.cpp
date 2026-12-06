@@ -615,6 +615,20 @@ bool NativeA32WindowSession::RunFrame() {
   if (!frameAdmitted && guestRefreshesDue != 0U &&
       inputAdmission.Mode() == Oot3dNativeGame::NativeInputAdmissionMode::Auto) {
     const uint32_t delayMicroseconds = inputSampleDelay.DelayMicroseconds();
+#if defined(__ANDROID__)
+    // Count frame preparation against the delay budget. Sleeping for the full
+    // delay here would add it after work already done since the event pump.
+    const auto sampleAt = inputPumpTime + std::chrono::microseconds(delayMicroseconds);
+    const auto sleepStart = std::chrono::steady_clock::now();
+    if (sleepStart < sampleAt) {
+      std::this_thread::sleep_until(sampleAt);
+      mainWorkIdle += std::chrono::steady_clock::now() - sleepStart;
+    }
+    // Even when frame preparation used all the slack, read events that arrived
+    // during that work before the next guest refresh consumes input.
+    window.HandleEvents();
+    inputPumpTime = std::chrono::steady_clock::now();
+#else
     if (delayMicroseconds != 0U) {
       const auto sleepStart = std::chrono::steady_clock::now();
       std::this_thread::sleep_for(std::chrono::microseconds(delayMicroseconds));
@@ -622,6 +636,7 @@ bool NativeA32WindowSession::RunFrame() {
       window.HandleEvents();
       inputPumpTime = std::chrono::steady_clock::now();
     }
+#endif
   }
   const auto inputPhaseStart = std::chrono::steady_clock::now();
   // F5 saves the game moment and F8 loads the last state; with Shift, the
