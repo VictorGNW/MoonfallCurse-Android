@@ -397,7 +397,13 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
         librarySupported, mDynamicRenderingEnabled,
         mNativePicaPreparationMode == NativePicaPreparationMode::Hybrid ||
             mNativePicaPreparationMode == NativePicaPreparationMode::Uber,
-        driverProperties.driverID);
+        driverProperties.driverID, deviceProperties.deviceName);
+    if (!libraryPolicy.Enabled &&
+        Renderer3ds::PicaXclipse960ConservativeCompilation(driverProperties.driverID, deviceProperties.deviceName)) {
+        // Compile only pipelines needed by draws and avoid concurrent driver allocations.
+        mNativePicaPreparationMode = NativePicaPreparationMode::Synchronous;
+        StartupCheckpoint("vulkan_xclipse960_serial_pipeline_compilation");
+    }
     mGraphicsPipelineLibrariesEnabled = libraryPolicy.Enabled;
     mAllNativePipelinesUseLibraries = libraryPolicy.AllPipelines;
     mExtendedDynamicStateEnabled = mGraphicsPipelineLibrariesEnabled ||

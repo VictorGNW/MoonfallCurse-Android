@@ -303,7 +303,10 @@ int TriAevumPipelinePrepareMain(int argc, char** argv) {
         unsigned workers = Renderer::PreparationWorkerCount(
             {std::thread::hardware_concurrency(), device.DriverId == VK_DRIVER_ID_AMD_PROPRIETARY, workerOverride});
 #if defined(__ANDROID__)
-        if (!workerOverride || *workerOverride == '\0') workers = std::min(workers, 2U);
+        if (Renderer3ds::PicaXclipse960ConservativeCompilation(device.DriverId, properties.deviceName))
+            workers = 1U;
+        else if (!workerOverride || *workerOverride == '\0')
+            workers = std::min(workers, 2U);
 #endif
         // Work survives a kill or an exhausted time budget: the cache is flushed
         // while creation continues, then stored once more at the end.

@@ -121,7 +121,7 @@ class HeadlessDevice final : public Fast::Renderer3ds::NriPicaInterop {
         DriverId = driverProperties.driverID;
         const auto policy = Fast::Renderer3ds::ResolvePicaPipelineLibraryPolicy(
             std::getenv("TRIAEVUM_NRI_PIPELINE_LIBRARIES"), librarySupported, dynamic.dynamicRendering,
-            true, driverProperties.driverID);
+            true, driverProperties.driverID, properties.properties.deviceName);
         PipelineLibraries = policy.Enabled;
         AllPipelinesUseLibraries = policy.AllPipelines;
         // The same pipeline-state extensions as the live device (cache identity).

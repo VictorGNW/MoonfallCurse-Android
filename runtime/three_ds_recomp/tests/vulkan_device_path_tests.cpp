@@ -39,7 +39,7 @@ VulkanDevicePath Negotiate(const char* name, VkDriverId driver, bool robustSuppo
     supported.fragmentStoresAndAtomics = VK_TRUE;
     const auto enabled = PicaVulkanCoreFeatures(supported, driver);
     // Every reported device offers the library extensions (api 1.4.315/1.4.329).
-    const auto policy = ResolvePicaPipelineLibraryPolicy(environment, true, true, true, driver);
+    const auto policy = ResolvePicaPipelineLibraryPolicy(environment, true, true, true, driver, name);
     return VulkanDevicePath{name, driver, policy, true, robustSupported, enabled.robustBufferAccess == VK_TRUE, true};
 }
 } // namespace
@@ -84,6 +84,14 @@ int main(int argc, char** argv) {
                   std::strcmp(VulkanDriverLabel(VK_DRIVER_ID_MESA_PANVK), "mesa_panvk") == 0 &&
                   std::strcmp(VulkanDriverLabel(VK_DRIVER_ID_MESA_TURNIP), "mesa_turnip") == 0,
               "Android driver families are identified in diagnostics");
+
+        const auto xclipse = Negotiate("Samsung Xclipse 960", VK_DRIVER_ID_SAMSUNG_PROPRIETARY, true, nullptr);
+        Check(!xclipse.Libraries.Enabled && std::strcmp(xclipse.Libraries.Reason, "driver_policy") == 0,
+              "Xclipse 960 uses monolithic pipelines by default");
+        const auto xclipseOptIn = Negotiate("Samsung Xclipse 960", VK_DRIVER_ID_SAMSUNG_PROPRIETARY, true, "1");
+        Check(xclipseOptIn.Libraries.AllPipelines, "Xclipse 960 still allows explicit diagnostic opt-in");
+        const auto xclipseOther = Negotiate("Samsung Xclipse 540", VK_DRIVER_ID_SAMSUNG_PROPRIETARY, true, nullptr);
+        Check(xclipseOther.Libraries.Enabled, "Xclipse 960 policy leaves other Samsung GPUs unchanged");
 
         using namespace PicaVrs;
         constexpr VkSampleCountFlags twoByTwo = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
