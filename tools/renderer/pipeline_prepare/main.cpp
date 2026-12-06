@@ -289,6 +289,9 @@ int TriAevumPipelinePrepareMain(int argc, char** argv) {
         execution.DescriptorSetsPerPool = 1;
         execution.PipelineLibrariesAvailable = device.PipelineLibraries;
         execution.PipelineLibrariesEnabled = device.AllPipelinesUseLibraries;
+        execution.PreferFastPipelineCompilation = Renderer3ds::PicaPreferFastPipelineCompilation(
+            device.DriverId, properties.deviceName, device.PipelineLibraries,
+            std::getenv("TRIAEVUM_XCLIPSE_FAST_PIPELINES"));
         if (!bridge.Initialize(device, execution)) throw std::runtime_error(bridge.UnavailableReason());
         bool loaded = false;
         {

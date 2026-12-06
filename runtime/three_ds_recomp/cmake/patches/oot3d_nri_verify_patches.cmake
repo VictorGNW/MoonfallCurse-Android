@@ -55,6 +55,8 @@ oot3d_nri_require("Source/Validation/CommandBufferVal.hpp"
     "oot3d_nri_vulkan12_depth_resolve")
 oot3d_nri_require("Include/NRIDescs.h" "#define TRIAEVUM_NRI_GPL_ABI 1"
     "nri_graphics_pipeline_libraries")
+oot3d_nri_require("Source/VK/PipelineVK.hpp" "flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT"
+    "nri_graphics_pipeline_libraries")
 oot3d_nri_require_copy("Source/VK/PipelineLibraryMemoryVK.h"
     "nri_graphics_pipeline_libraries")
 oot3d_nri_require_copy("Source/VK/GraphicsPipelineLibrariesVK.h"

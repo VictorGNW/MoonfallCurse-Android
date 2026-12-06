@@ -275,6 +275,7 @@ struct NriPicaPipelineBridge::Impl {
     bool PreferOwnedUploads = false;
     bool PipelineLibrariesEnabled = false;
     bool PipelineLibrariesAvailable = false;
+    bool PreferFastPipelineCompilation = false;
     bool LastDrawUploadsOwned = false;
     uint64_t LastDrawUploadBytes = 0;
     uint32_t DescriptorSetsPerPool = 0;
@@ -392,6 +393,7 @@ bool NriPicaPipelineBridge::Initialize(
     mImpl->PipelineLibrariesEnabled = config.PipelineLibrariesEnabled;
     mImpl->PipelineLibrariesAvailable =
         config.PipelineLibrariesEnabled || config.PipelineLibrariesAvailable;
+    mImpl->PreferFastPipelineCompilation = config.PreferFastPipelineCompilation;
     mImpl->DescriptorSetsPerPool = config.DescriptorSetsPerPool;
     if (mImpl->OwnedDraws) {
         for (auto& frame : mImpl->Frames) {
@@ -681,8 +683,11 @@ nri::Pipeline* NriPicaPipelineBridge::CreatePipeline(const NriPicaGraphicsPipeli
     const bool libraries = factory == NriPicaPipelineFactory::Libraries
         ? mImpl->PipelineLibrariesAvailable
         : factory == NriPicaPipelineFactory::Default && mImpl->PipelineLibrariesEnabled;
+    const bool fastCompile = !libraries && mImpl->PreferFastPipelineCompilation;
     if (libraries)
         pipeline.flags = nri::GraphicsPipelineBits::USE_GRAPHICS_PIPELINE_LIBRARY;
+    else if (fastCompile)
+        pipeline.flags = nri::GraphicsPipelineBits::DISABLE_OPTIMIZATION;
     // Reuse driver compilation across layout/raster variants and Reset().
     // Cache failure is non-fatal: the same canonical pipeline remains valid.
     InitializePipelineCache();
@@ -692,9 +697,11 @@ nri::Pipeline* NriPicaPipelineBridge::CreatePipeline(const NriPicaGraphicsPipeli
     auto result = mImpl->Interop->Core()->CreateGraphicsPipeline(
         *mImpl->Interop->Device(), pipeline, owned);
     bool fallback = false;
-    if ((result != nri::Result::SUCCESS || owned == nullptr) && libraries) {
-        // A driver can reject a library part it would compile as a whole
-        // pipeline (AMD Windows, #78/#84): retry once without libraries.
+    const bool retryFastCompile = fastCompile &&
+        (result == nri::Result::FAILURE || result == nri::Result::UNSUPPORTED ||
+         result == nri::Result::INVALID_ARGUMENT);
+    if ((result != nri::Result::SUCCESS || owned == nullptr) && (libraries || retryFastCompile)) {
+        // Retry rejected optional pipeline modes with the standard factory.
         pipeline.flags = nri::GraphicsPipelineBits::NONE;
         owned = nullptr;
         result = mImpl->Interop->Core()->CreateGraphicsPipeline(
@@ -704,11 +711,18 @@ nri::Pipeline* NriPicaPipelineBridge::CreatePipeline(const NriPicaGraphicsPipeli
     const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - start).count();
     TracePipelineCreation(desc, libraries && !fallback, elapsed);
+#if defined(__ANDROID__)
+    if (elapsed >= 50'000'000) {
+        std::fprintf(stderr, "TRIAEVUM_PICA_PIPELINE_SLOW ms=%.1f fast_compile=%u fallback=%u fs=%016llx\n",
+                     static_cast<double>(elapsed) / 1.0e6, unsigned(fastCompile), unsigned(fallback),
+                     static_cast<unsigned long long>(NriPicaTraceProgramHash(desc.FragmentSpirv)));
+    }
+#endif
     const bool created = result == nri::Result::SUCCESS && owned != nullptr;
     std::lock_guard statistics(mImpl->StatisticsMutex);
     ++mImpl->Statistics.CreationAttempts;
     mImpl->Statistics.CreationNanoseconds += elapsed;
-    mImpl->Statistics.LibraryFallbacks += fallback && created ? 1U : 0U;
+    mImpl->Statistics.LibraryFallbacks += libraries && fallback && created ? 1U : 0U;
     if (fallback || !created) {
         // Always reported, for the first few: which program the driver refused.
         if (const auto reported = ++mImpl->Statistics.CreationFailures; reported <= 16U)

@@ -412,6 +412,8 @@ Renderer3ds::PicaDevicePipelineRecord& GfxRenderingAPIVulkan::GetOrCreateNativeP
     dynamic.pDynamicStates = dynamicStates;
     VkGraphicsPipelineCreateInfo pipelineInfo{
         VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    if (mPreferFastPicaPipelineCompilation)
+        pipelineInfo.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
     pipelineInfo.stageCount = static_cast<uint32_t>(std::size(stages));
     pipelineInfo.pStages = stages;
     pipelineInfo.pVertexInputState = &vertexInput;
@@ -446,9 +448,15 @@ Renderer3ds::PicaDevicePipelineRecord& GfxRenderingAPIVulkan::GetOrCreateNativeP
     VkPipeline pipeline = VK_NULL_HANDLE;
     // A device lost earlier surfaces here first: CheckVk prints the fault
     // report and breadcrumb trail before throwing.
-    CheckVk(vkCreateGraphicsPipelines(mDevice, mPipelineCache, 1,
-                                      &pipelineInfo, nullptr, &pipeline),
-            "vkCreateGraphicsPipelines(native PICA)");
+    auto pipelineResult = vkCreateGraphicsPipelines(mDevice, mPipelineCache, 1,
+                                                     &pipelineInfo, nullptr, &pipeline);
+    if (mPreferFastPicaPipelineCompilation &&
+        (pipelineResult == VK_ERROR_UNKNOWN || pipelineResult == VK_ERROR_FEATURE_NOT_PRESENT)) {
+        pipelineInfo.flags &= ~VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+        pipelineResult = vkCreateGraphicsPipelines(mDevice, mPipelineCache, 1,
+                                                    &pipelineInfo, nullptr, &pipeline);
+    }
+    CheckVk(pipelineResult, "vkCreateGraphicsPipelines(native PICA)");
     record.Vulkan = pipeline;
     ++mNativePicaVulkanPipelineCreations;
     return record;

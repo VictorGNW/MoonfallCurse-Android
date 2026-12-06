@@ -404,6 +404,11 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
         mNativePicaPreparationMode = NativePicaPreparationMode::Synchronous;
         StartupCheckpoint("vulkan_xclipse960_serial_pipeline_compilation");
     }
+    mPreferFastPicaPipelineCompilation = Renderer3ds::PicaPreferFastPipelineCompilation(
+        driverProperties.driverID, deviceProperties.deviceName, libraryPolicy.Enabled,
+        std::getenv("TRIAEVUM_XCLIPSE_FAST_PIPELINES"));
+    if (mPreferFastPicaPipelineCompilation)
+        StartupCheckpoint("vulkan_xclipse960_fast_pica_pipelines");
     mGraphicsPipelineLibrariesEnabled = libraryPolicy.Enabled;
     mAllNativePipelinesUseLibraries = libraryPolicy.AllPipelines;
     mExtendedDynamicStateEnabled = mGraphicsPipelineLibrariesEnabled ||

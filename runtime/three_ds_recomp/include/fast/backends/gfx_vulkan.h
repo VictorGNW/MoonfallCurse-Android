@@ -2086,6 +2086,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     uint8_t mTextureMipLimit = 0;
     VkResolveModeFlagBits mNativePicaDepthResolveMode = VK_RESOLVE_MODE_NONE;
     bool mGpuSummaryEnabled = false;
+    bool mPreferFastPicaPipelineCompilation = false;
 #if defined(__ANDROID__)
     void RecordPerformanceHudPresentation();
     std::chrono::steady_clock::time_point mHudPreviousPresent{};

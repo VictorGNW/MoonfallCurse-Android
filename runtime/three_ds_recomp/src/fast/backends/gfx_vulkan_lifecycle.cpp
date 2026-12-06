@@ -296,7 +296,7 @@ void GfxRenderingAPIVulkan::Init() {
         std::string_view(nriPicaPipelines) != "0";
     if (!nriPicaPipelinesEnabled ||
         !mNriPicaPipelineBridge.Initialize(mNriInterop, mAllNativePipelinesUseLibraries,
-                                           mGraphicsPipelineLibrariesEnabled)) {
+                                           mGraphicsPipelineLibrariesEnabled, mPreferFastPicaPipelineCompilation)) {
         SPDLOG_INFO("OOT3D Vulkan NRI PICA pipeline bridge unavailable: {}",
                     nriPicaPipelinesEnabled
                         ? mNriPicaPipelineBridge.UnavailableReason()

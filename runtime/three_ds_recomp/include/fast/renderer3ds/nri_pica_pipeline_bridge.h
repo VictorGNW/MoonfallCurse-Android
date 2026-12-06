@@ -48,6 +48,7 @@ struct NriPicaExecutionConfig {
     // The device negotiated graphics pipeline libraries: an explicit
     // NriPicaPipelineFactory::Libraries request may use them.
     bool PipelineLibrariesAvailable = false;
+    bool PreferFastPipelineCompilation = false;
 };
 
 enum class NriPicaPipelineFactory : uint8_t {

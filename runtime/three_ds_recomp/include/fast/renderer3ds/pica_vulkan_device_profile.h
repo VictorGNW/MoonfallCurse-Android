@@ -128,6 +128,20 @@ inline bool PicaXclipse960ConservativeCompilation(VkDriverId driver, std::string
            deviceName.find("Xclipse 960") != std::string_view::npos;
 }
 
+inline bool PicaPreferFastPipelineCompilation(VkDriverId driver, std::string_view deviceName,
+                                               bool librariesEnabled, const char* overrideValue) {
+#if defined(__ANDROID__)
+    return !librariesEnabled && PicaXclipse960ConservativeCompilation(driver, deviceName) &&
+           (overrideValue == nullptr || std::string_view(overrideValue) != "0");
+#else
+    (void)driver;
+    (void)deviceName;
+    (void)librariesEnabled;
+    (void)overrideValue;
+    return false;
+#endif
+}
+
 inline bool PicaPipelineLibrariesByDefault(VkDriverId driver, std::string_view deviceName) {
     return driver != VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA &&
            driver != VK_DRIVER_ID_AMD_PROPRIETARY &&

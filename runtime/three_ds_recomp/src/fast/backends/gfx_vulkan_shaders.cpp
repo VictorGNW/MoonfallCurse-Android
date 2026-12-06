@@ -89,7 +89,17 @@ std::vector<uint32_t> GfxRenderingAPIVulkan::CompileShaderSpirv(
         if (mPicaEffectiveShaderInventory.Enabled())
             std::fprintf(stderr, "TRIAEVUM_RUNTIME_SHADER_COMPILE stage=%s name=%s\n",
                          vertexShader ? "vertex" : "fragment", sourceName);
-        return Renderer::CompileShadercSpirv(source, stage, sourceName);
+#if defined(__ANDROID__)
+        const auto started = std::chrono::steady_clock::now();
+#endif
+        auto compiled = Renderer::CompileShadercSpirv(source, stage, sourceName);
+#if defined(__ANDROID__)
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        if (elapsed >= std::chrono::milliseconds(50))
+            std::fprintf(stderr, "TRIAEVUM_SHADER_COMPILE_SLOW ms=%.1f shader=%s\n",
+                         std::chrono::duration<double, std::milli>(elapsed).count(), sourceName);
+#endif
+        return compiled;
     });
     if (failures == 0 && mCompiledShaderCache.Stats().WriteFailures != 0)
         SPDLOG_WARN("Shader cache persistence unavailable; rendering continues: {}",

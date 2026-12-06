@@ -92,6 +92,18 @@ int main(int argc, char** argv) {
         Check(xclipseOptIn.Libraries.AllPipelines, "Xclipse 960 still allows explicit diagnostic opt-in");
         const auto xclipseOther = Negotiate("Samsung Xclipse 540", VK_DRIVER_ID_SAMSUNG_PROPRIETARY, true, nullptr);
         Check(xclipseOther.Libraries.Enabled, "Xclipse 960 policy leaves other Samsung GPUs unchanged");
+#if defined(__ANDROID__)
+        Check(PicaPreferFastPipelineCompilation(VK_DRIVER_ID_SAMSUNG_PROPRIETARY,
+                                                "Samsung Xclipse 960", false, nullptr),
+              "Xclipse 960 requests fast monolithic compilation by default");
+#endif
+        Check(!PicaPreferFastPipelineCompilation(VK_DRIVER_ID_SAMSUNG_PROPRIETARY,
+                                                 "Samsung Xclipse 960", true, nullptr) &&
+              !PicaPreferFastPipelineCompilation(VK_DRIVER_ID_SAMSUNG_PROPRIETARY,
+                                                 "Samsung Xclipse 960", false, "0") &&
+              !PicaPreferFastPipelineCompilation(VK_DRIVER_ID_SAMSUNG_PROPRIETARY,
+                                                 "Samsung Xclipse 540", false, nullptr),
+              "fast compilation is scoped to Xclipse 960 monolithic pipelines and permits opt-out");
 
         using namespace PicaVrs;
         constexpr VkSampleCountFlags twoByTwo = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
