@@ -272,10 +272,14 @@ private:
   // One iteration of the frame loop; false when the frame closed the window.
   bool RunFrame();
 #if defined(__ANDROID__)
-  void DrawPerformanceHud();
+  void DrawPerformanceHud(bool complete);
   std::chrono::steady_clock::time_point performanceHudNextUpdate{};
   std::array<char, 24> performanceHudFps{};
   std::array<char, 100> performanceHudDetails{};
+  std::array<char, 256> performanceHudGpu{};
+  std::array<char, 118> performanceHudCpu{};
+  std::chrono::steady_clock::time_point performanceHudCpuSample{};
+  double performanceHudProcessCpuSeconds = 0.0;
 #endif
   // The phases of one guest refresh inside RunFrame() (oot3d_native_a32_window_frame.cpp).
   bool SampleGuestRefreshInput(

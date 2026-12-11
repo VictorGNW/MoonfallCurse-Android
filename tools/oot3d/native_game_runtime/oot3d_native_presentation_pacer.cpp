@@ -212,16 +212,21 @@ void NativeRealtimeRefreshPacer::ObservePresentation(
     if (mEnabled && mTargetRateHz != 0U) {
         const double targetMs = 1000.0 / mTargetRateHz;
         const double intervalMs = interval * 1000.0;
-        ++mTimingSamples;
+        mTimingIntervals[mTimingSamples++] = intervalMs;
         mTimingTotal += intervalMs;
-        mTimingMax = std::max(mTimingMax, intervalMs);
         if (std::abs(intervalMs - targetMs) <= 2.0) ++mTimingNearTarget;
-        if (mTimingSamples == 120U) {
+        if (mTimingSamples == mTimingIntervals.size()) {
+            std::sort(mTimingIntervals.begin(), mTimingIntervals.end());
+            const auto percentile = [&](size_t percent) {
+                return mTimingIntervals[(mTimingIntervals.size() * percent + 99U) / 100U - 1U];
+            };
             std::fprintf(stderr,
-                "TRIAEVUM_PACING target_ms=%.2f submit_mean_ms=%.2f submit_max_ms=%.2f within_2ms=%u/%u\n",
-                targetMs, mTimingTotal / mTimingSamples, mTimingMax, mTimingNearTarget, mTimingSamples);
+                "TRIAEVUM_PACING target_ms=%.2f submit_mean_ms=%.2f submit_max_ms=%.2f within_2ms=%u/%u "
+                "submit_p50_ms=%.2f submit_p95_ms=%.2f submit_p99_ms=%.2f\n",
+                targetMs, mTimingTotal / mTimingSamples, mTimingIntervals.back(),
+                mTimingNearTarget, mTimingSamples, percentile(50U), percentile(95U), percentile(99U));
             mTimingSamples = mTimingNearTarget = 0;
-            mTimingTotal = mTimingMax = 0;
+            mTimingTotal = 0;
         }
     }
     const double hitchThreshold = mTargetRateHz != 0U
@@ -261,7 +266,7 @@ void NativeRealtimeRefreshPacer::ResetDeadline() noexcept {
     mNanosecondRemainder = 0;
 #if defined(__ANDROID__)
     mTimingSamples = mTimingNearTarget = 0;
-    mTimingTotal = mTimingMax = 0;
+    mTimingTotal = 0;
 #endif
 }
 

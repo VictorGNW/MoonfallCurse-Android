@@ -242,7 +242,14 @@ struct Oot3dPicaDecodedDrawState {
     Oot3dPicaShaderInterfaceState ShaderInterface;
     Oot3dPicaPrimitiveTopology Topology =
         Oot3dPicaPrimitiveTopology::TriangleList;
+    std::optional<uint32_t> NativeOpaqueDepthColorMask;
 };
+
+[[nodiscard]] bool MatchesOot3dPicaNativeIndexInput(
+    const Oot3dPicaDrawPacket& packet, const Oot3dPicaNativeIndexInput& nativeInput) noexcept;
+
+[[nodiscard]] bool MatchesOot3dPicaNativeVertexLayout(
+    const Oot3dPicaDrawPacket& packet, const Oot3dPicaNativeVertexLayout& layout) noexcept;
 
 bool DecodeOot3dPicaDrawState(const Oot3dPicaDrawPacket& packet,
                               Oot3dPicaDecodedDrawState& state,

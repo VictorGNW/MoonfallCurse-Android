@@ -95,7 +95,20 @@ void GfxRenderingAPIVulkan::CreateInstance() {
     mVulkanValidation.ConfigureFromEnvironment(
         extensions, mValidationTelemetry);
 
-    const auto applicationInfo = Renderer3ds::PicaVulkanApplicationInfo();
+    auto applicationInfo = Renderer3ds::PicaVulkanApplicationInfo();
+#ifdef __ANDROID__
+    uint32_t loaderVersion = VK_API_VERSION_1_0;
+    const auto enumerateVersion = Renderer3ds::VulkanInstanceCommand<PFN_vkEnumerateInstanceVersion>(
+        VK_NULL_HANDLE, "vkEnumerateInstanceVersion");
+    if (enumerateVersion != nullptr) {
+        CheckVk(enumerateVersion(&loaderVersion), "vkEnumerateInstanceVersion");
+    }
+    if (loaderVersion < VK_API_VERSION_1_1) {
+        throw std::runtime_error("TriAevum needs a Vulkan 1.1 or newer loader");
+    }
+    applicationInfo.apiVersion = std::min(applicationInfo.apiVersion, loaderVersion);
+#endif
+    mVulkanInstanceApiVersion = applicationInfo.apiVersion;
 
     VkInstanceCreateInfo createInfo{ VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
 #ifdef __APPLE__
@@ -166,6 +179,7 @@ void GfxRenderingAPIVulkan::PickPhysicalDevice() {
         }
         VkPhysicalDeviceProperties properties{};
         vkGetPhysicalDeviceProperties(device, &properties);
+        const uint32_t apiVersion = std::min(properties.apiVersion, mVulkanInstanceApiVersion);
         Extension::VulkanAdapterClass adapterClass =
             Extension::VulkanAdapterClass::Other;
         switch (properties.deviceType) {
@@ -197,8 +211,8 @@ void GfxRenderingAPIVulkan::PickPhysicalDevice() {
             hasSwapchain,
             hasFormats,
             hasPresentModes,
-            VK_VERSION_MAJOR(properties.apiVersion),
-            VK_VERSION_MINOR(properties.apiVersion),
+            VK_VERSION_MAJOR(apiVersion),
+            VK_VERSION_MINOR(apiVersion),
         });
         SPDLOG_INFO(
             "OOT3D Vulkan adapter [{}]: {} (suitable={}, score={})",
@@ -235,28 +249,32 @@ void GfxRenderingAPIVulkan::PickPhysicalDevice() {
     mPresentQueueFamily = *queues.Present;
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(mPhysicalDevice, &properties);
+    mVulkan11Compatibility =
+        std::min(properties.apiVersion, mVulkanInstanceApiVersion) < VK_API_VERSION_1_2;
     mVulkanAdapterVendorId = properties.vendorID;
     mVulkanAdapterDeviceId = properties.deviceID;
     mNativePicaSupportedSampleCounts =
         properties.limits.framebufferColorSampleCounts &
         properties.limits.framebufferDepthSampleCounts;
-    VkPhysicalDeviceDepthStencilResolveProperties resolveProperties{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES};
-    VkPhysicalDeviceProperties2 properties2{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-    properties2.pNext = &resolveProperties;
-    RequiredInstanceCommand<PFN_vkGetPhysicalDeviceProperties2>(mInstance, "vkGetPhysicalDeviceProperties2")(
-        mPhysicalDevice, &properties2);
+    mNativePicaDepthResolveMode = VK_RESOLVE_MODE_NONE;
+    if (mVulkan11Compatibility) {
+        mNativePicaSupportedSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+    } else {
+        VkPhysicalDeviceDepthStencilResolveProperties resolveProperties{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES};
+        VkPhysicalDeviceProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        properties2.pNext = &resolveProperties;
+        RequiredInstanceCommand<PFN_vkGetPhysicalDeviceProperties2>(mInstance, "vkGetPhysicalDeviceProperties2")(
+            mPhysicalDevice, &properties2);
+        if ((resolveProperties.supportedDepthResolveModes & VK_RESOLVE_MODE_MIN_BIT) != 0U) {
+            mNativePicaDepthResolveMode = VK_RESOLVE_MODE_MIN_BIT;
+        } else if ((resolveProperties.supportedDepthResolveModes & VK_RESOLVE_MODE_SAMPLE_ZERO_BIT) != 0U) {
+            mNativePicaDepthResolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+        }
+    }
     // The memory budget (VK_EXT_memory_budget) is read through the same loader
     // path; a loader without the command only withdraws the budget queries.
     Renderer3ds::BindVulkanMemoryBudgetInstance(mInstance);
-    if ((resolveProperties.supportedDepthResolveModes &
-         VK_RESOLVE_MODE_MIN_BIT) != 0U) {
-        mNativePicaDepthResolveMode = VK_RESOLVE_MODE_MIN_BIT;
-    } else if ((resolveProperties.supportedDepthResolveModes &
-                VK_RESOLVE_MODE_SAMPLE_ZERO_BIT) != 0U) {
-        mNativePicaDepthResolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
-    }
     mStorageBufferAlignment =
         std::max<VkDeviceSize>(16, properties.limits.minStorageBufferOffsetAlignment);
     mUniformBufferAlignment =
@@ -331,7 +349,7 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
         limits.maxPerStageDescriptorUniformBuffers, limits.maxPerStageDescriptorStorageImages,
         static_cast<unsigned long long>(limits.minUniformBufferOffsetAlignment),
         static_cast<unsigned long long>(limits.minStorageBufferOffsetAlignment));
-    const bool hasVulkan12 = deviceProperties.apiVersion >= VK_API_VERSION_1_2;
+    const bool hasVulkan12 = !mVulkan11Compatibility;
     const bool hasSynchronization2Extension =
         hasExtension(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
     const bool hasDynamicRenderingExtension =
@@ -349,14 +367,33 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
     VkPhysicalDeviceExtendedDynamicStateFeaturesEXT extendedDynamic{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT};
-    pipelineLibraries.pNext = &extendedDynamic;
-    dynamicRendering.pNext = &pipelineLibraries;
-    vulkan12.pNext = &synchronization2;
-    synchronization2.pNext = &dynamicRendering;
+    const bool hasPipelineLibraryExtensions =
+        hasVulkan12 && std::all_of(Renderer3ds::kPicaPipelineLibraryExtensions.begin(),
+                                  Renderer3ds::kPicaPipelineLibraryExtensions.end(), hasExtension);
+    const bool hasExtendedDynamicState =
+        hasVulkan12 && hasExtension(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
     VkPhysicalDeviceFeatures2 supportedFeatures{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2
     };
-    supportedFeatures.pNext = &vulkan12;
+    if (hasVulkan12) {
+        supportedFeatures.pNext = &vulkan12;
+        void** nextFeature = &vulkan12.pNext;
+        if (hasSynchronization2Extension) {
+            *nextFeature = &synchronization2;
+            nextFeature = &synchronization2.pNext;
+        }
+        if (hasDynamicRenderingExtension) {
+            *nextFeature = &dynamicRendering;
+            nextFeature = &dynamicRendering.pNext;
+        }
+        if (hasPipelineLibraryExtensions) {
+            *nextFeature = &pipelineLibraries;
+            nextFeature = &pipelineLibraries.pNext;
+        }
+        if (hasExtendedDynamicState) {
+            *nextFeature = &extendedDynamic;
+        }
+    }
     // Device-loss diagnostics: the fault report is enabled whenever offered;
     // breadcrumb extensions only on request (vulkan_breadcrumbs.h).
     const bool hasDeviceFaultExtension = hasExtension(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
@@ -381,17 +418,29 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
         hasVulkan12 && hasDynamicRenderingExtension &&
         dynamicRendering.dynamicRendering == VK_TRUE;
     const bool librarySupported = Renderer3ds::PicaPipelineLibrariesSupported(
-        std::all_of(Renderer3ds::kPicaPipelineLibraryExtensions.begin(),
-                    Renderer3ds::kPicaPipelineLibraryExtensions.end(), hasExtension),
-        pipelineLibraries, extendedDynamic, supportedFeatures.features);
+        hasPipelineLibraryExtensions, pipelineLibraries, extendedDynamic, supportedFeatures.features);
     VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT libraryProperties{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT};
     VkPhysicalDeviceProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
     VkPhysicalDeviceDriverProperties driverProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
-    driverProperties.pNext = &libraryProperties;
-    properties2.pNext = &driverProperties;
-    RequiredInstanceCommand<PFN_vkGetPhysicalDeviceProperties2>(mInstance, "vkGetPhysicalDeviceProperties2")(
-        mPhysicalDevice, &properties2);
+    if (hasPipelineLibraryExtensions) {
+        properties2.pNext = &libraryProperties;
+    }
+    if (hasVulkan12 || hasExtension(VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME)) {
+        driverProperties.pNext = properties2.pNext;
+        properties2.pNext = &driverProperties;
+    }
+    if (properties2.pNext != nullptr) {
+        RequiredInstanceCommand<PFN_vkGetPhysicalDeviceProperties2>(mInstance, "vkGetPhysicalDeviceProperties2")(
+            mPhysicalDevice, &properties2);
+    }
+#if defined(__ANDROID__)
+    const uint32_t effectiveApi = std::min(deviceProperties.apiVersion, mVulkanInstanceApiVersion);
+    mHudGpuInfo = fmt::format("{}  |  Vulkan {}.{}  |  {} 0x{:08X}", deviceProperties.deviceName,
+        VK_VERSION_MAJOR(effectiveApi), VK_VERSION_MINOR(effectiveApi),
+        driverProperties.driverName[0] ? driverProperties.driverName : "Driver",
+        deviceProperties.driverVersion);
+#endif
     const auto libraryPolicy = Renderer3ds::ResolvePicaPipelineLibraryPolicy(
         std::getenv("TRIAEVUM_NRI_PIPELINE_LIBRARIES"),
         librarySupported, mDynamicRenderingEnabled,
@@ -413,7 +462,7 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
     mAllNativePipelinesUseLibraries = libraryPolicy.AllPipelines;
     mExtendedDynamicStateEnabled = mGraphicsPipelineLibrariesEnabled ||
         Renderer3ds::PicaExtendedDynamicStateSupported(
-            hasExtension(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME), extendedDynamic);
+            hasExtendedDynamicState, extendedDynamic);
     std::fprintf(stderr, "TRIAEVUM_NRI_GPL_CAPABILITY supported=%u requested=%u enabled=%u fast_link=%u independent_interpolation=%u driver_id=%u policy=%s extended_dynamic_state=%u\n",
         unsigned(librarySupported), unsigned(libraryPolicy.Requested), unsigned(libraryPolicy.Enabled),
         unsigned(libraryProperties.graphicsPipelineLibraryFastLinking),
@@ -429,7 +478,8 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
     bool shadingRateEnabled = false;
     {
-        const bool hasShadingRate = hasExtension(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
+        const bool hasShadingRate =
+            hasVulkan12 && hasExtension(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
         VkPhysicalDeviceFragmentShadingRatePropertiesKHR rateProperties{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_PROPERTIES_KHR};
         if (hasShadingRate) {
@@ -634,8 +684,9 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
     createInfo.ppEnabledExtensionNames = extensions.data();
     createInfo.pEnabledFeatures = &features;
     void* featureChain = nullptr;
-    vulkan12.pNext = featureChain;
-    featureChain = &vulkan12;
+    if (hasVulkan12) {
+        featureChain = &vulkan12;
+    }
     if (mSynchronization2Enabled) {
         synchronization2.synchronization2 = VK_TRUE;
         synchronization2.pNext = featureChain;
@@ -668,6 +719,10 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
     }
     createInfo.pNext = featureChain;
     CheckVk(vkCreateDevice(mPhysicalDevice, &createInfo, nullptr, &mDevice), "vkCreateDevice");
+#ifdef __ANDROID__
+    std::fprintf(stderr, "TRIAEVUM_VULKAN_PROFILE mode=%s\n",
+                 mVulkan11Compatibility ? "compatibility_1_1" : "modern");
+#endif
     Renderer3ds::PicaVrs::gCmdSetRate = shadingRateEnabled
         ? reinterpret_cast<PFN_vkCmdSetFragmentShadingRateKHR>(
               vkGetDeviceProcAddr(mDevice, "vkCmdSetFragmentShadingRateKHR"))

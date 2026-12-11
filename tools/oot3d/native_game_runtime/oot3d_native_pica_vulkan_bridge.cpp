@@ -417,6 +417,7 @@ bool WithOot3dPicaVulkanDrawView(
     draw.DepthCompare =
         SameValueEnum<Oot3d::Renderer::PicaCompareFunction>(
             plan.State.OutputMerger.Depth.Compare);
+    draw.NativeOpaqueDepthColorMask = plan.State.NativeOpaqueDepthColorMask;
     const auto& stencil = plan.State.OutputMerger.Stencil;
     draw.Stencil.Enabled = stencil.Enabled;
     draw.Stencil.Compare =
@@ -528,17 +529,23 @@ bool ClearOot3dPicaVulkanRenderTarget(
         renderTargetNamespace, colorPhysicalAddress, error);
 }
 
+static Oot3d::Renderer::PicaMemoryFillView MemoryFillView(
+    const Oot3dPicaMemoryFillSubmission& fill, uint64_t renderTargetNamespace) {
+    return {renderTargetNamespace, fill.StartPhysicalAddress, fill.EndPhysicalAddress, fill.Value, fill.Control};
+}
+
 bool SubmitOot3dPicaVulkanMemoryFill(
     Oot3d::Renderer::PicaRenderBackend& renderingApi,
     const Oot3dPicaMemoryFillSubmission& submission,
     std::string* error, uint64_t renderTargetNamespace) {
-    Oot3d::Renderer::PicaMemoryFillView view;
-    view.RenderTargetNamespace = renderTargetNamespace;
-    view.StartPhysicalAddress = submission.StartPhysicalAddress;
-    view.EndPhysicalAddress = submission.EndPhysicalAddress;
-    view.Value = submission.Value;
-    view.Control = submission.Control;
-    return renderingApi.SubmitPicaMemoryFill(view, error);
+    return renderingApi.SubmitPicaMemoryFill(MemoryFillView(submission, renderTargetNamespace), error);
+}
+
+bool SubmitOot3dPicaVulkanMemoryFillPair(
+    Oot3d::Renderer::PicaRenderBackend& renderingApi, const Oot3dPicaMemoryFillSubmission& first,
+    const Oot3dPicaMemoryFillSubmission& second, std::string* error, uint64_t renderTargetNamespace) {
+    return renderingApi.SubmitPicaMemoryFillPair(MemoryFillView(first, renderTargetNamespace),
+                                                MemoryFillView(second, renderTargetNamespace), error);
 }
 
 } // namespace Oot3dNativeGame

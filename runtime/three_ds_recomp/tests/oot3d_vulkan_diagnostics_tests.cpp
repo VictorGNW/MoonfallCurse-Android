@@ -126,6 +126,8 @@ TEST(Oot3dVulkanDiagnostics, WritesBoundedAuthenticFrameTrace) {
         true, 1U, 2560U, 1440U, 3440U, 1440U, false,
     });
     diagnostics.BeginFrame(11);
+    diagnostics.RecordPairedPicaClear(false);
+    diagnostics.RecordPairedPicaClear(true);
     diagnostics.RecordPicaShaderProfile(false);
     diagnostics.RecordPicaAttachmentContract(5U, 0x0BU);
     diagnostics.RecordEffectGraph(9U, 12U, 35U, 7U);
@@ -283,6 +285,9 @@ TEST(Oot3dVulkanDiagnostics, WritesBoundedAuthenticFrameTrace) {
     diagnostics.RecordNriSwapchainPresent(true);
     diagnostics.RecordNativePicaDynamicRendering(true);
     diagnostics.RecordNriPicaGlobalBarriers(2U);
+    diagnostics.RecordNativePicaShadowRead(false);
+    diagnostics.RecordNativePicaShadowRead(true);
+    diagnostics.RecordNativePicaShadowRead(true);
     diagnostics.RecordNriPicaPipelineBind(true);
     diagnostics.RecordNriPicaShaderContract(true, true);
     diagnostics.RecordNriPicaOwnedPipeline(true);
@@ -704,6 +709,8 @@ TEST(Oot3dVulkanDiagnostics, WritesBoundedAuthenticFrameTrace) {
     ASSERT_EQ(json.at("frames").size(), 1U);
     const auto& frame = json.at("frames").front();
     EXPECT_EQ(frame.at("frame_index"), 11U);
+    EXPECT_EQ(frame.at("pica_paired_clear_count"), 2U);
+    EXPECT_EQ(frame.at("pica_paired_load_clear_count"), 1U);
     EXPECT_FALSE(frame.at("pica_native_fidelity_profile"));
     EXPECT_EQ(frame.at("pica_color_attachment_count"), 5U);
     EXPECT_EQ(frame.at("pica_auxiliary_output_mask"), 0x0BU);
@@ -1036,6 +1043,8 @@ TEST(Oot3dVulkanDiagnostics, WritesBoundedAuthenticFrameTrace) {
     EXPECT_EQ(frame.at("native_pica_dynamic_rendering_count"), 1U);
     EXPECT_TRUE(frame.at("nri_pica_rendering_scope_owned"));
     EXPECT_EQ(frame.at("nri_pica_global_barrier_count"), 2U);
+    EXPECT_EQ(frame.at("native_pica_shadow_read_barriers"), 1U);
+    EXPECT_EQ(frame.at("native_pica_shadow_read_reuses"), 2U);
     EXPECT_EQ(frame.at("nri_pica_pipeline_bind_count"), 1U);
     EXPECT_TRUE(frame.at("nri_pica_pipeline_wrapped"));
     EXPECT_EQ(frame.at("nri_pica_shader_contract_count"), 1U);

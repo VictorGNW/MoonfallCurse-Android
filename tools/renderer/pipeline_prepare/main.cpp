@@ -385,6 +385,11 @@ int TriAevumPipelinePrepareMain(int argc, char** argv) {
         flusher.Stop();
         const auto flushes = flusher.Stats();
         const auto cache = bridge.GetPipelineCacheData();
+        if (cache.empty()) {
+            // The report must explain the optional failure. Preserve a cache
+            // already on disk if the driver declined the new snapshot.
+            throw std::runtime_error("Vulkan did not provide a cache snapshot; existing cache kept");
+        }
         if (!Renderer3ds::StorePipelineCacheData(cachePath, identity, cache, &error,
                                                  Renderer3ds::kMaximumNriPipelineCacheBytes))
             throw std::runtime_error(error);

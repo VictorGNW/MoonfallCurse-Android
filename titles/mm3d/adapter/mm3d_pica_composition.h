@@ -65,6 +65,20 @@ inline constexpr uint32_t kMm3dLayoutBatchFlushReturn = 0x00135044U;
 
 std::span<const uint32_t> Mm3dNativePicaCompositionHookPcs() noexcept;
 
+// Observation from the guarded CMB builder. Addresses are diagnostic values
+// from the guest frame, with no resource ownership beyond that observation.
+struct Mm3dSceneOpaquePrimitiveSample {
+    uint64_t SceneFrame = 0;
+    uint64_t ModelLifetime = 0;
+    uint32_t Model = 0;
+    uint32_t Group = 0;
+    uint32_t RecordIndex = 0;
+    uint32_t CommandBegin = 0;
+    uint32_t CommandEnd = 0;
+    std::optional<Oot3dPicaNativeIndexInput> NativeIndexInput;
+    std::shared_ptr<const Oot3dPicaNativeVertexLayout> NativeVertexLayout;
+};
+
 struct Mm3dNativePicaCompositionStats {
     uint64_t ScopeEntries = 0;
     uint64_t ScopeExits = 0;
@@ -97,6 +111,17 @@ struct Mm3dNativePicaCompositionStats {
     int32_t LastCurrentRoom = -1, LastPreviousRoom = -1;
     uint64_t PrimitiveEntries = 0, PrimitiveSpans = 0, TemporalPrimitiveSpans = 0;
     uint64_t UnownedPrimitives = 0, InvalidPrimitives = 0;
+    uint64_t SceneOpaquePrimitiveSamples = 0;
+    uint64_t CmbLayoutEntries = 0;
+    uint64_t CmbLayoutsCaptured = 0;
+    uint64_t CmbLayoutsPublished = 0;
+    uint64_t CmbVertexUploadsCaptured = 0;
+    uint64_t CmbMatricesCaptured = 0;
+    uint64_t CmbMatricesPublished = 0;
+    bool CmbLayoutOffered = false;
+    bool CmbMatrixOffered = false;
+    bool CmbLayoutOverwritten = false;
+    std::optional<Mm3dSceneOpaquePrimitiveSample> LastSceneOpaquePrimitive;
     uint64_t AtmosphereQuadSpans = 0, UiQuadSpans = 0, InvalidQuadOwners = 0;
     uint64_t QuadQueueMoves = 0, NativeUiQuadMoves = 0;
     std::array<uint64_t, 8> UnknownQuadSpans{};
@@ -137,6 +162,12 @@ class Mm3dNativePicaCompositionTracker final
         uint32_t commandListAddress, uint32_t commandListSize,
         std::vector<Oot3dPicaCommandListCompositionSpan>& spans,
         std::string* error = nullptr) override;
+    std::span<const Oot3dPicaNativeModelUpload> NativeModelUploads() const override {
+        return mPublishedModelUploads;
+    }
+    std::span<const Oot3dPicaNativeVertexUpload> NativeVertexUploads() const override {
+        return mPublishedVertexUploads;
+    }
 
     void CommitQuadQueueMoves(std::span<const Mm3dDekui::NativeQuadQueueMove> moves,
         oot3d::recomp::a32::MemoryBus& memory);
@@ -166,6 +197,15 @@ class Mm3dNativePicaCompositionTracker final
         uint32_t Context = 0, Begin = 0, OuterReturn = 0;
         Oot3dPicaCompositionAttribution Attribution;
         Fast::Renderer3ds::PicaNativeLightBinding Lighting;
+        Fast::Renderer3ds::PicaTemporalIdentity NativeOwner;
+        std::optional<Oot3dPicaNativeIndexInput> NativeIndexInput;
+        std::shared_ptr<const Oot3dPicaNativeVertexLayout> NativeVertexLayout;
+        std::shared_ptr<const Oot3dPicaNativeModelMatrix> NativeModelMatrix;
+        std::optional<uint32_t> NativeOpaqueDepthColorMask;
+    };
+    struct PendingPrimitive {
+        Oot3dPicaCommandListCompositionSpan Span;
+        Fast::Renderer3ds::PicaTemporalIdentity NativeOwner;
     };
     struct ActorLifetime { uint64_t Identity = 0, Lifetime = 0; };
     struct ModelLifetime {
@@ -193,13 +233,19 @@ class Mm3dNativePicaCompositionTracker final
 
     void Record(uint32_t begin, uint32_t end,
                 const Oot3dPicaCompositionAttribution& attribution,
-                const Fast::Renderer3ds::PicaNativeLightBinding& lightBinding);
+                const Fast::Renderer3ds::PicaNativeLightBinding& lightBinding,
+                const std::optional<Oot3dPicaNativeIndexInput>& nativeIndexInput = std::nullopt,
+                const std::shared_ptr<const Oot3dPicaNativeVertexLayout>& nativeVertexLayout = {},
+                const std::shared_ptr<const Oot3dPicaNativeModelMatrix>& nativeModelMatrix = {},
+                std::optional<uint32_t> nativeOpaqueDepthColorMask = {});
     void CaptureSceneLighting(oot3d::recomp::a32::MemoryBus& memory);
     bool ObservePrimitive(uint32_t pc, const oot3d::recomp::a32::GuestState& state,
                           oot3d::recomp::a32::MemoryBus& memory);
     void FlushPrimitives(oot3d::recomp::a32::MemoryBus& memory);
     void ValidateTemporalAttribution(Oot3dPicaCompositionAttribution& attribution,
                                     oot3d::recomp::a32::MemoryBus& memory);
+    bool ValidateModelLifetime(const Fast::Renderer3ds::PicaTemporalIdentity& identity,
+                               oot3d::recomp::a32::MemoryBus& memory);
     bool ObserveQuads(uint32_t pc, const oot3d::recomp::a32::GuestState& state,
                       oot3d::recomp::a32::MemoryBus& memory);
 
@@ -222,6 +268,42 @@ class Mm3dNativePicaCompositionTracker final
     std::optional<ModelSubmit> mModelSubmit;
     std::optional<OverlaySubmit> mOverlaySubmit;
     std::optional<ModelScope> mModelScope;
+    struct CmbVertexBinding {
+        uint32_t Builder = 0;
+        uint32_t Renderer = 0;
+        uint32_t Descriptor = 0;
+        uint64_t ModelLifetime = 0;
+        std::shared_ptr<const Oot3dPicaNativeVertexLayout> Layout;
+    };
+    uint32_t mVerifiedCmbLayoutCallers = 0;
+    bool mCmbVertexUploadVerified = false;
+    CmbVertexBinding mCmbVertexBinding;
+    struct RecordedVertexUpload {
+        Oot3dPicaNativeVertexUpload Upload;
+        uint64_t SceneFrame = 0;
+    };
+    std::map<uint32_t, RecordedVertexUpload> mVertexUploads;
+    std::vector<Oot3dPicaNativeVertexUpload> mPublishedVertexUploads;
+    bool mCmbMatrixUploadVerified = false;
+    bool mCmbMatrixSequenceVerified = false;
+    bool mCmbRasterVerified = false;
+    struct CmbRasterBinding {
+        uint32_t Renderer = 0, Context = 0, Cursor = 0;
+        uint64_t ModelLifetime = 0;
+        std::optional<uint32_t> DepthColorMask;
+    };
+    CmbRasterBinding mCmbRasterBinding;
+    struct CmbMatrixBinding {
+        uint32_t Builder = 0;
+        std::shared_ptr<const Oot3dPicaNativeModelMatrix> Matrix;
+    };
+    std::array<CmbMatrixBinding, 2> mCmbModelMatrices{};
+    struct RecordedModelUpload {
+        Oot3dPicaNativeModelUpload Upload;
+        uint64_t SceneFrame = 0;
+    };
+    std::map<uint32_t, RecordedModelUpload> mModelUploads;
+    std::vector<Oot3dPicaNativeModelUpload> mPublishedModelUploads;
     std::vector<EnvironmentProducer> mEnvironmentProducers;
     std::unordered_map<uint32_t, QuadOwner> mQuadOwners;
     std::optional<ModelScope> mQuadScope;
@@ -229,7 +311,7 @@ class Mm3dNativePicaCompositionTracker final
     uint64_t mQuadGeneration = 0;
     std::vector<Mm3dDekui::NativeQuadQueueMove> mQuadSortMoves;
     std::optional<PrimitiveScope> mPrimitiveScope;
-    std::vector<Oot3dPicaCommandListCompositionSpan> mPendingPrimitives;
+    std::vector<PendingPrimitive> mPendingPrimitives;
     Mm3dNativeA32LightingProbe mLighting;
     std::optional<ActiveScope> mActive;
     // The last tagged layout owner of the current queue (see

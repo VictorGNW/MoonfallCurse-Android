@@ -95,6 +95,13 @@ constexpr EnumNames<AntiAliasingMode> kAaNames{
     {AntiAliasingMode::Taa, "TAA"},
     {AntiAliasingMode::Upscaler, "Upscaler"},
 };
+#if defined(__ANDROID__)
+constexpr EnumNames<PerformanceHudMode> kPerformanceHudNames{
+    {PerformanceHudMode::Off, "Off"},
+    {PerformanceHudMode::Simple, "Simple"},
+    {PerformanceHudMode::Complete, "Complete"},
+};
+#endif
 constexpr EnumNames<FrameRateMode> kFrameRateNames{
     {FrameRateMode::Original30, "Original30"},
     {FrameRateMode::Interpolated2x, "Interpolated2x"},
@@ -1609,7 +1616,7 @@ SerializeGraphicsSettings(const GraphicsSettings& settings) {
          {
              {"VSync", settings.VSync},
 #if defined(__ANDROID__)
-             {"PerformanceHud", settings.PerformanceHud},
+             {"PerformanceHud", EnumName(settings.PerformanceHud, kPerformanceHudNames)},
 #endif
          }},
         {"Camera",
@@ -1950,9 +1957,15 @@ GraphicsSettingsLoadResult DecodeGraphicsSettings(
         ReadScalar(*presentation, "VSync", result.Value.VSync,
                    "Graphics.Presentation.VSync", result);
 #if defined(__ANDROID__)
-        if (FindMember(*presentation, "PerformanceHud") != nullptr) {
-            ReadScalar(*presentation, "PerformanceHud", result.Value.PerformanceHud,
-                       "Graphics.Presentation.PerformanceHud", result);
+        if (const auto* hud = FindMember(*presentation, "PerformanceHud")) {
+            if (hud->is_boolean()) {
+                result.Value.PerformanceHud = hud->get<bool>()
+                    ? PerformanceHudMode::Simple : PerformanceHudMode::Off;
+                result.NeedsRewrite = true;
+            } else {
+                ReadEnum(*presentation, "PerformanceHud", result.Value.PerformanceHud,
+                         kPerformanceHudNames, "Graphics.Presentation.PerformanceHud", result);
+            }
         }
 #endif
     }

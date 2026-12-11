@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace Fast::Extension {
 
@@ -79,6 +80,7 @@ class TitleRenderBackend {
     }
 #if defined(__ANDROID__)
     [[nodiscard]] virtual PerformanceHudSample ReadPerformanceHud() const { return {}; }
+    [[nodiscard]] virtual std::string_view PerformanceHudGpuInfo() const { return {}; }
 #endif
 };
 

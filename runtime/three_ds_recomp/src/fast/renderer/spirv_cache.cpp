@@ -43,6 +43,32 @@ bool ValidWords(std::span<const uint32_t> words) {
 }
 }
 
+class SpirvCache::ActiveEntry {
+  public:
+    ActiveEntry(SpirvCache& cache, const std::filesystem::path& path) : mCache(cache), mPath(path) {
+        if (mPath.empty()) return;
+        std::unique_lock lock(mCache.mActiveEntriesMutex);
+        mCache.mEntryFinished.wait(lock, [&] { return !mCache.mActiveEntries.contains(mPath); });
+        mCache.mActiveEntries.insert(mPath);
+    }
+
+    ~ActiveEntry() {
+        if (mPath.empty()) return;
+        {
+            std::lock_guard lock(mCache.mActiveEntriesMutex);
+            mCache.mActiveEntries.erase(mPath);
+        }
+        mCache.mEntryFinished.notify_all();
+    }
+
+    ActiveEntry(const ActiveEntry&) = delete;
+    ActiveEntry& operator=(const ActiveEntry&) = delete;
+
+  private:
+    SpirvCache& mCache;
+    const std::filesystem::path& mPath;
+};
+
 void SpirvCache::Configure(std::filesystem::path directory, std::string compilerContract) {
     mDirectory = directory.empty() ? directory : directory / "spirv-v2";
     mCompilerContract = std::move(compilerContract);
@@ -131,13 +157,9 @@ std::vector<uint32_t> SpirvCache::Resolve(std::string_view source, SpirvStage st
     };
     count(&SpirvCacheStats::Requests);
     const auto path = Enabled() ? EntryPath(source, stage) : std::filesystem::path{};
-    std::unique_lock<std::mutex> entryLock;
-    if (!path.empty()) {
-        // Hold through publication so another request for this shader sees
-        // the completed cache entry instead of compiling it concurrently.
-        const auto slot = std::filesystem::hash_value(path) % mEntryLocks.size();
-        entryLock = std::unique_lock(mEntryLocks[slot]);
-    }
+    // Hold through publication so requests for the same shader share the
+    // result. Distinct cache paths can compile and publish independently.
+    const ActiveEntry entry(*this, path);
     std::vector<uint32_t> words;
     const auto readStart = Clock::now();
     const bool found = !path.empty() && Load(path, source, stage, words);

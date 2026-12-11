@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include "native_presentation_thread_scope.h"
@@ -87,7 +88,7 @@ class NativeRealtimeRefreshPacer final {
     unsigned mTimingSamples = 0;
     unsigned mTimingNearTarget = 0;
     double mTimingTotal = 0;
-    double mTimingMax = 0;
+    std::array<double, 120> mTimingIntervals{};
 #endif
     NativeRealtimeRefreshPacerStats mStats;
     std::chrono::nanoseconds mLastSlack{0};

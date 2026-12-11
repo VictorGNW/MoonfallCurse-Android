@@ -100,6 +100,7 @@
 #include "fast/extension/temporal_history_manager.h"
 #include "fast/extension/temporal_aa_pass.h"
 #include "fast/extension/temporal_jitter.h"
+#include "fast/renderer3ds/pica_vulkan11_render_pass.h"
 #include <source_location>
 #include <vulkan/vulkan.h>
 #include <imgui.h>
@@ -169,6 +170,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     ~GfxRenderingAPIVulkan() override;
 #if defined(__ANDROID__)
     [[nodiscard]] Extension::PerformanceHudSample ReadPerformanceHud() const override;
+    [[nodiscard]] std::string_view PerformanceHudGpuInfo() const override { return mHudGpuInfo; }
 #endif
     void PrepareNativePicaPrograms(std::span<const Renderer3ds::PicaVertexArtifact> vertices) override;
     [[nodiscard]] bool UsesAlwaysAvailablePrograms() const override;
@@ -297,6 +299,8 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     bool SubmitPicaMemoryFill(
         const GfxNativePicaMemoryFillView& fill,
         std::string* error = nullptr) override;
+    bool SubmitPicaMemoryFillPair(const GfxNativePicaMemoryFillView& first,
+                                 const GfxNativePicaMemoryFillView& second, std::string* error) override;
     bool CapturePicaTextureCache(
         std::vector<GfxNativePicaTextureCacheEntrySnapshot>& snapshots,
         std::string* error = nullptr) override;
@@ -516,6 +520,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
         std::map<TextureDescriptorKey, VkDescriptorSet> TextureDescriptorSets;
         std::vector<uint64_t> NativePicaCompletionIds;
         std::vector<TextureRecord> RetiredTextures;
+        std::vector<VkImage> RetiredPicaCompositionCanvases;
         std::vector<BufferAllocation> RetiredUniformBuffers;
         // Vertex arenas replaced mid-frame by EnsureFrameVertexCapacity;
         // recorded draws still read them until the frame's fence completes.
@@ -934,6 +939,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     void ReleaseRetiredNativePicaGeometryBuffers(uint32_t frameIndex);
     void CreateNativePicaScanoutPipeline();
     void CreateNativePicaRenderPass();
+    void DestroyNativePicaRenderPasses();
     void ApplyNativePicaSampleCount(VkSampleCountFlagBits sampleCount);
     NativePicaRenderTarget& GetOrCreateNativePicaRenderTarget(
         const GfxNativePicaDrawView& draw,
@@ -1000,7 +1006,9 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
         VkImage image, uint32_t width, uint32_t height,
         std::span<const float> depthValues,
         std::span<const uint8_t> stencilValues);
-    void BeginNativePicaRenderPass(NativePicaRenderTarget& target);
+    // Returns whether this call applied the supplied full fill as a load op.
+    bool BeginNativePicaRenderPass(NativePicaRenderTarget& target,
+        const Extension::PicaAttachmentLoadClear* clear = nullptr);
     // The caller is recorded for the split diagnostic (TRIAEVUM_GPU_TIMELINE).
     void EndNativePicaRenderPass(std::source_location where = std::source_location::current());
     // The output extent the top-screen target is resolved against: the
@@ -1041,7 +1049,9 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     }
     void ResetNativePicaRenderTargets(bool preserveDisplayImages = false);
     void ForgetNativePicaEffectNriTextures();
-    void ApplyPendingNativePicaMemoryFills(NativePicaRenderTarget& target);
+    void ApplyPendingNativePicaMemoryFills(NativePicaRenderTarget& target, bool pair = false);
+    static std::pair<bool, bool> NativePicaFillCoverage(const NativePicaRenderTarget& target,
+                                                       const GfxNativePicaMemoryFillView& fill);
     // Paints the bars around a fitted full-screen picture black, in the open
     // native render scope, before the picture is drawn.
     void PaintNativePicaPictureBars(const Renderer3ds::PicaCanvasSurround& bars);
@@ -1112,7 +1122,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
         const char* sourceName,
         std::vector<uint32_t>* spirvOutput = nullptr);
     std::vector<uint32_t> CompileShaderSpirv(
-        const std::string& source, bool vertexShader,
+        std::string_view source, bool vertexShader,
         const char* sourceName);
     void ConfigureNativePicaAotShaders();
     void FinishNativePicaAotShaders();
@@ -1177,6 +1187,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
         bool Parsed = false;
         uint32_t Frame = UINT32_MAX;
         uint32_t Switches = 0;
+        bool OpaqueRaster = false;
         bool Control = false;
         bool Done = false;
         bool Pending = false;
@@ -1346,6 +1357,8 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     VkInstance mInstance = VK_NULL_HANDLE;
     VkSurfaceKHR mSurface = VK_NULL_HANDLE;
     VkPhysicalDevice mPhysicalDevice = VK_NULL_HANDLE;
+    uint32_t mVulkanInstanceApiVersion = VK_API_VERSION_1_2;
+    bool mVulkan11Compatibility = false;
     VkDevice mDevice = VK_NULL_HANDLE;
     VkPipelineCache mPipelineCache = VK_NULL_HANDLE;
     uint32_t mGraphicsQueueFamily = 0;
@@ -1436,6 +1449,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     VkRenderPass mOverlayRenderPass = VK_NULL_HANDLE;
     VkRenderPass mNativePicaRenderPass = VK_NULL_HANDLE;
     VkRenderPass mNativePicaCanonicalRenderPass = VK_NULL_HANDLE;
+    std::array<VkRenderPass, Renderer3ds::kPicaVulkan11ClearModes.size()> mNativePicaVulkan11ClearPasses{};
     VkRenderPass mOot3dShadow2dRenderPass = VK_NULL_HANDLE;
     VkPipeline mOot3dShadow2dDepthEncodePipeline = VK_NULL_HANDLE;
     std::vector<VkFramebuffer> mSwapchainFramebuffers;
@@ -2044,6 +2058,9 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     NativePicaRenderTarget* mActiveNativePicaRenderTarget = nullptr;
     // The layout the active native PICA pass began with.
     Extension::PicaAttachmentRequirements mActiveNativePicaAttachments;
+    // A fragment dependency was recorded before this scope and no shadow
+    // writer has run in the scope since. It covers all sampled shadow images.
+    bool mNativePicaShadowReadsVisible = false;
     std::optional<GfxNativePicaDisplayTransferView>
         mLastPresentedNativePicaDisplayTransfer;
     std::vector<GfxNativePicaMemoryFillView> mPendingNativePicaMemoryFills;
@@ -2099,6 +2116,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     float mHudGpuMilliseconds = -1.0F;
     mutable std::mutex mHudSampleMutex;
     Extension::PerformanceHudSample mHudSample;
+    std::string mHudGpuInfo;
 #endif
     bool mFrameSubmitted = false;
     std::atomic<bool> mImGuiInitialized{false};

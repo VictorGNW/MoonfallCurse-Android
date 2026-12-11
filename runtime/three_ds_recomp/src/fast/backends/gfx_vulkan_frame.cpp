@@ -418,6 +418,12 @@ void GfxRenderingAPIVulkan::StartFrame() {
 #if defined(TRIAEVUM_RENDERER_DEVELOPER_TOOLS)
     Renderer3ds::PicaSurfaceDebug::Instance().BeginFrame();
 #endif
+    if (mVulkan11Compatibility) {
+        // Keep the chosen resolution and texture settings. The compatibility
+        // render pass only binds the game's color and depth/stencil.
+        graphicsSnapshot.Value.Effects = {};
+        graphicsSnapshot.Value.Grass.Quality = Extension::GrassQuality::Off;
+    }
     const auto& nextGraphicsSettings = graphicsSnapshot.Value;
     // A title lit by native fragment lights applies only the profile shape
     // its draws support; any other shape leaves the whole frame native.
@@ -521,7 +527,7 @@ void GfxRenderingAPIVulkan::StartFrame() {
             std::string_view(taaEnvironment) == "1",
         motionEnvironment != nullptr &&
             std::string_view(motionEnvironment) == "1");
-    mNativeFidelityProfile =
+    mNativeFidelityProfile = mVulkan11Compatibility ||
         graphicsSettings.Preset == Extension::GraphicsPreset::Authentic;
     mTemporalJitterEnabled =
         !mNativeFidelityProfile && aaPolicy.TemporalJitter;
@@ -985,7 +991,7 @@ void GfxRenderingAPIVulkan::StartFrame() {
         nriAcquire,
         nriAcquire);
 #if defined(__ANDROID__)
-    const bool hudGpuTiming = mFrameGraphicsSettings.PerformanceHud;
+    const bool hudGpuTiming = mFrameGraphicsSettings.PerformanceHud != Extension::PerformanceHudMode::Off;
     if (!hudGpuTiming && mHudTracking) {
         mHudPreviousPresent = {};
         mHudWindowSeconds = mHudSessionSeconds = mHudLongestFrameSeconds = 0.0;
@@ -1208,7 +1214,7 @@ void GfxRenderingAPIVulkan::FinishRender() {
             StartupCheckpointf("first_frame_presented %ux%u", mSwapchainExtent.width, mSwapchainExtent.height);
     }
 #if defined(__ANDROID__)
-    if (queuedForPresentation && mFrameGraphicsSettings.PerformanceHud)
+    if (queuedForPresentation && mFrameGraphicsSettings.PerformanceHud != Extension::PerformanceHudMode::Off)
         RecordPerformanceHudPresentation();
 #endif
     mDiagnostics.RecordNriSwapchainPresent(nriPresented);

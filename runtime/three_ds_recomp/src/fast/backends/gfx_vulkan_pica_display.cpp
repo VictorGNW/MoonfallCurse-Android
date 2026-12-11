@@ -3455,16 +3455,6 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
             auto& canvasHeight = outputResolutionUi ? mNativePicaUiCopyCanvasHeight : mNativePicaSceneCopyCanvasHeight;
             if (compositionCanvas.Image == VK_NULL_HANDLE ||
                 canvasWidth != compositionWidth || canvasHeight != compositionHeight) {
-                if (compositionCanvas.Image != VK_NULL_HANDLE) {
-                    CheckNativeVk(
-                        vkDeviceWaitIdle(mDevice),
-                        "vkDeviceWaitIdle(native scene composition canvas)");
-                    // The canvas is an NRI-owned texture, so the owned path
-                    // releases its views and image together.
-                    mNriInterop.DestroyOwnedTexture(
-                        compositionCanvas.Image);
-                    compositionCanvas = {};
-                }
                 Extension::NriOwnedTexture2DDesc canvas{};
                 canvas.Width = compositionWidth;
                 canvas.Height = compositionHeight;
@@ -3472,11 +3462,19 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
                 canvas.Usage =
                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                     VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+                Extension::NriOwnedTexture2D replacement{};
                 if (!mNriInterop.CreateOwnedTexture2D(
-                        canvas, compositionCanvas)) {
+                        canvas, replacement)) {
                     throw std::runtime_error(
                         "native scene composition canvas is unavailable");
                 }
+                // The current submission can still sample the old canvas.
+                // Keep it alive until the slot's graphics fence has completed.
+                if (compositionCanvas.Image != VK_NULL_HANDLE) {
+                    mFrameResources[mCurrentFrame].RetiredPicaCompositionCanvases.push_back(
+                        compositionCanvas.Image);
+                }
+                compositionCanvas = replacement;
                 canvasWidth = compositionWidth;
                 canvasHeight = compositionHeight;
             }
@@ -3529,6 +3527,8 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
             mGpuProfiler.BeginScope(
                 mCurrentFrame, Extension::GpuProfileScope::SceneComposite,
                 command);
+            if (sgsr)
+                mGpuProfiler.BeginScope(mCurrentFrame, Extension::GpuProfileScope::Upscaler, command);
             const bool nriComposition =
                 (sgsr || mNriPicaScanoutPass.ConfigureOffscreen(VK_FORMAT_R8G8B8A8_UNORM)) &&
                 mNriPicaScanoutPass.Execute(
@@ -3559,6 +3559,8 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
                         .OffscreenTarget = true,
                     },
                     sceneCompositionBarrierPlan);
+            if (sgsr)
+                mGpuProfiler.EndScope(mCurrentFrame, Extension::GpuProfileScope::Upscaler, command);
             mGpuProfiler.EndScope(
                 mCurrentFrame, Extension::GpuProfileScope::SceneComposite,
                 command);

@@ -32,6 +32,10 @@ inline constexpr WindowMode kDefaultWindowMode = WindowMode::Windowed;
 // whole screen in a fullscreen mode).
 enum class AspectRatioMode : uint8_t { Native3ds, Wide16x9, Ultrawide21x9, Free };
 enum class AntiAliasingMode : uint8_t { Off, Fxaa, Smaa1x, Msaa, Taa, Upscaler };
+#if defined(__ANDROID__)
+enum class PerformanceHudMode : uint8_t { Off, Simple, Complete };
+#endif
+
 enum class FrameRateMode : uint8_t {
     Original30,
     Interpolated2x,
@@ -444,7 +448,7 @@ struct GraphicsSettings {
     EffectsSettings Effects;
     TexturePackSettings TexturePacks;
 #if defined(__ANDROID__)
-    bool PerformanceHud = false;
+    PerformanceHudMode PerformanceHud = PerformanceHudMode::Off;
 #endif
 };
 

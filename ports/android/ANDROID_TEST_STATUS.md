@@ -52,16 +52,25 @@ bringing back the installer's high-memory prewarming by default.
 
 The SPIR-V cache now serializes concurrent cold requests for the same shader
 within a cache instance. Once the first request publishes the entry, the next
-request can reuse it. Android also lowers the priority of the background
-pipeline-cache writer. These changes avoid duplicate work and reduce
-contention, and their effect on gameplay still needs a device measurement.
+request can reuse it. Different shaders resolve independently, even when their
+paths would have shared the old striped lock. Android also lowers the
+priority of the background pipeline-cache writer. These changes avoid duplicate
+work and reduce contention, and their effect on gameplay still needs a device
+measurement.
+
+A saved Mali-G615 capture shows hitches of 938.3 ms and 1047.4 ms at
+presentations 8732 and 8751. Each follows four slow fragment compilations and
+four Vulkan pipeline creations. The logged intervals for that work sum to
+914.8 ms and 1024.7 ms respectively. Compare an immediate repeat and a restart
+with the same shader pack and cache to test how much of each hitch belongs to
+first-use work.
 
 For a focused comparison on a developer build, use the existing
 `TriAevum.android.host.json` developer environment to set
 `TRIAEVUM_SLOW_STEP_MS=12` and `TRIAEVUM_NRI_PIPELINE_TRACE=1`. Repeat the same
 menu action or route on first use, immediately afterward, and after a normal
 restart with the cache intact. Compare `TRIAEVUM_SLOW_STEP scope=pica_preparation`
-(`shader_program` versus `device_pipeline`), NRI pipeline creation times, and
+(`inline_shader_program`, `shader_program`, and `device_pipeline`), NRI pipeline creation times, and
 the cache snapshot and write timings in `native-stderr.log`. The Edge 60 had
 no Moonfall Curse installation when this pass began, so there is no fresh
 on-device comparison yet.

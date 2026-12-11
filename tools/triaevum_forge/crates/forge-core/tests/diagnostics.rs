@@ -282,6 +282,12 @@ fn an_android_installation_bundles_its_native_error_output() {
     write(&app_data.join("files/diagnostics/game-stages.txt.previous"), b"session 0\nstage vulkan_instance\n");
     write(&app_data.join("files/diagnostics/native-crash.txt"), b"signal 11 (SIGSEGV)\n#00 libTriAevum.so +0x10\n");
     write(&app_data.join("files/diagnostics/other.txt"), b"not allowlisted");
+    let receipts = profile.join("data/shader-seeds/device-preparation");
+    write(&receipts.join("latest.json"), json!({
+        "device_pipeline_prewarm": "failed",
+        "error": format!("Cannot open {}/data/cache/renderer", profile.display())
+    }).to_string().as_bytes());
+    write(&receipts.join("other.json"), b"not allowlisted");
     let destination = profile.parent().unwrap().join("cache").join("share").join("TriAevum-diagnostics.zip");
     let request = json!({"format": "triaevum_forge_diagnostics_v1", "package_root": text(&fixture.package),
         "android": {"native_library_dir": text(&native), "profile_root": text(&profile),
@@ -290,12 +296,16 @@ fn an_android_installation_bundles_its_native_error_output() {
     let value: Value = serde_json::from_slice(&diagnostics_bytes(&serde_json::to_vec(&request).unwrap())).unwrap();
     assert_eq!(value["status"], "ok", "{value}");
     assert!(value["text"].as_str().unwrap().contains("Last error reported by the game: no Vulkan device"));
-    let names: Vec<String> = members(&destination).into_iter().map(|(name, _)| name).collect();
+    let files = members(&destination);
+    let receipt = files.iter().find(|(name, _)| name == "state/device-pipeline-preparation.json").unwrap();
+    assert!(receipt.1.contains("<data>/cache/renderer"), "{}", receipt.1);
+    assert!(!receipt.1.contains(&text(&profile)));
+    let names: Vec<String> = files.into_iter().map(|(name, _)| name).collect();
     assert!(names.contains(&"game-logs/native-stderr.log".to_string()), "{names:?}");
     assert!(names.contains(&"android/game-stages.txt".to_string()), "{names:?}");
     assert!(names.contains(&"android/game-stages.txt.previous".to_string()), "{names:?}");
     assert!(names.contains(&"android/native-crash.txt".to_string()), "{names:?}");
-    assert!(!names.iter().any(|name| name.contains("other.txt")));
+    assert!(!names.iter().any(|name| name.contains("other.txt") || name.contains("other.json")));
 }
 
 #[test]

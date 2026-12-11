@@ -102,7 +102,7 @@ bool IsVulkanAdapterSuitable(
            candidate.HasSurfaceFormats &&
            candidate.HasPresentModes &&
            (candidate.ApiMajor > 1 ||
-            (candidate.ApiMajor == 1 && candidate.ApiMinor >= 2));
+            (candidate.ApiMajor == 1 && candidate.ApiMinor >= kMinimumVulkanMinorVersion));
 }
 
 namespace {
@@ -116,7 +116,8 @@ std::string OutdatedVulkanReason(const VulkanAdapterCandidate& candidate) {
 #endif
     return "the graphics driver of " + candidate.Name + " supports Vulkan " +
            std::to_string(candidate.ApiMajor) + "." + std::to_string(candidate.ApiMinor) +
-           "; TriAevum needs Vulkan 1.2 or newer: " + remedy;
+           "; TriAevum needs Vulkan 1." + std::to_string(kMinimumVulkanMinorVersion) +
+           " or newer: " + remedy;
 }
 
 bool PresentationCapable(const VulkanAdapterCandidate& candidate) {
@@ -130,8 +131,9 @@ int64_t ScoreVulkanAdapter(
     if (!IsVulkanAdapterSuitable(candidate)) {
         return std::numeric_limits<int64_t>::min();
     }
-    return static_cast<int64_t>(
-               candidate.MaximumImageDimension2D) +
+    // Prefer the modern renderer when an automatic selection has both paths.
+    const int64_t modern = candidate.ApiMajor > 1 || candidate.ApiMinor >= 2 ? (1LL << 33) : 0LL;
+    return modern + static_cast<int64_t>(candidate.MaximumImageDimension2D) +
         (candidate.Class == VulkanAdapterClass::Discrete
              ? 100000LL
              : 0LL);

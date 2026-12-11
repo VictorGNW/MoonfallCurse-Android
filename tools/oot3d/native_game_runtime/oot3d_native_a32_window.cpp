@@ -251,7 +251,7 @@ void NativeA32WindowSession::Finish() {
       shaderSourceCache, audio, audioPlayer, processResult, frameCount,
       runFrameCount, presentationFrameCount, nextVblankTick, lateVblankDeadlineCount,
       maximumVblankDeadlineOvershootTicks, savestateStats, presentationScheduler, visualSampleCadence,
-      visualContinuityEpoch, picaStats, visualStats, visualInterpolationTiming,
+      visualContinuityEpoch, picaStats, picaFrontend.NativeIndexStats(), visualStats, visualInterpolationTiming,
       vblankCount, dspStats, displayTransferEvents, drawEvents,
       visualTransitionEvents, timing, frameCompositionPolicy, realtimePacer,
       visualInterpolationEnabled, audioOutputDiagnostics, pcmContinuityDiagnostics, pcmDumpSamples,

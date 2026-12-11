@@ -26,12 +26,17 @@ class HeadlessDevice final : public Fast::Renderer3ds::NriPicaInterop {
         if (mInstance) vkDestroyInstance(mInstance, nullptr);
     }
     bool Initialize(uint32_t index, bool validation) {
-        uint32_t count = 0;
-        if (nri::nriEnumerateAdapters(nullptr, count) != nri::Result::SUCCESS || !count || count > 64 || index >= count)
-            return false;
-        std::vector<nri::AdapterDesc> adapters(count);
-        if (nri::nriEnumerateAdapters(adapters.data(), count) != nri::Result::SUCCESS || index >= count) return false;
         const auto app = Fast::Renderer3ds::PicaVulkanApplicationInfo();
+#ifdef __ANDROID__
+        // This optional Forge job prepares NRI pipelines for the modern path.
+        uint32_t loaderVersion = VK_API_VERSION_1_0;
+        const auto enumerateVersion = Fast::Renderer3ds::VulkanInstanceCommand<PFN_vkEnumerateInstanceVersion>(
+            VK_NULL_HANDLE, "vkEnumerateInstanceVersion");
+        if (!enumerateVersion || enumerateVersion(&loaderVersion) != VK_SUCCESS ||
+            loaderVersion < app.apiVersion) {
+            throw std::runtime_error("optional NRI pipeline preparation requires a Vulkan 1.2 loader");
+        }
+#endif
         const char* layer = "VK_LAYER_KHRONOS_validation";
         const char* debugExtension = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
         VkInstanceCreateInfo instance{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
@@ -63,12 +68,28 @@ class HeadlessDevice final : public Fast::Renderer3ds::NriPicaInterop {
         if (vkEnumeratePhysicalDevices(mInstance, &physicalCount, nullptr) != VK_SUCCESS || physicalCount > 64) return false;
         std::vector<VkPhysicalDevice> physicals(physicalCount);
         if (vkEnumeratePhysicalDevices(mInstance, &physicalCount, physicals.data()) != VK_SUCCESS) return false;
+#ifdef __ANDROID__
+        const bool hasModernDevice = std::any_of(physicals.begin(), physicals.end(), [&](VkPhysicalDevice device) {
+            VkPhysicalDeviceProperties properties{};
+            vkGetPhysicalDeviceProperties(device, &properties);
+            return properties.apiVersion >= app.apiVersion;
+        });
+        if (!hasModernDevice) {
+            throw std::runtime_error("optional NRI pipeline preparation requires a Vulkan 1.2 device");
+        }
+#endif
+        uint32_t count = 0;
+        if (nri::nriEnumerateAdapters(nullptr, count) != nri::Result::SUCCESS || !count || count > 64 || index >= count)
+            return false;
+        std::vector<nri::AdapterDesc> adapters(count);
+        if (nri::nriEnumerateAdapters(adapters.data(), count) != nri::Result::SUCCESS || index >= count) return false;
         VkPhysicalDevice physical = VK_NULL_HANDLE;
         for (auto candidate : physicals) {
             VkPhysicalDeviceIDProperties id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
             VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
             props.pNext = &id;
             getProperties2(candidate, &props);
+            if (props.properties.apiVersion < app.apiVersion) continue;
             nri::Uid_t uid{};
             std::memcpy(&uid.low, id.deviceLUIDValid ? id.deviceLUID : id.deviceUUID, 8);
             if (!id.deviceLUIDValid) std::memcpy(&uid.high, id.deviceUUID + 8, 8);

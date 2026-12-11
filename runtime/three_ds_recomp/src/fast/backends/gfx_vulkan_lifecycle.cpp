@@ -179,7 +179,7 @@ void GfxRenderingAPIVulkan::Init() {
         const auto getProperties2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
             vkGetInstanceProcAddr(mInstance, "vkGetPhysicalDeviceProperties2"));
         const bool driverKnown =
-            getProperties2 != nullptr && properties.properties.apiVersion >= VK_API_VERSION_1_2;
+            getProperties2 != nullptr && !mVulkan11Compatibility;
         if (driverKnown) {
             properties.pNext = &driver;
             getProperties2(mPhysicalDevice, &properties);
@@ -518,9 +518,9 @@ void GfxRenderingAPIVulkan::Init() {
         mNriDirectionalShadowPass.UnavailableReason());
     settingsRuntime.SetCapability(Extension::GraphicsCapability::SampledSceneColor, true);
     settingsRuntime.SetCapability(Extension::GraphicsCapability::SampledDepth, true);
-    settingsRuntime.SetCapability(Extension::GraphicsCapability::NormalGuide, true);
-    settingsRuntime.SetCapability(Extension::GraphicsCapability::MaterialGuide, true);
-    settingsRuntime.SetCapability(Extension::GraphicsCapability::NativeSurfaceLighting, true);
+    settingsRuntime.SetCapability(Extension::GraphicsCapability::NormalGuide, !mVulkan11Compatibility);
+    settingsRuntime.SetCapability(Extension::GraphicsCapability::MaterialGuide, !mVulkan11Compatibility);
+    settingsRuntime.SetCapability(Extension::GraphicsCapability::NativeSurfaceLighting, !mVulkan11Compatibility);
     settingsRuntime.SetCapability(Extension::GraphicsCapability::FidelityFxCacao,
                                   mCacaoPass.Available(), mCacaoPass.UnavailableReason());
     settingsRuntime.SetCapability(Extension::GraphicsCapability::ImmerseMxao,
@@ -665,7 +665,8 @@ void GfxRenderingAPIVulkan::Init() {
     VkPhysicalDeviceDriverProperties scanoutDriver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
     VkPhysicalDeviceProperties2 scanoutProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
     scanoutProperties.pNext = &scanoutDriver;
-    vkGetPhysicalDeviceProperties2(mPhysicalDevice, &scanoutProperties);
+    if (mSgsrEdgeDirSupported)
+        vkGetPhysicalDeviceProperties2(mPhysicalDevice, &scanoutProperties);
     if (mSgsrEdgeDirSupported &&
         Renderer3ds::PicaXclipse960ConservativeCompilation(scanoutDriver.driverID,
                                                            scanoutProperties.properties.deviceName)) {
@@ -708,7 +709,9 @@ void GfxRenderingAPIVulkan::Init() {
         // The GI albedo guide is an eighth colour attachment, bound only
         // through dynamic rendering.
         std::string reason;
-        bool supported = Extension::BrixelizerScene::Supported(mInstance, mPhysicalDevice, reason);
+        bool supported = !mVulkan11Compatibility &&
+            Extension::BrixelizerScene::Supported(mInstance, mPhysicalDevice, reason);
+        if (mVulkan11Compatibility) reason = "global illumination requires the modern Vulkan renderer";
         if (supported && !mPicaDynamicRenderingScope.Available()) {
             supported = false;
             reason = "global illumination requires PICA dynamic rendering";

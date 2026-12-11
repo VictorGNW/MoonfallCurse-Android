@@ -29,6 +29,7 @@ struct PicaDevicePipelineRecord {
     NriPicaPipelineId Id;
     VkPipeline Vulkan = VK_NULL_HANDLE;
     bool NriPreparationAttempted = false;
+    bool VulkanUsesPackedVertices = false;
     // Opaque depth prepass: non-zero when the resolved state can join a
     // prepass window (depth test and write with LEQUAL/GEQUAL, no stencil,
     // blend, logic operation other than copy or alpha to coverage); the value

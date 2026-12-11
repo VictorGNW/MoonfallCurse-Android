@@ -13,6 +13,8 @@
 #include "android_host.h"
 
 #include <unistd.h>
+#include <sched.h>
+#include <time.h>
 #endif
 
 namespace Oot3dA32Window {
@@ -147,12 +149,13 @@ void AppendTopScreenDpadPickerHoldRings(
 } // namespace
 
 #if defined(__ANDROID__)
-void NativeA32WindowSession::DrawPerformanceHud() {
+void NativeA32WindowSession::DrawPerformanceHud(bool complete) {
   constexpr auto slate = IM_COL32(15, 19, 28, 204);
   constexpr auto lavender = IM_COL32(218, 190, 255, 255);
   constexpr auto white = IM_COL32(239, 239, 245, 255);
   const auto now = std::chrono::steady_clock::now();
-  if (now >= performanceHudNextUpdate) {
+  if (!complete) performanceHudCpuSample = {};
+  if (now >= performanceHudNextUpdate || (complete && performanceHudCpuSample == std::chrono::steady_clock::time_point{})) {
     performanceHudNextUpdate = now + std::chrono::milliseconds(500);
     const auto sample = titleRenderBackend == nullptr ? Fast::Extension::PerformanceHudSample{}
                                                      : titleRenderBackend->ReadPerformanceHud();
@@ -181,6 +184,35 @@ void NativeA32WindowSession::DrawPerformanceHud() {
     std::snprintf(performanceHudDetails.data(), performanceHudDetails.size(),
                   "  |  AVG %s  |  MIN %s  |  GPU %s  |  RAM %s",
                   average.data(), minimum.data(), gpu.data(), ram.data());
+    if (complete) {
+      const auto info = titleRenderBackend != nullptr ? titleRenderBackend->PerformanceHudGpuInfo()
+                                                       : std::string_view{};
+      std::snprintf(performanceHudGpu.data(), performanceHudGpu.size(), "%.*s",
+                    static_cast<int>(info.size()), info.empty() ? "" : info.data());
+      cpu_set_t affinity{};
+      const int available = sched_getaffinity(0, sizeof(affinity), &affinity) == 0
+          ? CPU_COUNT(&affinity) : 0;
+      const int core = sched_getcpu();
+      timespec processTime{};
+      const bool haveClock = clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &processTime) == 0;
+      const double processSeconds = processTime.tv_sec + processTime.tv_nsec * 1e-9;
+      const double elapsed = std::chrono::duration<double>(now - performanceHudCpuSample).count();
+      std::array<char, 24> cores{};
+      if (haveClock && performanceHudCpuSample != std::chrono::steady_clock::time_point{} && elapsed > 0.0)
+        std::snprintf(cores.data(), cores.size(), "%.2f cores", (processSeconds - performanceHudProcessCpuSeconds) / elapsed);
+      else
+        std::snprintf(cores.data(), cores.size(), "--");
+      performanceHudCpuSample = now;
+      performanceHudProcessCpuSeconds = processSeconds;
+      std::array<char, 12> currentCore{}, availableCores{};
+      if (core >= 0) std::snprintf(currentCore.data(), currentCore.size(), "%d", core);
+      else std::snprintf(currentCore.data(), currentCore.size(), "--");
+      if (available > 0) std::snprintf(availableCores.data(), availableCores.size(), "%d", available);
+      else std::snprintf(availableCores.data(), availableCores.size(), "--");
+      std::snprintf(performanceHudCpu.data(), performanceHudCpu.size(),
+                    "CPU %s avg  |  allowed %s  |  game thread CPU %s",
+                    cores.data(), availableCores.data(), currentCore.data());
+    }
   }
   const auto* viewport = ImGui::GetMainViewport();
   auto* font = ImGui::GetFont();
@@ -190,19 +222,28 @@ void NativeA32WindowSession::DrawPerformanceHud() {
     return font->CalcTextSizeA(fontSize, std::numeric_limits<float>::max(), 0.0F, text).x;
   };
   float fpsWidth = textWidth(performanceHudFps.data());
-  float totalWidth = fpsWidth + textWidth(performanceHudDetails.data());
+  const auto hudWidth = [&] {
+    const auto counters = fpsWidth + textWidth(performanceHudDetails.data());
+    return complete ? std::max({counters, textWidth(performanceHudGpu.data()), textWidth(performanceHudCpu.data())})
+                    : counters;
+  };
+  float totalWidth = hudWidth();
   if (totalWidth + fontSize * 2.5F > maxWidth) {
     fontSize *= maxWidth / (totalWidth + fontSize * 2.5F);
     fpsWidth = textWidth(performanceHudFps.data());
-    totalWidth = fpsWidth + textWidth(performanceHudDetails.data());
+    totalWidth = hudWidth();
   }
   const ImVec2 bar{viewport->Pos.x + fontSize * 0.6F, viewport->Pos.y + fontSize * 0.6F};
   const ImVec2 text{bar.x + fontSize * 0.5F, bar.y + fontSize * 0.27F};
   auto* draw = ImGui::GetForegroundDrawList();
-  draw->AddRectFilled(bar, {bar.x + totalWidth + fontSize, bar.y + fontSize * 1.55F},
+  draw->AddRectFilled(bar, {bar.x + totalWidth + fontSize, bar.y + fontSize * (complete ? 3.95F : 1.55F)},
                       slate, fontSize * 0.34F);
   draw->AddText(font, fontSize, text, lavender, performanceHudFps.data());
   draw->AddText(font, fontSize, {text.x + fpsWidth, text.y}, white, performanceHudDetails.data());
+  if (complete) {
+    draw->AddText(font, fontSize, {text.x, text.y + fontSize * 1.2F}, white, performanceHudGpu.data());
+    draw->AddText(font, fontSize, {text.x, text.y + fontSize * 2.4F}, white, performanceHudCpu.data());
+  }
 }
 #endif
 
@@ -1120,10 +1161,12 @@ bool NativeA32WindowSession::RunFrame() {
   // The first frames render under the preparation screen.
   preparationScreen.Draw(preparationStatus);
 #if defined(__ANDROID__)
-  if (frameGraphicsSettings.PerformanceHud && !inGameMenu.IsOpen())
-    DrawPerformanceHud();
-  else
+  if (frameGraphicsSettings.PerformanceHud != Fast::Extension::PerformanceHudMode::Off && !inGameMenu.IsOpen())
+    DrawPerformanceHud(frameGraphicsSettings.PerformanceHud == Fast::Extension::PerformanceHudMode::Complete);
+  else {
+    performanceHudCpuSample = {};
     performanceHudNextUpdate = {};
+  }
 #endif
   gui->EndDraw();
   presentSteps.Mark("gui_end_draw");

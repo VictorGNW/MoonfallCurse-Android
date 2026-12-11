@@ -186,6 +186,14 @@ void GfxRenderingAPIVulkan::DestroyNativePicaShaderResources() {
                                      nullptr);
         mNativePicaDescriptorSetLayout = VK_NULL_HANDLE;
     }
+    DestroyNativePicaRenderPasses();
+}
+
+void GfxRenderingAPIVulkan::DestroyNativePicaRenderPasses() {
+    for (auto& pass : mNativePicaVulkan11ClearPasses) {
+        if (pass != VK_NULL_HANDLE) vkDestroyRenderPass(mDevice, pass, nullptr);
+        pass = VK_NULL_HANDLE;
+    }
     if (mNativePicaRenderPass != VK_NULL_HANDLE) {
         vkDestroyRenderPass(mDevice, mNativePicaRenderPass, nullptr);
         mNativePicaRenderPass = VK_NULL_HANDLE;
@@ -363,11 +371,26 @@ void GfxRenderingAPIVulkan::CreateNativePicaScanoutPipeline() {
 }
 
 void GfxRenderingAPIVulkan::CreateNativePicaRenderPass() {
-    if (mNativePicaRenderPass != VK_NULL_HANDLE && mNativePicaCanonicalRenderPass != VK_NULL_HANDLE) {
+    if (mNativePicaCanonicalRenderPass != VK_NULL_HANDLE &&
+        (mVulkan11Compatibility || mNativePicaRenderPass != VK_NULL_HANDLE)) {
         return;
     }
     if (mDepthFormat == VK_FORMAT_UNDEFINED) {
         throw std::runtime_error("native PICA render pass requires a resolved depth format");
+    }
+    if (mVulkan11Compatibility) {
+        CheckNativeVk(Renderer3ds::CreateVulkan11PicaRenderPass(
+                          mDevice, mDepthFormat, &mNativePicaCanonicalRenderPass),
+                      "vkCreateRenderPass(native PICA Vulkan 1.1)");
+        const bool hasStencil = (NativeDepthAspect(mDepthFormat) & VK_IMAGE_ASPECT_STENCIL_BIT) != 0;
+        for (size_t index = 0; index < Renderer3ds::kPicaVulkan11ClearModes.size(); ++index) {
+            const auto mode = Renderer3ds::kPicaVulkan11ClearModes[index];
+            if (mode.Stencil && !hasStencil) continue;
+            VkRenderPass pass = VK_NULL_HANDLE;
+            if (Renderer3ds::CreateVulkan11PicaRenderPass(mDevice, mDepthFormat, &pass, mode) == VK_SUCCESS)
+                mNativePicaVulkan11ClearPasses[index] = pass;
+        }
+        return;
     }
     // Android's API-29 loader stub does not export Vulkan 1.2 entry points.
     // Resolve against the selected device, whose Vulkan capabilities are checked
@@ -445,27 +468,14 @@ void GfxRenderingAPIVulkan::CreateNativePicaRenderPass() {
         subpass.pColorAttachments = colorReferences.data();
         subpass.pResolveAttachments = multisampled ? resolveReferences.data() : nullptr;
         subpass.pDepthStencilAttachment = &depthReference;
-        std::array<VkSubpassDependency2, 2> dependencies{};
-        for (auto& dependency : dependencies) {
-            dependency.sType = VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2;
+        std::array<VkSubpassDependency2, Renderer3ds::kPicaRenderPassDependencies.size()> dependencies{};
+        for (size_t index = 0; index < dependencies.size(); ++index) {
+            const auto& dependency = Renderer3ds::kPicaRenderPassDependencies[index];
+            dependencies[index] = {VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2, nullptr,
+                dependency.srcSubpass, dependency.dstSubpass, dependency.srcStageMask,
+                dependency.dstStageMask, dependency.srcAccessMask, dependency.dstAccessMask,
+                dependency.dependencyFlags, 0};
         }
-        dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
-        dependencies[0].dstSubpass = 0;
-        dependencies[0].srcStageMask = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-        dependencies[0].dstStageMask =
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-        dependencies[0].srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-        dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-                                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-        dependencies[1].srcSubpass = 0;
-        dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
-        dependencies[1].srcStageMask =
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-        dependencies[1].dstStageMask = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-        dependencies[1].srcAccessMask =
-            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-        dependencies[1].dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
         VkRenderPassCreateInfo2 info{ VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2 };
         info.attachmentCount = static_cast<uint32_t>(attachments.size());
         info.pAttachments = attachments.data();
@@ -481,12 +491,12 @@ void GfxRenderingAPIVulkan::CreateNativePicaRenderPass() {
 }
 
 void GfxRenderingAPIVulkan::ApplyNativePicaSampleCount(VkSampleCountFlagBits sampleCount) {
-    if (sampleCount == mNativePicaSampleCount) return;
     if (sampleCount != VK_SAMPLE_COUNT_1_BIT &&
         ((mNativePicaSupportedSampleCounts & sampleCount) == 0U ||
          mNativePicaDepthResolveMode == VK_RESOLVE_MODE_NONE)) {
         sampleCount = VK_SAMPLE_COUNT_1_BIT;
     }
+    if (sampleCount == mNativePicaSampleCount) return;
     WaitForAllPresents();
     CheckNativeVk(vkDeviceWaitIdle(mDevice),
                   "vkDeviceWaitIdle(native PICA MSAA transaction)");
@@ -544,14 +554,7 @@ void GfxRenderingAPIVulkan::ApplyNativePicaSampleCount(VkSampleCountFlagBits sam
     mNativePicaDisplayDepthTargets.clear();
     DestroyNativePicaUiTargets();
     DestroyNativePicaPipelines();
-    if (mNativePicaRenderPass != VK_NULL_HANDLE) {
-        vkDestroyRenderPass(mDevice, mNativePicaRenderPass, nullptr);
-        mNativePicaRenderPass = VK_NULL_HANDLE;
-    }
-    if (mNativePicaCanonicalRenderPass != VK_NULL_HANDLE) {
-        vkDestroyRenderPass(mDevice, mNativePicaCanonicalRenderPass, nullptr);
-        mNativePicaCanonicalRenderPass = VK_NULL_HANDLE;
-    }
+    DestroyNativePicaRenderPasses();
     mActiveNativePicaRenderTarget = nullptr;
     mNativePicaRenderPassActive = false;
     mNativePicaSampleCount = sampleCount;
@@ -1594,6 +1597,9 @@ void GfxRenderingAPIVulkan::ReleaseRetiredNativePicaDisplayImages(uint32_t frame
         DestroyNativePicaDisplayImage(image);
     }
     retired.clear();
+    auto& canvases = mFrameResources[frameIndex % kFramesInFlight].RetiredPicaCompositionCanvases;
+    for (VkImage image : canvases) mNriInterop.DestroyOwnedTexture(image);
+    canvases.clear();
 }
 
 void GfxRenderingAPIVulkan::DestroyNativePicaDisplayImage(
@@ -1617,16 +1623,23 @@ void GfxRenderingAPIVulkan::DestroyNativePicaDisplayImage(
     image = {};
 }
 
-void GfxRenderingAPIVulkan::BeginNativePicaRenderPass(
-    NativePicaRenderTarget& target) {
+bool GfxRenderingAPIVulkan::BeginNativePicaRenderPass(
+    NativePicaRenderTarget& target, const Extension::PicaAttachmentLoadClear* clear) {
+    const bool timeline = mGpuProfiler.TimelineEnabled();
+    const auto commandBuffer = mCommandBuffers[mCurrentFrame];
+    if (timeline && (!mNativePicaRenderPassActive ||
+        mActiveNativePicaRenderTarget != &target ||
+        mActiveNativePicaAttachments != ActivePicaAttachmentRequirements()))
+        mGpuProfiler.Mark(mCurrentFrame, "pica prepare attachments", commandBuffer);
     PrepareNativePicaTargetAttachments(target);
     const auto attachments = ActivePicaAttachmentRequirements();
     if (mNativePicaRenderPassActive &&
         mActiveNativePicaRenderTarget == &target &&
         mActiveNativePicaAttachments == attachments) {
-        return;
+        return false;
     }
     EndNativePicaRenderPass();
+    if (timeline) mGpuProfiler.Mark(mCurrentFrame, "pica render scope setup", commandBuffer);
     if (mRenderPassActive) {
         vkCmdEndRenderPass(mCommandBuffers[mCurrentFrame]);
         mRenderPassActive = false;
@@ -1639,7 +1652,10 @@ void GfxRenderingAPIVulkan::BeginNativePicaRenderPass(
         RasterStats::Collector::Instance().PrepareScope(
             mDevice, mCommandBuffers[mCurrentFrame], mCurrentFrame, mFrameCounter,
             target.NormalGuideView != VK_NULL_HANDLE, target.Width, target.Height);
-    if (mPicaDynamicRenderingScope.Available()) {
+    if (timeline) mGpuProfiler.Mark(mCurrentFrame, "pica render scope open", commandBuffer);
+    bool clearedOnLoad = false;
+    const bool dynamic = mPicaDynamicRenderingScope.Available();
+    if (dynamic) {
         const bool multisampled =
             mNativePicaSampleCount != VK_SAMPLE_COUNT_1_BIT;
         Extension::PicaDynamicRenderingTarget renderingTarget;
@@ -1720,9 +1736,10 @@ void GfxRenderingAPIVulkan::BeginNativePicaRenderPass(
         renderingTarget.Samples = mNativePicaSampleCount;
         if (!mPicaDynamicRenderingScope.Begin(
                 mCurrentFrame, mCommandBuffers[mCurrentFrame],
-                renderingTarget))
+                renderingTarget, clear, timeline ? &mGpuProfiler : nullptr))
             throw std::runtime_error(
                 "native PICA dynamic rendering scope failed");
+        clearedOnLoad = clear != nullptr;
         mDiagnostics.RecordNativePicaDynamicRendering(
             mPicaDynamicRenderingScope.ActiveOwnedByNri());
     } else {
@@ -1733,6 +1750,26 @@ void GfxRenderingAPIVulkan::BeginNativePicaRenderPass(
             : mNativePicaRenderPass;
         begin.framebuffer = NativePicaFramebuffer(target, attachments.NativeColorOnly());
         begin.renderArea.extent = {target.Width, target.Height};
+        std::array<VkClearValue, 2> clearValues{};
+        if (clear && mVulkan11Compatibility && attachments.NativeColorOnly()) {
+            const bool hasStencil = (NativeDepthAspect(mDepthFormat) & VK_IMAGE_ASPECT_STENCIL_BIT) != 0;
+            const Renderer3ds::PicaVulkan11ClearMode mode{clear->Color, clear->Depth, clear->Stencil && hasStencil};
+            const auto& modes = Renderer3ds::kPicaVulkan11ClearModes;
+            const auto variant = std::find(modes.begin(), modes.end(), mode);
+            if (variant != modes.end()) {
+                const auto pass = mNativePicaVulkan11ClearPasses[variant - modes.begin()];
+                if (pass != VK_NULL_HANDLE) {
+                    begin.renderPass = pass;
+                    std::copy(clear->SceneColor.begin(), clear->SceneColor.end(), clearValues[0].color.float32);
+                    clearValues[1].depthStencil = clear->DepthStencil;
+                    begin.clearValueCount = static_cast<uint32_t>(clearValues.size());
+                    begin.pClearValues = clearValues.data();
+                    clearedOnLoad = true;
+                }
+            }
+        }
+        if (timeline) mGpuProfiler.Mark(mCurrentFrame,
+            clearedOnLoad ? "pica open with attachment clear" : "pica load render attachments", commandBuffer);
         vkCmdBeginRenderPass(mCommandBuffers[mCurrentFrame], &begin,
                              VK_SUBPASS_CONTENTS_INLINE);
     }
@@ -1757,6 +1794,8 @@ void GfxRenderingAPIVulkan::BeginNativePicaRenderPass(
     mNativePicaRenderPassActive = true;
     mActiveNativePicaRenderTarget = &target;
     mActiveNativePicaAttachments = attachments;
+    mNativePicaShadowReadsVisible = false;
+    return clearedOnLoad;
 }
 
 void GfxRenderingAPIVulkan::EndNativePicaRenderPass(std::source_location where) {
@@ -1767,23 +1806,24 @@ void GfxRenderingAPIVulkan::EndNativePicaRenderPass(std::source_location where) 
     FlushNativePicaPrepass();
     if (!mNativePicaRenderPassActive) return; // ended by the window's A/B check
     if (mGpuProfiler.TimelineEnabled()) {
-        // Which callers end the native scope on an instrumented (guided)
-        // target: each end costs a reload of its attachments later.
-        static std::map<std::string, uint64_t> ends;
+        // Canonical passes also reload attachments when they resume.
+        // Count the caller and the bound attachment profile.
+        static std::map<std::pair<std::string, bool>, uint64_t> ends;
         static uint64_t frames = 0;
         static uint32_t lastFrame = UINT32_MAX;
-        if (mActiveNativePicaRenderTarget != nullptr &&
-            mActiveNativePicaRenderTarget->NormalGuideView != VK_NULL_HANDLE) {
+        if (mActiveNativePicaRenderTarget != nullptr) {
             const char* file = where.file_name();
             if (const char* slash = std::strrchr(file, '/')) file = slash + 1;
-            ++ends[std::string(file) + ":" + std::to_string(where.line())];
+            const auto site = std::string(file) + ":" + std::to_string(where.line());
+            ++ends[{site, mActiveNativePicaAttachments.NativeColorOnly()}];
         }
         if (mFrameCounter != lastFrame) {
             lastFrame = static_cast<uint32_t>(mFrameCounter);
             if (++frames == 300U) {
-                for (const auto& [site, count] : ends)
-                    std::fprintf(stderr, "[pica-scope-end] %6.2f per frame  %s\n",
-                                 static_cast<double>(count) / 300.0, site.c_str());
+                for (const auto& [scope, count] : ends)
+                    std::fprintf(stderr, "[pica-scope-end] %6.2f per frame  %s  %s\n",
+                                 static_cast<double>(count) / 300.0,
+                                 scope.second ? "canonical" : "guided", scope.first.c_str());
                 ends.clear();
                 frames = 0;
             }
@@ -1807,9 +1847,58 @@ void GfxRenderingAPIVulkan::EndNativePicaRenderPass(std::source_location where) 
         mCommandBuffers[mCurrentFrame]);
     mNativePicaRenderPassActive = false;
     mActiveNativePicaRenderTarget = nullptr;
+    mNativePicaShadowReadsVisible = false;
 }
 
-void GfxRenderingAPIVulkan::ApplyPendingNativePicaMemoryFills(NativePicaRenderTarget& target) {
+std::pair<bool, bool> GfxRenderingAPIVulkan::NativePicaFillCoverage(
+    const NativePicaRenderTarget& target, const GfxNativePicaMemoryFillView& fill) {
+    if (fill.RenderTargetNamespace != target.Key.RenderTargetNamespace) return {};
+    const uint64_t pixels = uint64_t{target.Key.Width} * target.Key.Height;
+    const auto covers = [&](uint32_t address, uint32_t bytesPerPixel) {
+        return fill.StartPhysicalAddress <= address && fill.EndPhysicalAddress >= address + pixels * bytesPerPixel;
+    };
+    return {covers(target.Key.ColorPhysicalAddress, NativePicaColorBytesPerPixel(target.Key.ColorFormat)),
+            covers(target.Key.DepthPhysicalAddress, NativePicaDepthBytesPerPixel(target.Key.DepthFormat))};
+}
+
+bool GfxRenderingAPIVulkan::SubmitPicaMemoryFillPair(const GfxNativePicaMemoryFillView& first,
+                                                   const GfxNativePicaMemoryFillView& second,
+                                                   std::string* error) {
+    const auto separate = [&] { return SubmitPicaMemoryFill(first, error) && SubmitPicaMemoryFill(second, error); };
+    const auto valid = [](const GfxNativePicaMemoryFillView& fill) {
+        return fill.StartPhysicalAddress != 0U && fill.EndPhysicalAddress > fill.StartPhysicalAddress &&
+               (fill.Control & 1U) != 0U;
+    };
+    if (!mFrameActive || !mPendingNativePicaMemoryFills.empty() ||
+        first.RenderTargetNamespace != second.RenderTargetNamespace || !valid(first) || !valid(second) ||
+        (first.EndPhysicalAddress > second.StartPhysicalAddress && second.EndPhysicalAddress > first.StartPhysicalAddress)) {
+        return separate();
+    }
+    // Each standalone fill is consumed by the first target that covers it.
+    // Fuse only when that target is the same for both and each covers one distinct attachment.
+    for (auto& [key, target] : mNativePicaRenderTargets) {
+        const auto [firstColor, firstDepth] = NativePicaFillCoverage(target, first);
+        const auto [secondColor, secondDepth] = NativePicaFillCoverage(target, second);
+        if (!firstColor && !firstDepth && !secondColor && !secondDepth) continue;
+        if (firstColor == firstDepth || secondColor == secondDepth || firstColor == secondColor)
+            return separate();
+        try {
+            mPendingNativePicaMemoryFills.reserve(2);
+            mPendingNativePicaMemoryFills.push_back(first);
+            mPendingNativePicaMemoryFills.push_back(second);
+            ApplyPendingNativePicaMemoryFills(target, true);
+            mDiagnostics.RecordMemoryFill();
+            mDiagnostics.RecordMemoryFill();
+            return true;
+        } catch (const std::exception& exception) {
+            SetNativeError(error, exception.what());
+            return false;
+        }
+    }
+    return separate();
+}
+
+void GfxRenderingAPIVulkan::ApplyPendingNativePicaMemoryFills(NativePicaRenderTarget& target, bool pair) {
     const uint64_t pixelCount = static_cast<uint64_t>(target.Key.Width) * target.Key.Height;
     const uint64_t colorEnd = static_cast<uint64_t>(target.Key.ColorPhysicalAddress) +
                               pixelCount * NativePicaColorBytesPerPixel(target.Key.ColorFormat);
@@ -1834,17 +1923,19 @@ void GfxRenderingAPIVulkan::ApplyPendingNativePicaMemoryFills(NativePicaRenderTa
 
     auto fill = mPendingNativePicaMemoryFills.begin();
     while (fill != mPendingNativePicaMemoryFills.end()) {
-        if (fill->RenderTargetNamespace != target.Key.RenderTargetNamespace) {
-            ++fill;
-            continue;
-        }
-        const bool coversColor =
-            fill->StartPhysicalAddress <= target.Key.ColorPhysicalAddress && fill->EndPhysicalAddress >= colorEnd;
-        const bool coversDepth =
-            fill->StartPhysicalAddress <= target.Key.DepthPhysicalAddress && fill->EndPhysicalAddress >= depthEnd;
+        auto [coversColor, coversDepth] = NativePicaFillCoverage(target, *fill);
         if (!coversColor && !coversDepth) {
             ++fill;
             continue;
+        }
+        auto next = std::next(fill);
+        const bool paired = pair;
+        const auto& colorFill = pair && !coversColor ? *next : *fill;
+        const auto& depthFill = pair && !coversDepth ? *next : *fill;
+        if (pair) {
+            coversColor = coversDepth = true;
+            ++next;
+            pair = false;
         }
         bool nriShadowClear = false;
         uint32_t shadowBarrierCount = 0;
@@ -1859,10 +1950,10 @@ void GfxRenderingAPIVulkan::ApplyPendingNativePicaMemoryFills(NativePicaRenderTa
                 mRenderPassActive = false;
                 mOverlayRenderPassActive = false;
             }
-            const uint32_t shadowClearValue = static_cast<uint32_t>(NativePicaFillByte(*fill, 0U)) |
-                                              (static_cast<uint32_t>(NativePicaFillByte(*fill, 1U)) << 8U) |
-                                              (static_cast<uint32_t>(NativePicaFillByte(*fill, 2U)) << 16U) |
-                                              (static_cast<uint32_t>(NativePicaFillByte(*fill, 3U)) << 24U);
+            const uint32_t shadowClearValue = static_cast<uint32_t>(NativePicaFillByte(colorFill, 0U)) |
+                                              (static_cast<uint32_t>(NativePicaFillByte(colorFill, 1U)) << 8U) |
+                                              (static_cast<uint32_t>(NativePicaFillByte(colorFill, 2U)) << 16U) |
+                                              (static_cast<uint32_t>(NativePicaFillByte(colorFill, 3U)) << 24U);
             nriShadowClear = mNriPicaMemoryFillClearPass.ClearShadow({
                 mCurrentFrame,
                 target.ShadowImage,
@@ -1898,15 +1989,19 @@ void GfxRenderingAPIVulkan::ApplyPendingNativePicaMemoryFills(NativePicaRenderTa
                                      0, nullptr, 0, nullptr, 1, &toClear);
             }
         }
-        BeginNativePicaRenderPass(target);
-        const VkClearColorValue decodedColor = DecodeNativePicaClearColor(*fill, target.Key.ColorFormat);
-        const VkClearDepthStencilValue decodedDepth = DecodeNativePicaClearDepthStencil(*fill, target.Key.DepthFormat);
+        const VkClearColorValue decodedColor = DecodeNativePicaClearColor(colorFill, target.Key.ColorFormat);
+        const VkClearDepthStencilValue decodedDepth = DecodeNativePicaClearDepthStencil(depthFill, target.Key.DepthFormat);
+        const Extension::PicaAttachmentLoadClear loadClear{
+            {decodedColor.float32[0], decodedColor.float32[1], decodedColor.float32[2], decodedColor.float32[3]},
+            decodedDepth, coversColor, coversDepth, coversDepth && target.Key.DepthFormat == 3U};
+        // A full fill can start a fresh dynamic pass without loading the
+        // affected attachments. A pass already in progress keeps its order.
+        const bool clearedOnLoad = BeginNativePicaRenderPass(target, &loadClear);
         Extension::NriPicaAttachmentClearDesc nriClear;
         nriClear.FrameIndex = mCurrentFrame;
         nriClear.Width = target.Width;
         nriClear.Height = target.Height;
-        nriClear.Color = { decodedColor.float32[0], decodedColor.float32[1], decodedColor.float32[2],
-                           decodedColor.float32[3] };
+        nriClear.Color = loadClear.SceneColor;
         nriClear.Depth = decodedDepth.depth;
         nriClear.Stencil = static_cast<uint8_t>(decodedDepth.stencil);
         nriClear.ClearColor = coversColor;
@@ -1914,8 +2009,9 @@ void GfxRenderingAPIVulkan::ApplyPendingNativePicaMemoryFills(NativePicaRenderTa
         nriClear.HasStencil = target.Key.DepthFormat == 3U;
         nriClear.NriRenderingScope = mPicaDynamicRenderingScope.ActiveOwnedByNri();
         nriClear.Attachments = mActiveNativePicaAttachments;
-        const bool nriAttachmentClear = mNriPicaMemoryFillClearPass.ClearAttachments(nriClear);
-        if (!nriAttachmentClear) {
+        const bool nriAttachmentClear = clearedOnLoad ? nriClear.NriRenderingScope
+                                                     : mNriPicaMemoryFillClearPass.ClearAttachments(nriClear);
+        if (!clearedOnLoad && !nriAttachmentClear) {
             std::array<VkClearAttachment, Extension::kPicaColorAttachmentCount + 1U> attachments{};
             uint32_t attachmentCount = 0;
             if (coversColor) {
@@ -1925,15 +2021,14 @@ void GfxRenderingAPIVulkan::ApplyPendingNativePicaMemoryFills(NativePicaRenderTa
                 attachment.clearValue.color = decodedColor;
             }
             // The bound guides' cleared values; unbound guides are not in the pass.
-            const std::array<VkClearColorValue, Extension::kPicaColorAttachmentCount> guideClears{ {
-                {}, { { 0.5F, 0.5F, 1.0F, 0.0F } }, {}, {}, { { 1.0F, 1.0F, 1.0F, 0.0F } },
-                { { 0.0F, 0.0F, 0.0F, 1.0F } }, { { 0.0F, 0.0F, 0.0F, 1.0F } }, {} } };
-            for (uint32_t index = 1U; coversColor && index < guideClears.size(); ++index) {
-                if (!mActiveNativePicaAttachments.Binds(static_cast<Extension::PicaColorAttachment>(index))) continue;
+            for (uint32_t index = 1U; coversColor && index < Extension::kPicaColorAttachmentCount; ++index) {
+                const auto attachment = static_cast<Extension::PicaColorAttachment>(index);
+                if (!mActiveNativePicaAttachments.Binds(attachment)) continue;
                 auto& guide = attachments[attachmentCount++];
                 guide.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
                 guide.colorAttachment = index;
-                guide.clearValue.color = guideClears[index];
+                const auto color = Extension::PicaMemoryFillColor(attachment, loadClear.SceneColor);
+                guide.clearValue.color = {{color[0], color[1], color[2], color[3]}};
             }
             if (coversDepth) {
                 auto& attachment = attachments[attachmentCount++];
@@ -1947,6 +2042,7 @@ void GfxRenderingAPIVulkan::ApplyPendingNativePicaMemoryFills(NativePicaRenderTa
             vkCmdClearAttachments(mCommandBuffers[mCurrentFrame], attachmentCount, attachments.data(), 1U, &clearRect);
         }
         mDiagnostics.RecordNriPicaMemoryFillClear(nriShadowClear, nriAttachmentClear, shadowBarrierCount);
+        if (paired) mDiagnostics.RecordPairedPicaClear(clearedOnLoad);
         if (RasterStats::PerDraw() && RasterStats::Collector::Instance().TraceFrame())
             std::fprintf(stderr, "[raster-fill] before_order=%u color=%u depth=%u target=%08x %ux%u guides=%u\n",
                          RasterStats::Collector::Instance().DrawOrder(mCurrentFrame), coversColor ? 1U : 0U,
@@ -1960,7 +2056,7 @@ void GfxRenderingAPIVulkan::ApplyPendingNativePicaMemoryFills(NativePicaRenderTa
                 mActiveNativePicaAttachments.Binds(Extension::PicaColorAttachment::OutlineGeometryGuide)
                 ? target.ContentWriteSerial : 0U;
         }
-        fill = mPendingNativePicaMemoryFills.erase(fill);
+        fill = mPendingNativePicaMemoryFills.erase(fill, next);
     }
 }
 
@@ -2001,6 +2097,8 @@ bool GfxRenderingAPIVulkan::NativePicaAbArmed() {
             } else if (selected == "depth_prepass") {
                 // A whole prepass window (FlushNativePicaPrepass), not one draw.
                 ab.Switches = 0U;
+            } else if (selected == "cmb_opaque_raster") {
+                ab.OpaqueRaster = true;
             } else {
                 std::fprintf(stderr, "[ab] unknown TRIAEVUM_AB_SWITCH=%s; disarmed\n", name);
                 ab.Frame = UINT32_MAX;
@@ -2216,6 +2314,16 @@ void GfxRenderingAPIVulkan::FinishNativePicaAb() {
     const uint32_t depthBytes = depthImage.TexelBytes == 4U &&
             (depthImage.Format == VK_FORMAT_D24_UNORM_S8_UINT || depthImage.Format == VK_FORMAT_X8_D24_UNORM_PACK32)
         ? 3U : depthImage.TexelBytes;
+    // Matching attachments are meaningful for the opaque raster check only
+    // when the control draw actually changes depth somewhere.
+    uint64_t changedDepthPixels = 0;
+    if (ab.OpaqueRaster) {
+        for (uint64_t pixel = 0; pixel < pixels; ++pixel) {
+            const auto offset = pixel * depthImage.TexelBytes;
+            changedDepthPixels += std::memcmp(depthFinal + offset, depthBefore + offset, depthBytes) != 0;
+        }
+    }
+    bool resultsMatch = true;
     for (auto& image : ab.Images) {
         const bool isDepth = &image == &depthImage;
         void* mapped[2]{};
@@ -2262,6 +2370,7 @@ void GfxRenderingAPIVulkan::FinishNativePicaAb() {
             std::fprintf(stderr, "[ab]   %-14s differing_pixels=%llu max_abs_diff=%llu (raw units) nonzero_pixels_a=%llu\n",
                          name, static_cast<unsigned long long>(differing), static_cast<unsigned long long>(maxDiff),
                          static_cast<unsigned long long>(nonZero));
+            resultsMatch &= differing == 0U;
             if (differing != 0U)
                 std::fprintf(stderr, "[ab]     %s: pre_window_depth_tie=%llu in_window=%llu at%s\n", name,
                              static_cast<unsigned long long>(preWindowTie),
@@ -2298,6 +2407,11 @@ void GfxRenderingAPIVulkan::FinishNativePicaAb() {
         vkFreeMemory(mDevice, image.SnapshotMemory, nullptr);
     }
     ab.Images.clear();
+    if (ab.OpaqueRaster) {
+        const char* result = !resultsMatch ? "mismatch" : changedDepthPixels == 0U ? "inconclusive" : "matched";
+        std::fprintf(stderr, "[ab] cmb_opaque_raster result=%s depth_pixels_changed=%llu control=%u\n",
+                     result, static_cast<unsigned long long>(changedDepthPixels), unsigned(ab.Control));
+    }
     std::fprintf(stderr, "[ab] done\n");
     // TRIAEVUM_AB_REPEAT=N: N checks, each armed again 7 frames after the last.
     static uint32_t remaining = [] {

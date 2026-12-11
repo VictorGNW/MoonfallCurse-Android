@@ -244,8 +244,8 @@ Renderer3ds::PicaDevicePipelineRecord& GfxRenderingAPIVulkan::GetOrCreateNativeP
                                             &properties);
         if ((properties.bufferFeatures &
              VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) == 0) {
-            // The NRI path repacks such attributes into four floats (mobile
-            // GPUs lack three-byte formats); only the legacy pipeline needs them.
+            // Mobile GPUs can lack three-component scaled formats. The
+            // Vulkan pipeline can use the same packed input as NRI.
             nativeVertexFormatsSupported = false;
         }
         attributes.push_back({attribute.Location, attribute.Binding, format,
@@ -349,9 +349,8 @@ Renderer3ds::PicaDevicePipelineRecord& GfxRenderingAPIVulkan::GetOrCreateNativeP
     // An always-available program never takes the compiling Vulkan fallback.
     if (acquisition == NativePicaPipelineAcquisition::Libraries) return record;
 
-    if (!nativeVertexFormatsSupported)
-        throw std::runtime_error("native PICA vertex format is not supported by this GPU and the "
-                                 "NRI pipeline is unavailable");
+    const auto& vulkanBindings = nativeVertexFormatsSupported ? bindings : nriBindings;
+    const auto& vulkanAttributes = nativeVertexFormatsSupported ? attributes : nriAttributes;
     EnsureNativePicaVulkanShaderModules(draw, shader);
     const VkPipelineShaderStageCreateInfo stages[] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
@@ -362,11 +361,11 @@ Renderer3ds::PicaDevicePipelineRecord& GfxRenderingAPIVulkan::GetOrCreateNativeP
     VkPipelineVertexInputStateCreateInfo vertexInput{
         VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     vertexInput.vertexBindingDescriptionCount =
-        static_cast<uint32_t>(bindings.size());
-    vertexInput.pVertexBindingDescriptions = bindings.data();
+        static_cast<uint32_t>(vulkanBindings.size());
+    vertexInput.pVertexBindingDescriptions = vulkanBindings.data();
     vertexInput.vertexAttributeDescriptionCount =
-        static_cast<uint32_t>(attributes.size());
-    vertexInput.pVertexAttributeDescriptions = attributes.data();
+        static_cast<uint32_t>(vulkanAttributes.size());
+    vertexInput.pVertexAttributeDescriptions = vulkanAttributes.data();
     VkPipelineInputAssemblyStateCreateInfo inputAssembly{
         VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     inputAssembly.topology = ToNativeVkTopology(draw.Topology);
@@ -458,6 +457,7 @@ Renderer3ds::PicaDevicePipelineRecord& GfxRenderingAPIVulkan::GetOrCreateNativeP
     }
     CheckVk(pipelineResult, "vkCreateGraphicsPipelines(native PICA)");
     record.Vulkan = pipeline;
+    record.VulkanUsesPackedVertices = !nativeVertexFormatsSupported;
     ++mNativePicaVulkanPipelineCreations;
     return record;
 }

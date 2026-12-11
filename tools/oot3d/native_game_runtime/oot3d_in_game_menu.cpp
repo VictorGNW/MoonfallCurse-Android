@@ -469,10 +469,11 @@ void InGameMenu::BuildVideoTab(Menu::Document &document) {
       "VSync", "Waits for the display refresh: no tearing, a little more latency.",
       [](const auto &s) { return s.VSync; }, [](auto &s, bool value) { s.VSync = value; }, true));
 #if defined(__ANDROID__)
-  tab.Rows.push_back(graphicsToggle(
-      "Performance HUD", "Shows current, average and minimum FPS, GPU frame time and game RAM.",
-      [](const auto &s) { return s.PerformanceHud; },
-      [](auto &s, bool value) { s.PerformanceHud = value; }, true));
+  tab.Rows.push_back(graphicsChoice(
+      "Performance HUD", "Complete adds the Vulkan driver and CPU usage to the basic counters.",
+      {"Off", "Simple", "Complete"},
+      [](const auto &s) { return static_cast<int>(s.PerformanceHud); },
+      [](auto &s, int value) { s.PerformanceHud = static_cast<Fast::Extension::PerformanceHudMode>(value); }));
   tab.Rows.push_back(graphicsChoice(
       "Frame rate", "The game updates at 30 FPS. Interpolated 2x adds intermediate frames for 60 FPS.",
       {"Original 30 FPS", "Interpolated 2x (60 FPS)", "Uncapped"},

@@ -1,10 +1,11 @@
 #pragma once
 
-#include <array>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -40,6 +41,7 @@ class SpirvCache {
     bool Enabled() const { return !mDirectory.empty() && !mCompilerContract.empty(); }
 
   private:
+    class ActiveEntry;
     std::filesystem::path EntryPath(std::string_view source, SpirvStage stage) const;
     bool Load(const std::filesystem::path& path, std::string_view source,
               SpirvStage stage, std::vector<uint32_t>& words);
@@ -47,8 +49,10 @@ class SpirvCache {
                SpirvStage stage, const std::vector<uint32_t>& words);
     std::filesystem::path mDirectory;
     std::string mCompilerContract, mLastWriteError;
-    // Bound synchronization storage independently of the number of shaders.
-    std::array<std::mutex, 64> mEntryLocks;
+    // Keep synchronization state only for the cache entries being resolved.
+    std::mutex mActiveEntriesMutex;
+    std::condition_variable mEntryFinished;
+    std::set<std::filesystem::path> mActiveEntries;
     mutable std::mutex mStatsMutex;
     SpirvCacheStats mStats;
 };

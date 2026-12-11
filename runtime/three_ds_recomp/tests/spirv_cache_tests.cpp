@@ -5,6 +5,7 @@
 #include <barrier>
 #include <chrono>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <source_location>
 #include <stdexcept>
@@ -39,6 +40,44 @@ void CheckInvalidated(SpirvCache& cache) {
     Check(cache.Stats().Rejected == before.Rejected + 1 &&
           cache.Stats().Compilations == before.Compilations + 1);
     Check(cache.Resolve("source", SpirvStage::Vertex, MustNotCompile) == module);
+}
+
+void CheckIndependentCompilations(const std::filesystem::path& directory) {
+    SpirvCache cache;
+    cache.Configure(directory, "compiler");
+    // Find two distinct cache files that would share the old striped lock.
+    std::array<std::string, 64> buckets;
+    std::string first, second;
+    for (size_t i = 0; i <= buckets.size(); ++i) {
+        const auto source = "fragment " + std::to_string(i);
+        Check(cache.Resolve(source, SpirvStage::Fragment, Compile) == module);
+        const auto path = std::filesystem::directory_iterator(directory / "spirv-v2")->path();
+        Check(std::filesystem::remove(path));
+        auto& previous = buckets[std::filesystem::hash_value(path) % buckets.size()];
+        if (!previous.empty()) {
+            first = previous;
+            second = source;
+            break;
+        }
+        previous = source;
+    }
+    Check(!first.empty());
+    std::promise<void> started, release;
+    auto releaseSignal = release.get_future();
+    auto slow = std::async(std::launch::async, [&] {
+        return cache.Resolve(first, SpirvStage::Fragment, [&] {
+            started.set_value();
+            releaseSignal.wait();
+            return module;
+        });
+    });
+    started.get_future().wait();
+    auto independent = std::async(std::launch::async, [&] {
+        return cache.Resolve(second, SpirvStage::Fragment, Compile);
+    });
+    const bool ready = independent.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+    release.set_value();
+    Check(slow.get() == module && independent.get() == module && ready);
 }
 }
 int main() {
@@ -130,6 +169,7 @@ int main() {
         const auto sharedStats = shared.Stats();
         Check(sharedStats.Requests == 2 && sharedStats.Compilations == 1 &&
               sharedStats.Writes == 1 && sharedStats.Hits == 1);
+        CheckIndependentCompilations(root.Path / "independent");
 
         // Shared publication with concurrent writers/readers: no partial final file.
         const auto concurrent = root.Path / "concurrent.bin";

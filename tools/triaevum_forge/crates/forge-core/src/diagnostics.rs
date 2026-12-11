@@ -9,7 +9,7 @@
 //! the game's log and its two previous files, the game's error output, the
 //! runtime's state and display-recovery records, the runtime preflight
 //! diagnostic, the runtime settings and launch profile, Android's startup
-//! records and the *names* of crash dumps. Nothing else is read: never
+//! records, the device pipeline preparation receipt, and the *names* of crash dumps. Nothing else is read: never
 //! saves, save states, game sources, prepared titles, mods or dump files.
 //! Every text and every JSON string (keys included) passes through
 //! [`Redactor`]: the installation's own folders become `<package>`,
@@ -708,6 +708,10 @@ fn allowlist(sources: &Sources) -> Vec<(String, PathBuf, bool)> {
     push(game(&format!("{GAME_LOG_STEM}.log")), false);
     push(game(EARLY_ERRORS_FILE), false);
     push(forge(crate::log::LOG_FILE), false);
+    push((
+        "state/device-pipeline-preparation.json".into(),
+        sources.data.join("shader-seeds").join("device-preparation").join("latest.json"),
+    ), true);
     if let Some(path) = &sources.runtime_config {
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         push((format!("settings/{name}"), path.clone()), true);

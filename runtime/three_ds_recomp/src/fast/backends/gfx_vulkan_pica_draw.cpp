@@ -270,11 +270,22 @@ void GfxRenderingAPIVulkan::ExecuteNativePicaBeforeDrawAnchors(
                 auto& snapshot = GetOrCreateNativePicaDisplayImage(
                     mNativePicaSceneBeforeUiTargets, target.Key.RenderTargetNamespace,
                     target.Key.ColorPhysicalAddress, target.Width, target.Height);
+                if (mGpuProfiler.TimelineEnabled())
+                    mGpuProfiler.Mark(mCurrentFrame, "pica before-ui exact copy", mCommandBuffers[mCurrentFrame]);
                 if (!mNriPicaDisplayCopyPass.Execute({
-                        mCurrentFrame, mFrameCounter, target.ColorImage, snapshot.Image,
-                        VK_FORMAT_R8G8B8A8_UNORM, {target.Width, target.Height, target.Width, target.Height},
-                        false, snapshot.Initialized}))
+                        .FrameIndex = mCurrentFrame,
+                        .FrameId = mFrameCounter,
+                        .SourceImage = target.ColorImage,
+                        .DestinationImage = snapshot.Image,
+                        .Format = VK_FORMAT_R8G8B8A8_UNORM,
+                        .Plan = {target.Width, target.Height, target.Width, target.Height},
+                        .DestinationInitialized = snapshot.Initialized,
+                        .AllowExactTransfer = true,
+                    }))
                     throw std::runtime_error("native scene before UI snapshot failed");
+                if (mGpuProfiler.TimelineEnabled())
+                    mGpuProfiler.Mark(mCurrentFrame, "after pica before-ui exact copy", mCommandBuffers[mCurrentFrame]);
+                mDiagnostics.RecordNriPicaDisplayCopy(true, mNriPicaDisplayCopyPass.LastBarrierCount());
                 snapshot.Initialized = true;
                 target.SceneBeforeUiSerial = target.ContentWriteSerial;
                 mDiagnostics.RecordSceneBeforeUi(true, false);
@@ -2189,7 +2200,9 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
                         [this, preparation] { PrepareNativePicaProgram(*preparation); });
                     ++mNativePicaPreparationCounters.ProgramTasks;
                 } else {
+                    Renderer3ds::SlowStepTrace preparationSteps("pica_preparation");
                     PrepareNativePicaProgram(*preparation);
+                    preparationSteps.Mark("inline_shader_program");
                 }
                 shader.Preparation = std::move(preparation);
             }
@@ -2479,7 +2492,8 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
             draw.Indexed,
             draw.IndicesAre16Bit,
             draw.VertexCount,
-            nriDrawOwnership.Prepared || directionalShadowGeometry || pbrOptions.SeamSoftening,
+            nriDrawOwnership.Prepared || pipelineRecord.VulkanUsesPackedVertices ||
+                directionalShadowGeometry || pbrOptions.SeamSoftening,
         });
         if (geometryResolution.Geometry == nullptr) {
             throw std::runtime_error("native PICA geometry preparation failed");
@@ -2556,11 +2570,6 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
         const VkDeviceSize geometryBaseOffset = placement.BaseOffset;
         const bool persistentGeometry = placement.Persistent;
 
-        std::vector<std::pair<uint32_t, VkDeviceSize>> bindingOffsets;
-        bindingOffsets.reserve(geometry.SourceBindings.size());
-        for (const auto& binding : geometry.SourceBindings) {
-            bindingOffsets.emplace_back(binding.Binding, geometryBaseOffset + binding.Offset);
-        }
         std::vector<Extension::NriPicaVertexBufferBindingDesc>
             nriVertexBindings;
         if (geometry.PackedValid) {
@@ -3026,8 +3035,18 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
             textures.begin(), textures.end(), [](const TextureRecord* texture) {
                 return texture != nullptr && texture->LiveRenderTargetAlias;
             });
-        if (samplesLiveShadow) {
+        const bool writesShadow = draw.FragmentOperationMode == 3U;
+        const bool reuseShadowDependency = samplesLiveShadow && !writesShadow &&
+            mNativePicaRenderPassActive && mActiveNativePicaRenderTarget == &renderTarget &&
+            mNativePicaShadowReadsVisible &&
+            mActiveNativePicaAttachments == ActivePicaAttachmentRequirements();
+        const bool needsShadowDependency = samplesLiveShadow && !reuseShadowDependency;
+        if (samplesLiveShadow)
+            mDiagnostics.RecordNativePicaShadowRead(reuseShadowDependency);
+        if (needsShadowDependency) {
             EndNativePicaRenderPass();
+            if (mGpuProfiler.TimelineEnabled())
+                mGpuProfiler.Mark(mCurrentFrame, "pica live shadow barrier", commandBuffer);
             VkMemoryBarrier shadowVisibility{
                 VK_STRUCTURE_TYPE_MEMORY_BARRIER};
             shadowVisibility.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -3036,9 +3055,15 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
                                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1,
                                  &shadowVisibility, 0, nullptr, 0, nullptr);
+            if (mGpuProfiler.TimelineEnabled())
+                mGpuProfiler.Mark(mCurrentFrame, "after pica live shadow barrier", commandBuffer);
         }
         BeginNativePicaRenderPass(renderTarget);
+        if (needsShadowDependency) mNativePicaShadowReadsVisible = true;
         ApplyPendingNativePicaMemoryFills(renderTarget);
+        // Relinquish the dependency before recording the producer, including
+        // a draw the prepass window may defer until the next scope boundary.
+        if (writesShadow) mNativePicaShadowReadsVisible = false;
         // Preparation is independent of the render scope. Ownership must be
         // finalized only after the current target's scope has been opened;
         // checking the previous scope here used to force its first draw
@@ -4185,15 +4210,32 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
             }
             nriPipelineBound = nriOwnedDrawBound;
             if (!nriOwnedDrawBound) {
-                pipeline = GetOrCreateNativePicaPipeline(*selectedDraw, *selectedProgram, drawVariant.Reactive,
-                                                         drawVariant.Domain, drawVariant.RequestedFeatures,
-                                                         drawVariant.AppliedFeatures, false, false, true)
-                               .Vulkan;
+                const auto& vulkanPipeline = GetOrCreateNativePicaPipeline(
+                    *selectedDraw, *selectedProgram, drawVariant.Reactive, drawVariant.Domain,
+                    drawVariant.RequestedFeatures, drawVariant.AppliedFeatures, false, false, true);
+                pipeline = vulkanPipeline.Vulkan;
+                if (vulkanPipeline.VulkanUsesPackedVertices && !geometry.PackedValid)
+                    throw std::runtime_error("native PICA vertex conversion failed for the Vulkan pipeline");
                 nriPipelineBound = mNriPicaPipelineBridge.Bind(mCurrentFrame, pipeline);
                 if (!nriPipelineBound)
                     vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-                for (const auto& [binding, offset] : bindingOffsets) {
-                    vkCmdBindVertexBuffers(commandBuffer, binding, 1, &geometryBuffer, &offset);
+                const auto& vertexBindings = vulkanPipeline.VulkanUsesPackedVertices
+                    ? geometry.PackedBindings : geometry.SourceBindings;
+                // Vulkan updates consecutive binding slots in one command.
+                // Keep gaps and repeated slots in the original binding order.
+                std::array<VkBuffer, 16> buffers;
+                std::array<VkDeviceSize, 16> offsets;
+                for (size_t first = 0; first < vertexBindings.size();) {
+                    const uint32_t firstBinding = vertexBindings[first].Binding;
+                    uint32_t count = 0;
+                    do {
+                        buffers[count] = geometryBuffer;
+                        offsets[count] = geometryBaseOffset + vertexBindings[first + count].Offset;
+                        ++count;
+                    } while (count < buffers.size() && first + count < vertexBindings.size() &&
+                             vertexBindings[first + count].Binding == uint64_t{firstBinding} + count);
+                    vkCmdBindVertexBuffers(commandBuffer, firstBinding, count, buffers.data(), offsets.data());
+                    first += count;
                 }
                 vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, mNativePicaPipelineLayout, 0, 1,
                                         &descriptor, 0, nullptr);
@@ -4228,17 +4270,28 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
         // recorded with the switch on and off from the same attachment
         // contents; both results are read back and compared bitwise.
         const Renderer3ds::PicaDevicePipelineRecord* abVariant = nullptr;
-        if (!prepassDeferred && NativePicaAbArmed() && renderTarget.NormalGuideView != VK_NULL_HANDLE &&
-            recordedScissorParts != 0U &&
-            !RasterStats::Enabled() && coveragePipeline == nullptr) {
+        const bool abArmed = !prepassDeferred && NativePicaAbArmed();
+        const bool opaqueRasterAb = mNativePicaAb.OpaqueRaster;
+        if (abArmed && recordedScissorParts != 0U && !RasterStats::Enabled() && coveragePipeline == nullptr &&
+            (opaqueRasterAb ? draw.NativeOpaqueDepthColorMask.has_value() && draw.FragmentOperationMode == 0U &&
+                                  !draw.Blend.Enabled && !draw.AlphaTestEnabled && !draw.Stencil.Enabled
+                            : renderTarget.NormalGuideView != VK_NULL_HANDLE)) {
+            auto rasterDraw = *selectedDraw;
+            if (opaqueRasterAb) {
+                const uint32_t mask = *draw.NativeOpaqueDepthColorMask;
+                rasterDraw.ColorWriteMask = (mask >> 8U) & 0xFU;
+                rasterDraw.DepthTestEnabled = (mask & 1U) != 0U;
+                rasterDraw.DepthWriteEnabled = (mask & 0x1000U) != 0U;
+                rasterDraw.DepthCompare = static_cast<Renderer3ds::PicaCompareFunction>((mask >> 4U) & 7U);
+            }
             Extension::SetPicaAbOverride(NativePicaAbSwitches());
             abVariant = &GetOrCreateNativePicaPipeline(
-                *selectedDraw, *selectedProgram, drawVariant.Reactive, drawVariant.Domain,
+                rasterDraw, *selectedProgram, drawVariant.Reactive, drawVariant.Domain,
                 drawVariant.RequestedFeatures, drawVariant.AppliedFeatures, false, false, !nriOwnedDraw,
                 selectedDraw == &uberDraw ? NativePicaPipelineAcquisition::Libraries
                                           : NativePicaPipelineAcquisition::Blocking);
             Extension::SetPicaAbOverride(0U);
-            if (abVariant->Id.Value == pipelineRecord.Id.Value ||
+            if ((!opaqueRasterAb && abVariant->Id.Value == pipelineRecord.Id.Value) ||
                 (nriOwnedDraw && !mNriPicaPipelineBridge.OwnedPipelineReady(abVariant->Id)))
                 abVariant = nullptr;
             // TRIAEVUM_AB_BLEND_ONLY=1: only draws with blending enabled.
@@ -4246,7 +4299,7 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
                 const char* value = std::getenv("TRIAEVUM_AB_BLEND_ONLY");
                 return value != nullptr && value[0] == '1';
             }();
-            if (blendOnly && !draw.Blend.Enabled) abVariant = nullptr;
+            if (!opaqueRasterAb && blendOnly && !draw.Blend.Enabled) abVariant = nullptr;
             if (abVariant != nullptr && mNativePicaAb.SkipRemaining != 0U) {
                 --mNativePicaAb.SkipRemaining;
                 abVariant = nullptr;
@@ -4255,7 +4308,7 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
         // The receiver cull is a uniform switch, not a pipeline one: a draw
         // whose mask it cleared is recorded with the uncleared copy as B.
         bool abShadowReceiver = false;
-        if (abVariant == nullptr && !prepassDeferred && NativePicaAbArmed() && nriOwnedDraw &&
+        if (!opaqueRasterAb && abVariant == nullptr && abArmed && nriOwnedDraw &&
             shadowReceiverUnculledOffset.has_value() && renderTarget.NormalGuideView != VK_NULL_HANDLE &&
             recordedScissorParts != 0U && !RasterStats::Enabled() && coveragePipeline == nullptr) {
             if (mNativePicaAb.SkipRemaining != 0U)
@@ -4278,11 +4331,12 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
             });
         } else if (abVariant != nullptr) {
             char label[160];
-            std::snprintf(label, sizeof(label), "pipeline=%llx layer=%u blend=%u nri_owned=%u program=%s",
+            std::snprintf(label, sizeof(label), "pipeline=%llx layer=%u blend=%u nri_owned=%u program=%s%s",
                           static_cast<unsigned long long>(draw.CanonicalPipelineId),
                           static_cast<unsigned>(draw.Composition.Layer), draw.Blend.Enabled ? 1U : 0U,
                           nriOwnedDraw ? 1U : 0U,
-                          selectedDraw == &uberDraw ? "uber" : "specialized");
+                          selectedDraw == &uberDraw ? "uber" : "specialized",
+                          opaqueRasterAb ? " cmb_opaque_raster" : "");
             // Variant B: the switch on (or, for the control, the selected
             // pipeline again), recorded first and then undone.
             const bool control = NativePicaAbControl();

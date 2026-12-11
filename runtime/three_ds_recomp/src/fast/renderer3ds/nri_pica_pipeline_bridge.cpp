@@ -1,4 +1,5 @@
 #include "fast/renderer3ds/nri_pica_pipeline_bridge.h"
+#include "fast/renderer/preparation_host.h"
 #include <chrono>
 
 #ifdef ENABLE_RENDERER3DS_VULKAN
@@ -462,6 +463,20 @@ std::vector<uint8_t> NriPicaPipelineBridge::GetPipelineCacheData(uint64_t maximu
                      static_cast<unsigned long long>(size), static_cast<unsigned long long>(limit));
         return {};
     }
+#if defined(__ANDROID__)
+    // Reading the snapshot allocates a copy while the driver still owns its cache.
+    // Keep the memory reserve even when refreshing a large, already warmed cache.
+    constexpr uint64_t largeSnapshot = 128ULL * 1024ULL * 1024ULL;
+    if (size > largeSnapshot) {
+        const auto memory = Renderer::QueryHostMemory();
+        if (!memory.Known ||
+            memory.AvailableBytes < Renderer::PreparationMemoryReserveBytes(memory.TotalBytes) + 2U * size) {
+            std::fprintf(stderr, "TRIAEVUM_NRI_PIPELINE_CACHE_SNAPSHOT result=deferred_memory bytes=%llu\n",
+                         static_cast<unsigned long long>(size));
+            return {};
+        }
+    }
+#endif
     std::vector<uint8_t> data(static_cast<size_t>(size));
     if (core->GetPipelineCacheData(*mImpl->PipelineCache, data.data(), size) != nri::Result::SUCCESS ||
         size == 0 || size > data.size()) return {};

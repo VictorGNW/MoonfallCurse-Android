@@ -90,6 +90,15 @@ is justified by this cache test. Receipts: `android-prepared-receipt-warm.*`.
 
 ## Reproduction And Evidence
 
+`python3 -m tools.triaevum_release.recover_slow_pica_shaders --log <diagnostics.zip> --base-pack <portable.o3ps>`
+compares logged NRI fragment misses against the installed pack's index and
+ranks them using the measured compilation time. With a private cache directory
+(`--cache`), its exact `--compiler-contract`, and a new `--supplement` path, it
+recovers only matching SPIR-V entries with a valid cache checksum. The supplement
+is input to the existing private pack merge and release qualification. A miss
+record contains a shader identity and timing, so recovery requires the cached
+SPIR-V or the original private capture.
+
 Developer-only GPU preparation, with already staged ARM64 tools/private inputs:
 
 ```text

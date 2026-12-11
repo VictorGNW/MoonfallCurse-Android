@@ -77,7 +77,7 @@ std::string GfxRenderingAPIVulkan::BuildFragmentShaderSource(uint64_t shaderId0,
 }
 
 std::vector<uint32_t> GfxRenderingAPIVulkan::CompileShaderSpirv(
-    const std::string& source, bool vertexShader, const char* sourceName) {
+    std::string_view source, bool vertexShader, const char* sourceName) {
     const auto stage = vertexShader ? Renderer::SpirvStage::Vertex : Renderer::SpirvStage::Fragment;
     if (const auto artifact = Renderer::FindBuiltinPassShaderSpirv(source, stage, {}, 1); !artifact.empty()) {
         if (mPicaEffectiveShaderInventory.Enabled())
@@ -399,7 +399,7 @@ GfxRenderingAPIVulkan::ResolveNativePicaShaderSpirv(
         ++mNativeFragmentArtifactMisses;
     }
     if (!mPicaAotShaderPack.Loaded()) {
-        return CompileShaderSpirv(std::string(source), vertexShader, sourceName);
+        return CompileShaderSpirv(source, vertexShader, sourceName);
     }
     if (!fragmentArtifact) sourceIdentity = Renderer3ds::IdentifyPicaShaderSource(source);
     const Extension::PicaAotShaderSourceIdentity identity{
@@ -432,7 +432,7 @@ GfxRenderingAPIVulkan::ResolveNativePicaShaderSpirv(
             std::string(Extension::PicaAotShaderStageName(stage)) +
             " module for " + Extension::FormatPicaAotShaderId(identity.Id));
     }
-    return CompileShaderSpirv(std::string(source), vertexShader,
+    return CompileShaderSpirv(source, vertexShader,
                               sourceName);
 }
 

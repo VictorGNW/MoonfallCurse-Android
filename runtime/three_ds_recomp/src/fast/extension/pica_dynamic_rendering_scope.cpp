@@ -2,6 +2,7 @@
 
 #ifdef ENABLE_OOT3D_VULKAN
 
+#include "fast/backends/oot3d_vulkan_gpu_profiler.h"
 #include "fast/extension/nri_interop_context.h"
 
 #include <array>
@@ -31,6 +32,9 @@ struct PicaDynamicRenderingScope::Impl {
 
     void CmdGlobalBarrier(
         uint32_t frameIndex, VkCommandBuffer command, bool incoming);
+    void PrepareAttachments(uint32_t frameIndex, VkCommandBuffer command,
+                            const PicaAttachmentLoadClear* clear,
+                            Oot3dVulkanGpuProfiler* profiler);
 };
 
 namespace {
@@ -114,6 +118,7 @@ void CmdVkPicaGlobalBarrier(VkCommandBuffer command, bool incoming) {
         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
         0, 1, &barrier, 0, nullptr, 0, nullptr);
 }
+
 } // namespace
 
 void PicaDynamicRenderingScope::Impl::CmdGlobalBarrier(
@@ -128,6 +133,16 @@ void PicaDynamicRenderingScope::Impl::CmdGlobalBarrier(
     (void)frameIndex;
 #endif
     CmdVkPicaGlobalBarrier(command, incoming);
+}
+
+void PicaDynamicRenderingScope::Impl::PrepareAttachments(
+    uint32_t frameIndex, VkCommandBuffer command,
+    const PicaAttachmentLoadClear* clear, Oot3dVulkanGpuProfiler* profiler) {
+    if (profiler) profiler->Mark(frameIndex, "pica incoming global barrier", command);
+    CmdGlobalBarrier(frameIndex, command, true);
+    if (profiler)
+        profiler->Mark(frameIndex,
+            clear ? "pica open with attachment clear" : "pica load render attachments", command);
 }
 
 PicaDynamicRenderingScope::PicaDynamicRenderingScope()
@@ -182,7 +197,8 @@ bool PicaDynamicRenderingScope::Initialize(
 
 bool PicaDynamicRenderingScope::Begin(
     uint32_t frameIndex, VkCommandBuffer command,
-    const PicaDynamicRenderingTarget& target) {
+    const PicaDynamicRenderingTarget& target, const PicaAttachmentLoadClear* clear,
+    Oot3dVulkanGpuProfiler* profiler) {
     if (!Available() || mImpl->IsActive ||
         command == VK_NULL_HANDLE ||
         !ValidatePicaDynamicRenderingTarget(
@@ -267,6 +283,12 @@ bool PicaDynamicRenderingScope::Begin(
                  index < target.ColorAttachmentCount; ++index) {
                 colors[index].descriptor = colorViews[index];
                 colors[index].loadOp = nri::LoadOp::LOAD;
+                if (clear && clear->Color && colorViews[index] != nullptr) {
+                    const auto color = PicaMemoryFillColor(
+                        static_cast<PicaColorAttachment>(index), clear->SceneColor);
+                    colors[index].loadOp = nri::LoadOp::CLEAR;
+                    colors[index].clearValue.color.f = {color[0], color[1], color[2], color[3]};
+                }
                 colors[index].storeOp = nri::StoreOp::STORE;
                 colors[index].resolveOp = nri::ResolveOp::AVERAGE;
                 colors[index].resolveDst =
@@ -275,6 +297,10 @@ bool PicaDynamicRenderingScope::Begin(
             nri::AttachmentDesc depth{};
             depth.descriptor = depthView;
             depth.loadOp = nri::LoadOp::LOAD;
+            if (clear && clear->Depth) {
+                depth.loadOp = nri::LoadOp::CLEAR;
+                depth.clearValue.depthStencil.depth = clear->DepthStencil.depth;
+            }
             depth.storeOp = nri::StoreOp::STORE;
             depth.resolveOp =
                 ToNriResolveOp(mImpl->DepthResolveMode);
@@ -284,10 +310,14 @@ bool PicaDynamicRenderingScope::Begin(
             if (HasStencil(target.DepthFormat)) {
                 stencil.descriptor = depthView;
                 stencil.loadOp = nri::LoadOp::LOAD;
+                if (clear && clear->Stencil) {
+                    stencil.loadOp = nri::LoadOp::CLEAR;
+                    stencil.clearValue.depthStencil.stencil = static_cast<uint8_t>(clear->DepthStencil.stencil);
+                }
                 stencil.storeOp = nri::StoreOp::STORE;
                 stencil.resolveOp = nri::ResolveOp::AVERAGE;
             }
-            mImpl->CmdGlobalBarrier(frameIndex, command, true);
+            mImpl->PrepareAttachments(frameIndex, command, clear, profiler);
             nri::RenderingDesc rendering{};
             rendering.colors = colors.data();
             rendering.colorNum = target.ColorAttachmentCount;
@@ -312,6 +342,11 @@ bool PicaDynamicRenderingScope::Begin(
         colors[i].imageLayout =
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         colors[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        if (clear && clear->Color && PicaDynamicRenderingBinds(target, i)) {
+            const auto color = PicaMemoryFillColor(static_cast<PicaColorAttachment>(i), clear->SceneColor);
+            colors[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            colors[i].clearValue.color = {{color[0], color[1], color[2], color[3]}};
+        }
         colors[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         if (multisampled && PicaDynamicRenderingBinds(target, i)) {
             // The geometry guide is an integer attachment: one sample.
@@ -329,6 +364,10 @@ bool PicaDynamicRenderingScope::Begin(
     depth.imageLayout =
         VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    if (clear && clear->Depth) {
+        depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        depth.clearValue.depthStencil.depth = clear->DepthStencil.depth;
+    }
     depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     if (multisampled) {
         depth.resolveMode = mImpl->DepthResolveMode;
@@ -338,6 +377,11 @@ bool PicaDynamicRenderingScope::Begin(
     }
 
     VkRenderingAttachmentInfoKHR stencil = depth;
+    stencil.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    if (clear && clear->Stencil) {
+        stencil.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        stencil.clearValue.depthStencil.stencil = clear->DepthStencil.stencil;
+    }
     stencil.resolveMode = VK_RESOLVE_MODE_NONE;
     stencil.resolveImageView = VK_NULL_HANDLE;
     VkRenderingInfoKHR rendering{
@@ -349,7 +393,7 @@ bool PicaDynamicRenderingScope::Begin(
     rendering.pDepthAttachment = &depth;
     if (HasStencil(mImpl->DepthFormat))
         rendering.pStencilAttachment = &stencil;
-    mImpl->CmdGlobalBarrier(frameIndex, command, true);
+    mImpl->PrepareAttachments(frameIndex, command, clear, profiler);
     mImpl->BeginRendering(command, &rendering);
     mImpl->IsActive = true;
     mImpl->ActiveNri = false;
