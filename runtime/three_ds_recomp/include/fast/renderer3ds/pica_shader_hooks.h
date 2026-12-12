@@ -79,6 +79,7 @@ enum class PicaShaderSemantic : uint32_t {
     SecondaryFragmentColorConsumed = 1U << 14U,
     NativeFogFactor = 1U << 15U,
     DirectMaterial = 1U << 16U,
+    ComplexMaterial = 1U << 17U,
 };
 
 enum class PicaTextureCoordinateOperation : uint8_t {

@@ -128,6 +128,7 @@ using NriPicaVertexBufferBindingDesc = WorldStream;
 struct NriPicaOwnedDrawDesc {
     bool NativeGeometry = false;
     bool DirectMaterial = false;
+    bool ComplexMaterial = false;
     uint32_t FrameIndex = 0;
     uint64_t FrameId = 0;
     NriPicaPipelineId PipelineId;

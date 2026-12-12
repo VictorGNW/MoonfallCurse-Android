@@ -1,5 +1,6 @@
 #include "oot3d_native_pica_fragment_shader_gen.h"
 #include "oot3d_native_pica_tev_expressions.h"
+#include "oot3d_native_pica_complex_material.h"
 #include "oot3d_native_pica_proctex.h"
 #include "fast/extension/pica_fragment_lighting.h"
 #include "fast/renderer3ds/pica_texture_program.h"
@@ -59,26 +60,36 @@ NativeOpaqueMaterial ResolveNativeOpaqueMaterial(
     return NativeOpaqueMaterial::None;
 }
 
-Fast::Renderer3ds::PicaDirectMaterial ResolveDirectLayers(
-    const Oot3dPicaDrawPacket& packet, const Oot3dPicaDecodedDrawState& state) {
+enum class DirectLayers { None, Simple, Complex };
+
+DirectLayers ResolveDirectLayers(
+    const Oot3dPicaDrawPacket& packet, const Oot3dPicaDecodedDrawState& state,
+    Fast::Renderer3ds::PicaDirectMaterial& simple, Fast::Renderer3ds::PicaTevProgram& program) {
     const auto& owner = packet.Composition;
     if (state.OutputMerger.FragmentOperationMode || owner.NativeProjectedShadow ||
-        owner.Provenance == Oot3dPicaCompositionProvenance::Unknown) return {};
+        owner.Provenance == Oot3dPicaCompositionProvenance::Unknown) return DirectLayers::None;
     if (owner.Layer == Oot3dPicaCompositionLayer::Ui) {
-        if (owner.Provenance != Oot3dPicaCompositionProvenance::NativeUiLifecycle) return {};
+        if (owner.Provenance != Oot3dPicaCompositionProvenance::NativeUiLifecycle) return DirectLayers::None;
     } else {
         if (owner.Layer != Oot3dPicaCompositionLayer::OpaqueWorld &&
-            owner.Layer != Oot3dPicaCompositionLayer::TransparentWorld) return {};
-        if (owner.Provenance != Oot3dPicaCompositionProvenance::NativeCmbDrawPass) return {};
+            owner.Layer != Oot3dPicaCompositionLayer::TransparentWorld) return DirectLayers::None;
+        if (owner.Provenance != Oot3dPicaCompositionProvenance::NativeCmbDrawPass) return DirectLayers::None;
         if (packet.NativeIndexInput) {
-            if (!MatchesOot3dPicaNativeIndexInput(packet, *packet.NativeIndexInput)) return {};
+            if (!MatchesOot3dPicaNativeIndexInput(packet, *packet.NativeIndexInput)) return DirectLayers::None;
         } else if (!packet.NativeVertexLayout ||
-                   !MatchesOot3dPicaNativeVertexLayout(packet, *packet.NativeVertexLayout)) return {};
+                   !MatchesOot3dPicaNativeVertexLayout(packet, *packet.NativeVertexLayout)) return DirectLayers::None;
     }
     uint8_t textures = 0;
     for (unsigned i = 0; i < 3; ++i)
         if (state.Textures[i].Enabled && state.Textures[i].Type == 0) textures |= 1U << i;
-    return Fast::Renderer3ds::PicaDirectMaterial::Decode(packet.Registers, textures);
+    simple = Fast::Renderer3ds::PicaDirectMaterial::Decode(packet.Registers, textures);
+    if (simple.Count) return DirectLayers::Simple;
+    // Only normalized 2D color textures. Control[1] also marks procedural
+    // references and accounts for the stage-zero PREVIOUS alias.
+    if (Fast::Renderer3ds::DecodePicaTevProgram(packet.Registers, program) !=
+            Fast::Renderer3ds::PicaTevDecodeError::None || (program.Control[1] & ~uint32_t(textures)))
+        return DirectLayers::None;
+    return DirectLayers::Complex;
 }
 
 void SetError(std::string* error, const std::string& message) {
@@ -441,11 +452,17 @@ uint64_t ComputeOot3dPicaFragmentShaderStateKey(
     uint64_t key = HashWord(kFnvOffset, 0x54455605U);
     key = HashWord(key, packet.Registers[0x080U]);
     key = HashWord(key, static_cast<uint32_t>(mode));
-    if (mode == Oot3dPicaTevMode::Specialized &&
-        ResolveNativeOpaqueMaterial(packet, state) != NativeOpaqueMaterial::None)
-        key = HashWord(key, 0x4F504151U);
-    else if (mode == Oot3dPicaTevMode::Specialized && ResolveDirectLayers(packet, state).Count)
-        key = HashWord(key, 0x4C415952U);
+    if (mode == Oot3dPicaTevMode::Specialized) {
+        Fast::Renderer3ds::PicaDirectMaterial simple;
+        Fast::Renderer3ds::PicaTevProgram program;
+        if (ResolveNativeOpaqueMaterial(packet, state) != NativeOpaqueMaterial::None) {
+            key = HashWord(key, 0x4F504151U);
+        } else {
+            const auto layers = ResolveDirectLayers(packet, state, simple, program);
+            if (layers == DirectLayers::Simple) key = HashWord(key, 0x4C415952U);
+            if (layers == DirectLayers::Complex) key = HashWord(key, 0x434D5001U);
+        }
+    }
     if (Oot3dPicaFragmentDepthIsRasterDepth(state, mode))
         key = HashWord(key, 0x5A524153U);
     key = HashWord(key, packet.Registers[0x08FU]);
@@ -794,11 +811,23 @@ bool GenerateOot3dPicaFragmentShader(
 
     bool supported = true;
     const auto nativeMaterial = parametric ? NativeOpaqueMaterial::None : ResolveNativeOpaqueMaterial(packet, state);
-    const auto layers = !parametric && nativeMaterial == NativeOpaqueMaterial::None
-        ? ResolveDirectLayers(packet, state) : Fast::Renderer3ds::PicaDirectMaterial{};
-    if (layers.Count || nativeMaterial != NativeOpaqueMaterial::None)
+    Fast::Renderer3ds::PicaDirectMaterial layers;
+    const auto route = !parametric && nativeMaterial == NativeOpaqueMaterial::None
+        ? ResolveDirectLayers(packet, state, layers, program) : DirectLayers::None;
+    if (route != DirectLayers::None || nativeMaterial != NativeOpaqueMaterial::None)
         hooks.Semantics |= Oot3d::Renderer::PicaShaderSemantic::DirectMaterial;
-    if (layers.Count) {
+    if (route == DirectLayers::Complex) {
+        const auto material = ComplexMaterial::Build(program);
+        hooks.Semantics |= Oot3d::Renderer::PicaShaderSemantic::ComplexMaterial;
+        hooks.SampledTextureMask |= material.Textures;
+        if (material.VertexColor)
+            hooks.Semantics |= Oot3d::Renderer::PicaShaderSemantic::PrimaryColorConsumed;
+        if (material.SecondaryColor)
+            hooks.Semantics |= Oot3d::Renderer::PicaShaderSemantic::SecondaryFragmentColorConsumed;
+        source << material.Emit([&](uint8_t selector, uint8_t stage) {
+            return SourceExpression(selector, stage, state, false, supported);
+        }, supported);
+    } else if (route == DirectLayers::Simple) {
         hooks.SampledTextureMask |= layers.Textures;
         if (layers.VertexColor)
             hooks.Semantics |= Oot3d::Renderer::PicaShaderSemantic::PrimaryColorConsumed;
@@ -831,7 +860,8 @@ bool GenerateOot3dPicaFragmentShader(
                << "                           byteround1(clamp(native_material.a, 0.0, 1.0)));\n";
     }
     for (size_t stage = 0;
-         !layers.Count && nativeMaterial == NativeOpaqueMaterial::None && stage < kTevStageRegisters.size(); ++stage) {
+         route == DirectLayers::None && nativeMaterial == NativeOpaqueMaterial::None &&
+         stage < kTevStageRegisters.size(); ++stage) {
         const uint16_t base = kTevStageRegisters[stage];
         const uint32_t sources = packet.Registers[base];
         const uint32_t modifiers = packet.Registers[base + 1U];

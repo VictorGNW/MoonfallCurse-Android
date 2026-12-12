@@ -902,8 +902,47 @@ int main(int argc, char** argv) {
             Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, material, &error) &&
                         material.Hooks.Has(direct), "typed UI draw lost the layered material");
             layered.Registers[0xCAU] = 0x00010002U;
+            using Semantic = Fast::Renderer3ds::PicaShaderSemantic;
+            Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, material, &error) &&
+                        material.Hooks.Has(direct) && material.Hooks.Has(Semantic::ComplexMaterial) &&
+                        material.Hooks.Has(Semantic::PrimaryColorConsumed) && material.Hooks.ValidFor(material.Source) &&
+                        material.Hooks.SamplesTexture(0), "split UI color and alpha missed the complex path");
+            layered.Composition.Layer = Oot3dPicaCompositionLayer::TransparentWorld;
+            layered.Composition.Provenance = Oot3dPicaCompositionProvenance::NativeCmbDrawPass;
+            layered.Registers[0xC8U] = 0x013F032FU; // interpolate with lighting, texture and previous
+            layered.Registers[0xCAU] = 0x00080004U;
+            layered.Registers[0xCCU] = 0x00020001U;
+            layered.Registers[0x104U] = 0x61U;
+            Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, material, &error), error);
+            Require(material.Hooks.Has(Semantic::ComplexMaterial) && material.Hooks.ValidFor(material.Source) &&
+                        material.Hooks.Has(Semantic::SecondaryFragmentColorConsumed) &&
+                        material.Source.find("mix(") != std::string::npos &&
+                        material.Source.find("alpha_byte") != std::string::npos &&
+                        material.Source.find("material_tex0 = ") == material.Source.rfind("material_tex0 = ") &&
+                        material.Source.find("material_tex0 = ") != std::string::npos,
+                    "complex CMB material lost a sampler, lighting or alpha test");
+            layered.Composition.NativeProjectedShadow = true;
             Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, reference, &error) &&
-                        !reference.Hooks.Has(direct), "split RGB/alpha bypassed the general combiner");
+                        !reference.Hooks.Has(direct) && material.StateKey != reference.StateKey,
+                    "complex layer and projected shadow shared a shader");
+            layered.Composition.NativeProjectedShadow = false;
+            Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, reference, &error,
+                        Oot3dPicaShaderBuildPurpose::RuntimeDraw, Oot3dPicaTevMode::Parametric) &&
+                        !reference.Hooks.Has(direct), "parametric program was specialized");
+            layered.Registers[0xC8U] = 0x00060006U;
+            Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, reference, &error) &&
+                        !reference.Hooks.Has(direct), "procedural source took the color texture path");
+            layered.Registers[0xC8U] = 0x00010002U;
+            layered.Registers[0xCAU] = 0;
+            Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, material, &error) &&
+                        material.Hooks.Has(Semantic::ComplexMaterial) && !material.Hooks.SamplesTexture(0) &&
+                        material.Source.find("material_tex0") == std::string::npos,
+                    "overwritten RGB and alpha retained a dead texture sample");
+            layered.Registers[0xE0U] |= (1U << 8);
+            layered.Registers[0xD0U] = 0x000F000DU;
+            Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, material, &error) &&
+                        material.Hooks.Has(Semantic::ComplexMaterial) && material.Hooks.SamplesTexture(0),
+                    "delayed buffer lost a live RGB texture sample");
         }
         opaqueState.OutputMerger.Blend.Enabled = false;
         opaquePacket.NativeIndexInput->IndexCount = 4;

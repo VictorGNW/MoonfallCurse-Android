@@ -158,6 +158,7 @@ std::vector<Case> Cases() {
 
 
 #include "canonical_tev.h"
+#include "../../oot3d/native_pica_frontend/oot3d_native_pica_complex_material.h"
 #include "fast/renderer3ds/pica_direct_material.h"
 
 // Generate the production material expressions with deterministic sampled
@@ -192,6 +193,48 @@ vec4 canonical(uint index, PicaTevInputs inputs) {
             if (selector == 15) return "combiner_output";
             return "inputs.textures[" + std::to_string(selector - 3) + "]";
         }) << "break;}\n";
+    }
+    for (size_t i = 64; i < tests.size(); ++i) tests[i].Program = tests[i % 64].Program;
+    s << "}\nreturn combiner_output;}\n";
+    return s.str();
+}
+
+std::string ComplexMaterials(std::vector<Case>& tests) {
+    using namespace Oot3dNativeGame;
+    std::ostringstream s;
+    s << TevExpressions::ByteRoundHelpers << R"(
+vec4 canonical(uint index, PicaTevInputs inputs) {
+    precise vec4 rounded_primary_color=vec4(byteround3(inputs.primary.rgb),byteround1(inputs.primary.a));
+    vec4 next_combiner_buffer=inputs.buffer_color, combiner_output=vec4(0);
+    switch(index % 64u) {
+)";
+    for (unsigned i = 0; i < 64; ++i) {
+        auto& p = tests[i].Program;
+        // Keep the seeded random modifiers, feedback, scales and operations,
+        // replacing procedural reads with a physical sampler.
+        for (auto& w : p.Stages)
+            for (unsigned shift : {0, 4, 8, 16, 20, 24})
+                if (((w[0] >> shift) & 15U) == 6) w[0] ^= 3U << shift;
+        if (i < 16) {
+            for (auto& w : p.Stages) w = {0x000f000f, 0, 0, 0};
+            p.Control[0] = ((i & 3U) << 8) | ((i >> 2) << 12);
+            p.Stages[0] = {0x0e1f032f, 0, 0x00010001, 0};
+            p.Stages[1] = {0x004d005d, 0x21002, 0x00040008, 0x10002};
+            p.Stages[2] = {0x00df00fd, 0x42013, 0x00050009, 0x20001};
+            p.Stages[3] = {0x00fd00df, 0, 0x00020004, 0};
+        } else if (i < 24) {
+            p.Stages[5] = {0x00310032, 0, 7, (i & 3U) | (((i + 1U) & 3U) << 16)};
+        }
+        const auto m = ComplexMaterial::Build(p);
+        bool supported = true;
+        s << "case " << i << "u: {\n" << m.Emit([](unsigned selector, unsigned stage) -> std::string {
+            if (selector == 0) return "rounded_primary_color";
+            if (selector == 1) return "inputs.primary_fragment";
+            if (selector == 2) return "inputs.secondary_fragment";
+            if (selector == 14) return "inputs.constants[" + std::to_string(stage) + "]";
+            return "inputs.textures[" + std::to_string(selector - 3) + "]";
+        }, supported) << "break;}\n";
+        Require(supported, "complex expression rejected");
     }
     for (size_t i = 64; i < tests.size(); ++i) tests[i].Program = tests[i % 64].Program;
     s << "}\nreturn combiner_output;}\n";
@@ -317,6 +360,13 @@ int main(int argc, char** argv) {
             const auto source = DirectMaterials(tests);
             const auto dynamic = RunGpu(tests);
             RunGpu(tests, &dynamic, source);
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--complex-materials") {
+            const auto source = ComplexMaterials(tests);
+            const auto dynamic = RunGpu(tests);
+            const auto canonical = RunGpu(tests, &dynamic);
+            RunGpu(tests, &canonical, source);
             return 0;
         }
         RunGpu(tests);

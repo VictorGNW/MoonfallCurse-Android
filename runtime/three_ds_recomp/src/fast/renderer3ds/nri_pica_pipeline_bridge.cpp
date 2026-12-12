@@ -271,7 +271,8 @@ struct NriPicaPipelineBridge::Impl {
         nri::DescriptorPool* Pool = nullptr;
     } Last;
     struct {
-        uint64_t Draws = 0, Native = 0, DirectMaterials = 0, BindsSaved = 0, SetsSaved = 0, ViewsSaved = 0;
+        uint64_t Draws = 0, Native = 0, DirectMaterials = 0, ComplexMaterials = 0;
+        uint64_t BindsSaved = 0, SetsSaved = 0, ViewsSaved = 0;
         uint64_t Frame = 0;
     } Stats;
     struct FrameDescriptors {
@@ -1051,16 +1052,18 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
     if (desc.FrameId >= stats.Frame + 240) {
         std::fprintf(stderr,
             "TRIAEVUM_HNR frame=%llu draws=%llu native_geometry=%llu pipeline_binds_saved=%llu "
-            "descriptor_sets_saved=%llu uniform_views_saved=%llu direct_materials=%llu\n",
+            "descriptor_sets_saved=%llu uniform_views_saved=%llu direct_materials=%llu complex_materials=%llu\n",
             static_cast<unsigned long long>(desc.FrameId), static_cast<unsigned long long>(stats.Draws),
             static_cast<unsigned long long>(stats.Native), static_cast<unsigned long long>(stats.BindsSaved),
             static_cast<unsigned long long>(stats.SetsSaved), static_cast<unsigned long long>(stats.ViewsSaved),
-            static_cast<unsigned long long>(stats.DirectMaterials));
+            static_cast<unsigned long long>(stats.DirectMaterials),
+            static_cast<unsigned long long>(stats.ComplexMaterials));
         stats = {};
         stats.Frame = desc.FrameId;
     }
     ++stats.Draws;
     stats.DirectMaterials += desc.DirectMaterial;
+    stats.ComplexMaterials += desc.ComplexMaterial;
     const size_t poolIndex = frame.Used / mImpl->DescriptorSetsPerPool;
     // Earlier sets are already referenced by recorded commands. Retain their
     // pools and reuse every block only when this frame slot's fence has passed.

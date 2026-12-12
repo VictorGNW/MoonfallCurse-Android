@@ -3460,6 +3460,8 @@ bool GfxRenderingAPIVulkan::RecordWorldDraw(
             nriDraw.NativeGeometry = nativeGeometry;
             nriDraw.DirectMaterial = selectedDraw == &effectiveDraw && shaderVariant.IsCanonical() &&
                 draw.FragmentShaderHooks.Has(Renderer3ds::PicaShaderSemantic::DirectMaterial);
+            nriDraw.ComplexMaterial = nriDraw.DirectMaterial &&
+                draw.FragmentShaderHooks.Has(Renderer3ds::PicaShaderSemantic::ComplexMaterial);
             nriDraw.FrameIndex = mCurrentFrame;
             nriDraw.FrameId = mFrameCounter;
             nriDraw.PipelineId = pipelineRecord.Id;
