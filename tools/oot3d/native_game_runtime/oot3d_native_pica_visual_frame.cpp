@@ -1,4 +1,5 @@
 #include "oot3d_native_pica_visual_frame.h"
+#include "oot3d_native_visual_workers.h"
 #include "fast/renderer3ds/pica_vertex_temporal_policy.h"
 #include "fast/renderer3ds/pica_camera_temporal_policy.h"
 #include "fast/renderer3ds/pica_factored_interpolation.h"
@@ -20,6 +21,21 @@
 #include <utility>
 
 namespace Oot3dNativeGame {
+
+std::shared_ptr<VisualDrawWorkers> CreateVisualDrawWorkers() {
+    const auto count = DetectVisualHelpers();
+    if (!count) {
+#ifdef __ANDROID__
+        std::fprintf(stderr, "TRIAEVUM_VISUAL_POOL requested=0 helpers=0\n");
+#endif
+        return {};
+    }
+    auto workers = std::make_shared<VisualDrawWorkers>(count);
+    std::fprintf(stderr, "TRIAEVUM_VISUAL_POOL requested=%u helpers=%u min_draws=%zu\n",
+                 count, workers->Count(), VisualDrawWorkers::MinimumDraws);
+    return workers->Count() ? workers : nullptr;
+}
+
 namespace {
 
 constexpr uint64_t kFnvOffset = 1469598103934665603ULL;
@@ -1012,11 +1028,18 @@ VisualDrawMatching BuildVisualDrawMatching(
     return matching;
 }
 
+struct alignas(64) VisualAnalysisLane {
+    Oot3dPicaVisualTransitionStats Stats;
+    std::vector<double> TopDeltas;
+};
+using VisualAnalysisScratch = std::array<VisualAnalysisLane, VisualDrawWorkers::Lanes>;
+
 Oot3dPicaVisualTransitionStats
 AnalyzeVisualTransitionWithMatching(const Oot3dPicaVisualFrame& previous, const Oot3dPicaVisualFrame& current,
                                     const VisualDrawMatching& matching,
                                     std::vector<VisualDrawDeltaFlags>* drawDeltas = nullptr,
-                                    std::vector<double>* topTargetScratch = nullptr) {
+                                    VisualAnalysisScratch* scratch = nullptr,
+                                    VisualDrawWorkers* workers = nullptr) {
     Oot3dPicaVisualTransitionStats stats;
     stats.PreviousDraws = previous.Draws.size();
     stats.CurrentDraws = current.Draws.size();
@@ -1034,74 +1057,92 @@ AnalyzeVisualTransitionWithMatching(const Oot3dPicaVisualFrame& previous, const 
     if (maximumDrawCount != 0U) {
         stats.MatchedDrawCoverage = static_cast<double>(stats.MatchedDraws) / static_cast<double>(maximumDrawCount);
     }
-    std::vector<double> localTopTargetDeltas;
-    auto& topTargetDeltas = topTargetScratch != nullptr ? *topTargetScratch : localTopTargetDeltas;
-    topTargetDeltas.clear();
+    VisualAnalysisScratch local;
+    auto& lanes = scratch ? *scratch : local;
+    for (auto& lane : lanes) {
+        lane.Stats = {};
+        lane.TopDeltas.clear();
+    }
     if (drawDeltas != nullptr) {
         drawDeltas->assign(current.Draws.size(), {});
     }
-    for (size_t currentIndex = 0; currentIndex < current.Draws.size(); ++currentIndex) {
-        if (!matching.PreviousByCurrent[currentIndex].has_value()) {
-            continue;
-        }
-        const auto& previousDraw = previous.Draws[matching.PreviousByCurrent[currentIndex]->PreviousIndex];
-        const auto& currentDraw = current.Draws[currentIndex];
-        VisualDrawDeltaFlags delta;
-        delta.PerInstanceVertex =
-            InterpolatableVertexValuesDiffer(previousDraw, currentDraw, Oot3dPicaVertexInputRate::PerInstance);
-        delta.PerVertex =
-            previousDraw.BaseVertex == currentDraw.BaseVertex &&
-            EqualIndexBytes(previousDraw, currentDraw) &&
-            InterpolatableVertexValuesDiffer(
-                previousDraw, currentDraw, Oot3dPicaVertexInputRate::PerVertex);
-        delta.VertexUniforms =
-            ContinuousVertexUniformValuesDiffer(previousDraw, currentDraw);
-        delta.FragmentUniforms =
-            ContinuousFragmentUniformValuesDiffer(previousDraw, currentDraw);
-        delta.Viewport =
-            ContinuousViewportValuesDiffer(previousDraw, currentDraw);
-        delta.BlendConstantColor =
-            previousDraw.State.OutputMerger.Blend.ConstantColor !=
-            currentDraw.State.OutputMerger.Blend.ConstantColor;
-        delta.LightBinding = previousDraw.LightBinding != currentDraw.LightBinding;
-        delta.Continuous = delta.PerInstanceVertex || delta.PerVertex ||
-                           delta.VertexUniforms || delta.FragmentUniforms ||
-                           delta.Viewport || delta.BlendConstantColor || delta.LightBinding;
-        if (delta.Continuous) {
-            ++stats.ChangedContinuousDraws;
-        }
-        if (delta.PerInstanceVertex) {
-            ++stats.ChangedPerInstanceVertexDraws;
-        }
-        if (delta.PerVertex) {
-            ++stats.ChangedPerVertexDraws;
-        }
-        if (drawDeltas != nullptr) {
-            (*drawDeltas)[currentIndex] = delta;
-        }
-        if (currentDraw.State.Framebuffer.ColorPhysicalAddress == current.TopTransfer.InputPhysicalAddress) {
-            ++stats.TopTargetMatchedDraws;
-            topTargetDeltas.push_back(NormalizedVertexUniformDelta(previousDraw, currentDraw));
-            const auto& currentProgram = currentDraw.VertexShader.TemporalProgram;
-            const auto& previousProgram = previousDraw.VertexShader.TemporalProgram;
-            const auto skinned = [](const auto& draw) {
-                const auto& skeleton = draw.VertexShader.TemporalProgram->Hooks.Skeleton;
-                return skeleton.Available() &&
-                    (draw.VertexShader.Uniforms.BooleanMask & (1U << skeleton.EnableBooleanUniform)) != 0;
-            };
-            if (currentProgram && previousProgram && !skinned(currentDraw) && !skinned(previousDraw) &&
-                currentDraw.Composition.Layer == Oot3dPicaCompositionLayer::OpaqueWorld &&
-                previousDraw.Composition.Layer == Oot3dPicaCompositionLayer::OpaqueWorld &&
-                currentProgram->Hooks.Transform == previousProgram->Hooks.Transform) {
-                const auto camera = Fast::Renderer3ds::MeasurePicaRigidViewTemporalDelta(
-                    currentProgram->Hooks.Transform, previousDraw.VertexShader.Uniforms.Floats,
-                    currentDraw.VertexShader.Uniforms.Floats);
-                if (camera) {
-                    ++stats.CameraMatchedDraws;
-                    if (camera->Discontinuous()) ++stats.CameraDiscontinuousDraws;
+    VisualDrawWorkers::For(workers, current.Draws.size(), [&](size_t lane, size_t begin, size_t end) {
+        auto& counts = lanes[lane].Stats;
+        for (size_t currentIndex = begin; currentIndex < end; ++currentIndex) {
+            if (!matching.PreviousByCurrent[currentIndex].has_value()) {
+                continue;
+            }
+            const auto& previousDraw = previous.Draws[matching.PreviousByCurrent[currentIndex]->PreviousIndex];
+            const auto& currentDraw = current.Draws[currentIndex];
+            VisualDrawDeltaFlags delta;
+            delta.PerInstanceVertex =
+                InterpolatableVertexValuesDiffer(previousDraw, currentDraw, Oot3dPicaVertexInputRate::PerInstance);
+            delta.PerVertex =
+                previousDraw.BaseVertex == currentDraw.BaseVertex &&
+                EqualIndexBytes(previousDraw, currentDraw) &&
+                InterpolatableVertexValuesDiffer(
+                    previousDraw, currentDraw, Oot3dPicaVertexInputRate::PerVertex);
+            delta.VertexUniforms =
+                ContinuousVertexUniformValuesDiffer(previousDraw, currentDraw);
+            delta.FragmentUniforms =
+                ContinuousFragmentUniformValuesDiffer(previousDraw, currentDraw);
+            delta.Viewport =
+                ContinuousViewportValuesDiffer(previousDraw, currentDraw);
+            delta.BlendConstantColor =
+                previousDraw.State.OutputMerger.Blend.ConstantColor !=
+                currentDraw.State.OutputMerger.Blend.ConstantColor;
+            delta.LightBinding = previousDraw.LightBinding != currentDraw.LightBinding;
+            delta.Continuous = delta.PerInstanceVertex || delta.PerVertex ||
+                               delta.VertexUniforms || delta.FragmentUniforms ||
+                               delta.Viewport || delta.BlendConstantColor || delta.LightBinding;
+            if (delta.Continuous) {
+                ++counts.ChangedContinuousDraws;
+            }
+            if (delta.PerInstanceVertex) {
+                ++counts.ChangedPerInstanceVertexDraws;
+            }
+            if (delta.PerVertex) {
+                ++counts.ChangedPerVertexDraws;
+            }
+            if (drawDeltas != nullptr) {
+                (*drawDeltas)[currentIndex] = delta;
+            }
+            if (currentDraw.State.Framebuffer.ColorPhysicalAddress == current.TopTransfer.InputPhysicalAddress) {
+                ++counts.TopTargetMatchedDraws;
+                lanes[lane].TopDeltas.push_back(NormalizedVertexUniformDelta(previousDraw, currentDraw));
+                const auto& currentProgram = currentDraw.VertexShader.TemporalProgram;
+                const auto& previousProgram = previousDraw.VertexShader.TemporalProgram;
+                const auto skinned = [](const auto& draw) {
+                    const auto& skeleton = draw.VertexShader.TemporalProgram->Hooks.Skeleton;
+                    return skeleton.Available() &&
+                        (draw.VertexShader.Uniforms.BooleanMask & (1U << skeleton.EnableBooleanUniform)) != 0;
+                };
+                if (currentProgram && previousProgram && !skinned(currentDraw) && !skinned(previousDraw) &&
+                    currentDraw.Composition.Layer == Oot3dPicaCompositionLayer::OpaqueWorld &&
+                    previousDraw.Composition.Layer == Oot3dPicaCompositionLayer::OpaqueWorld &&
+                    currentProgram->Hooks.Transform == previousProgram->Hooks.Transform) {
+                    const auto camera = Fast::Renderer3ds::MeasurePicaRigidViewTemporalDelta(
+                        currentProgram->Hooks.Transform, previousDraw.VertexShader.Uniforms.Floats,
+                        currentDraw.VertexShader.Uniforms.Floats);
+                    if (camera) {
+                        ++counts.CameraMatchedDraws;
+                        if (camera->Discontinuous()) ++counts.CameraDiscontinuousDraws;
+                    }
                 }
             }
         }
+    });
+    auto& topTargetDeltas = lanes[0].TopDeltas;
+    for (const auto& lane : lanes) {
+        const auto& counts = lane.Stats;
+        stats.ChangedContinuousDraws += counts.ChangedContinuousDraws;
+        stats.ChangedPerInstanceVertexDraws += counts.ChangedPerInstanceVertexDraws;
+        stats.ChangedPerVertexDraws += counts.ChangedPerVertexDraws;
+        stats.TopTargetMatchedDraws += counts.TopTargetMatchedDraws;
+        stats.CameraMatchedDraws += counts.CameraMatchedDraws;
+        stats.CameraDiscontinuousDraws += counts.CameraDiscontinuousDraws;
+        if (&lane != &lanes[0])
+            topTargetDeltas.insert(topTargetDeltas.end(), lane.TopDeltas.begin(), lane.TopDeltas.end());
     }
     if (!topTargetDeltas.empty()) {
         std::sort(topTargetDeltas.begin(), topTargetDeltas.end());
@@ -1952,7 +1993,8 @@ bool SampleVisualFrameViewWithMatching(const Oot3dPicaVisualFrame& previous, con
                                        float alpha, const VisualDrawMatching& matching,
                                        Oot3dPicaVisualFrameViewSample& output,
                                        const std::vector<VisualDrawDeltaFlags>& drawDeltas,
-                                       const std::vector<VisualFactoredPalette>* preparedPalettes = nullptr) {
+                                       const std::vector<VisualFactoredPalette>* preparedPalettes = nullptr,
+                                       VisualDrawWorkers* workers = nullptr) {
     output.TopTransfer = current.TopTransfer;
     output.MemoryFills = current.MemoryFills;
     output.DisplayTransfers = current.DisplayTransfers;
@@ -1966,7 +2008,13 @@ bool SampleVisualFrameViewWithMatching(const Oot3dPicaVisualFrame& previous, con
     output.InterpolatedPerInstanceVertexDraws = 0;
     output.InterpolatedPerVertexDraws = 0;
     output.Draws.resize(current.Draws.size());
-    VisualSceneLightInterpolation scenePoints;
+    // Each lane owns its light memo and counters. All output slots are
+    // constructed before dispatch and each index belongs to just one lane.
+    struct alignas(64) SampleLane {
+        VisualSceneLightInterpolation Lights;
+        size_t Draws = 0, Instance = 0, Vertex = 0;
+    };
+    std::array<SampleLane, VisualDrawWorkers::Lanes> lanes{};
     // The factored palettes (prepared once per transition) apply strictly
     // between the endpoints only.
     static const std::vector<VisualFactoredPalette> noPalettes;
@@ -1983,79 +2031,87 @@ bool SampleVisualFrameViewWithMatching(const Oot3dPicaVisualFrame& previous, con
     }
     const auto& palettes = *palettesSource;
 
-    for (size_t currentIndex = 0; currentIndex < current.Draws.size(); ++currentIndex) {
-        const auto& currentDraw = current.Draws[currentIndex];
-        auto& sampled = output.Draws[currentIndex];
-        sampled.BasePlan = &currentDraw;
-        sampled.VertexUniforms.reset();
-        sampled.FragmentUniforms.reset();
-        sampled.Viewport.reset();
-        sampled.BlendConstantColor.reset();
-        sampled.LightBinding.reset();
-        sampled.HasVertexBindingOverrides = false;
+    VisualDrawWorkers::For(workers, current.Draws.size(), [&](size_t lane, size_t begin, size_t end) {
+        auto& counts = lanes[lane];
+        for (size_t currentIndex = begin; currentIndex < end; ++currentIndex) {
+            const auto& currentDraw = current.Draws[currentIndex];
+            auto& sampled = output.Draws[currentIndex];
+            sampled.BasePlan = &currentDraw;
+            sampled.VertexUniforms.reset();
+            sampled.FragmentUniforms.reset();
+            sampled.Viewport.reset();
+            sampled.BlendConstantColor.reset();
+            sampled.LightBinding.reset();
+            sampled.HasVertexBindingOverrides = false;
 
-        const auto match = matching.PreviousByCurrent[currentIndex];
-        if (!match.has_value()) {
-            if (!palettes.empty() && palettes[currentIndex].CarriedPrevious) {
-                sampled.VertexUniforms.emplace(currentDraw.VertexShader.Uniforms);
-                if (InterpolateCarriedVisualDraw(currentDraw, palettes[currentIndex], alpha, *sampled.VertexUniforms))
-                    ++output.InterpolatedDraws;
-                else
-                    sampled.VertexUniforms.reset();
+            const auto match = matching.PreviousByCurrent[currentIndex];
+            if (!match.has_value()) {
+                if (!palettes.empty() && palettes[currentIndex].CarriedPrevious) {
+                    sampled.VertexUniforms.emplace(currentDraw.VertexShader.Uniforms);
+                    if (InterpolateCarriedVisualDraw(currentDraw, palettes[currentIndex], alpha, *sampled.VertexUniforms))
+                        ++counts.Draws;
+                    else
+                        sampled.VertexUniforms.reset();
+                }
+                continue;
             }
-            continue;
-        }
-        const auto& previousDraw = previous.Draws[match->PreviousIndex];
-        const auto& delta = drawDeltas[currentIndex];
-        bool rigidModelView = false;
-        if (delta.VertexUniforms) {
-            sampled.VertexUniforms.emplace(currentDraw.VertexShader.Uniforms);
-            rigidModelView = InterpolateVisualVertexUniforms(
-                previousDraw, currentDraw, alpha, *sampled.VertexUniforms,
-                palettes.empty() ? nullptr : &palettes[currentIndex]);
-        }
-        if (delta.LightBinding) {
-            sampled.LightBinding.emplace();
-            InterpolateVisualLightBinding(previousDraw.LightBinding, currentDraw.LightBinding,
-                                           alpha, *sampled.LightBinding, scenePoints, rigidModelView);
-        }
-        if (delta.FragmentUniforms) {
-            sampled.FragmentUniforms.emplace(currentDraw.FragmentShader.Uniforms);
-            InterpolateVisualFragmentUniforms(
-                previousDraw, currentDraw, alpha, *sampled.FragmentUniforms);
-        }
-        if (delta.Viewport) {
-            sampled.Viewport.emplace(currentDraw.State.Viewport);
-            InterpolateVisualViewport(previousDraw, currentDraw, alpha,
-                                      *sampled.Viewport);
-        }
-        if (delta.BlendConstantColor) {
-            sampled.BlendConstantColor.emplace(currentDraw.State.OutputMerger.Blend.ConstantColor);
-            InterpolateVisualBlendConstantColor(
-                previousDraw, currentDraw, alpha,
-                *sampled.BlendConstantColor);
-        }
-        if (delta.PerInstanceVertex || delta.PerVertex) {
-            sampled.VertexBindings = currentDraw.VertexBindings;
-            sampled.HasVertexBindingOverrides = true;
+            const auto& previousDraw = previous.Draws[match->PreviousIndex];
+            const auto& delta = drawDeltas[currentIndex];
+            bool rigidModelView = false;
+            if (delta.VertexUniforms) {
+                sampled.VertexUniforms.emplace(currentDraw.VertexShader.Uniforms);
+                rigidModelView = InterpolateVisualVertexUniforms(
+                    previousDraw, currentDraw, alpha, *sampled.VertexUniforms,
+                    palettes.empty() ? nullptr : &palettes[currentIndex]);
+            }
+            if (delta.LightBinding) {
+                sampled.LightBinding.emplace();
+                InterpolateVisualLightBinding(previousDraw.LightBinding, currentDraw.LightBinding,
+                                               alpha, *sampled.LightBinding, counts.Lights, rigidModelView);
+            }
+            if (delta.FragmentUniforms) {
+                sampled.FragmentUniforms.emplace(currentDraw.FragmentShader.Uniforms);
+                InterpolateVisualFragmentUniforms(
+                    previousDraw, currentDraw, alpha, *sampled.FragmentUniforms);
+            }
+            if (delta.Viewport) {
+                sampled.Viewport.emplace(currentDraw.State.Viewport);
+                InterpolateVisualViewport(previousDraw, currentDraw, alpha,
+                                          *sampled.Viewport);
+            }
+            if (delta.BlendConstantColor) {
+                sampled.BlendConstantColor.emplace(currentDraw.State.OutputMerger.Blend.ConstantColor);
+                InterpolateVisualBlendConstantColor(
+                    previousDraw, currentDraw, alpha,
+                    *sampled.BlendConstantColor);
+            }
+            if (delta.PerInstanceVertex || delta.PerVertex) {
+                sampled.VertexBindings = currentDraw.VertexBindings;
+                sampled.HasVertexBindingOverrides = true;
+                if (delta.PerInstanceVertex) {
+                    InterpolateVertexValues(previousDraw, currentDraw, alpha, Oot3dPicaVertexInputRate::PerInstance,
+                                            sampled.VertexBindings);
+                }
+                if (delta.PerVertex) {
+                    InterpolateVertexValues(previousDraw, currentDraw, alpha, Oot3dPicaVertexInputRate::PerVertex,
+                                            sampled.VertexBindings);
+                }
+            }
+            if (delta.Continuous) {
+                ++counts.Draws;
+            }
             if (delta.PerInstanceVertex) {
-                InterpolateVertexValues(previousDraw, currentDraw, alpha, Oot3dPicaVertexInputRate::PerInstance,
-                                        sampled.VertexBindings);
+                ++counts.Instance;
             }
             if (delta.PerVertex) {
-                InterpolateVertexValues(previousDraw, currentDraw, alpha, Oot3dPicaVertexInputRate::PerVertex,
-                                        sampled.VertexBindings);
+                ++counts.Vertex;
             }
         }
-        if (delta.Continuous) {
-            ++output.InterpolatedDraws;
-        }
-        if (delta.PerInstanceVertex) {
-            ++output.InterpolatedPerInstanceVertexDraws;
-        }
-        if (delta.PerVertex) {
-            ++output.InterpolatedPerVertexDraws;
-        }
+    });
+    for (const auto& counts : lanes) {
+        output.InterpolatedDraws += counts.Draws;
+        output.InterpolatedPerInstanceVertexDraws += counts.Instance;
+        output.InterpolatedPerVertexDraws += counts.Vertex;
     }
     return !output.Draws.empty();
 }
@@ -2074,7 +2130,7 @@ struct Oot3dPicaPreparedVisualTransition::Impl {
     // Storage kept between frames: preparing a transition allocates nothing
     // once the capacities cover the scene.
     VisualMatchingScratch MatchingScratch;
-    std::vector<double> TopTargetDeltas;
+    VisualAnalysisScratch Analysis;
     // The factored palettes of this transition: alpha-independent, built by
     // the first sample strictly between the endpoints and shared by the rest.
     mutable std::vector<VisualFactoredPalette> Palettes;
@@ -2109,7 +2165,7 @@ bool Oot3dPicaPreparedVisualTransition::Prepare(
     BuildVisualDrawMatching(previous, current, mImpl->Matching, mImpl->MatchingScratch);
     const auto analysisStart = std::chrono::steady_clock::now();
     mImpl->Transition = AnalyzeVisualTransitionWithMatching(
-        previous, current, mImpl->Matching, &mImpl->DrawDeltas, &mImpl->TopTargetDeltas);
+        previous, current, mImpl->Matching, &mImpl->DrawDeltas, &mImpl->Analysis, mWorkers.get());
     const auto finished = std::chrono::steady_clock::now();
     if (timing != nullptr) {
         timing->MatchingNanoseconds += static_cast<uint64_t>(
@@ -2150,7 +2206,7 @@ bool Oot3dPicaPreparedVisualTransition::Sample(
     }
     const bool sampled = SampleVisualFrameViewWithMatching(
         previous, current, alpha, mImpl->Matching, output,
-        mImpl->DrawDeltas, &mImpl->Palettes);
+        mImpl->DrawDeltas, &mImpl->Palettes, mWorkers.get());
     if (timing != nullptr) {
         const auto finished = std::chrono::steady_clock::now();
         timing->SamplingNanoseconds += static_cast<uint64_t>(
@@ -2428,7 +2484,7 @@ std::optional<Oot3dPicaVisualFrame> Oot3dPicaVisualFrameAccumulator::Finish(
 std::vector<Oot3dPicaVisualFrame> Oot3dPicaVisualFrameAccumulator::FinishFrames(
     const Oot3dPicaDisplayTransferSubmission& topTransfer,
     std::span<const uint32_t> displayOutputs,
-    std::span<const Oot3dPicaViewportState> continuationViewports) {
+    std::span<const Oot3dPicaViewportState> continuationViewports, VisualDrawWorkers* workers) {
     std::vector<Oot3dPicaVisualFrame> frames;
     if (mPendingDraws.empty()) {
         return frames;
@@ -2539,12 +2595,19 @@ std::vector<Oot3dPicaVisualFrame> Oot3dPicaVisualFrameAccumulator::FinishFrames(
         frame.TopTransfer = tops[segment];
         const size_t firstDraw = draw;
         while (draw < mPendingDraws.size() && mPendingDraws[draw].SubmissionId <= end) ++draw;
-        frame.Draws.assign(std::make_move_iterator(mPendingDraws.begin() + firstDraw),
-                           std::make_move_iterator(mPendingDraws.begin() + draw));
-        frame.StrictDrawIdentities.reserve(frame.Draws.size());
-        for (const auto& plan : frame.Draws) {
-            frame.StrictDrawIdentities.push_back(ComputeOot3dPicaVisualDrawIdentity(plan));
+        if (ends.size() == 1 && mPendingDraws.capacity() <= 2 * mPendingDraws.size()) {
+            // The pending tail was already split off. Transfer the buffer
+            // instead of moving every multi-kilobyte draw into a new one.
+            frame.Draws.swap(mPendingDraws);
+        } else {
+            frame.Draws.assign(std::make_move_iterator(mPendingDraws.begin() + firstDraw),
+                               std::make_move_iterator(mPendingDraws.begin() + draw));
         }
+        frame.StrictDrawIdentities.resize(frame.Draws.size());
+        VisualDrawWorkers::For(workers, frame.Draws.size(), [&](size_t, size_t begin, size_t endIndex) {
+            for (size_t i = begin; i < endIndex; ++i)
+                frame.StrictDrawIdentities[i] = ComputeOot3dPicaVisualDrawIdentity(frame.Draws[i]);
+        });
         // A fill precedes its draw; a transfer follows its draw.
         const size_t firstFill = fill;
         while (fill < mPendingMemoryFills.size() && mPendingMemoryFills[fill].BeforeDrawSubmissionId <= end) ++fill;

@@ -11,6 +11,9 @@
 
 namespace Oot3dNativeGame {
 
+class VisualDrawWorkers;
+std::shared_ptr<VisualDrawWorkers> CreateVisualDrawWorkers();
+
 struct Oot3dPicaVisualFrame {
     uint64_t Sequence = 0;
     Oot3dPicaDisplayTransferSubmission TopTransfer;
@@ -173,6 +176,7 @@ class Oot3dPicaPreparedVisualTransition final {
     Oot3dPicaPreparedVisualTransition& operator=(
         const Oot3dPicaPreparedVisualTransition&) = delete;
 
+    void SetWorkers(const std::shared_ptr<VisualDrawWorkers>& workers) { mWorkers = workers; }
     bool Prepare(const Oot3dPicaVisualFrame& previous,
                  const Oot3dPicaVisualFrame& current,
                  Oot3dPicaVisualInterpolationTiming* timing = nullptr);
@@ -192,6 +196,7 @@ class Oot3dPicaPreparedVisualTransition final {
   private:
     struct Impl;
     std::unique_ptr<Impl> mImpl;
+    std::shared_ptr<VisualDrawWorkers> mWorkers;
 };
 
 class Oot3dPicaVisualFrameAccumulator final {
@@ -214,7 +219,8 @@ class Oot3dPicaVisualFrameAccumulator final {
     std::vector<Oot3dPicaVisualFrame>
     FinishFrames(const Oot3dPicaDisplayTransferSubmission& topTransfer,
                  std::span<const uint32_t> displayOutputs,
-                 std::span<const Oot3dPicaViewportState> continuationViewports = {});
+                 std::span<const Oot3dPicaViewportState> continuationViewports = {},
+                 VisualDrawWorkers* workers = nullptr);
     size_t PendingDrawCount() const;
     // Live plans the accumulator has not published as a frame yet. They still
     // pin the copy versions their textures reference.

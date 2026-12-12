@@ -10,6 +10,7 @@
 //                  deletions); every pair, every transition statistic and
 //                  every sampled view (uniforms bit for bit, viewport, blend,
 //                  light binding, vertex bytes) must be identical.
+//   --workers      CPU topology, pool contention, exceptions and guest snapshot identities.
 //   --threads      the same on 4 threads at once, each sampling every
 //                  transition on another thread than the one that prepared
 //                  it (as the render thread may sample what was prepared
@@ -26,6 +27,8 @@
 // (LightBinding.WorldToView), so the rigid model-view camera path
 // (InterpolatePicaRigidCameraMatrix) is compared too.
 #include "oot3d_native_pica_visual_frame.h"
+#include "oot3d_native_visual_workers.h"
+#include <stdexcept>
 #include "oot3d_native_pica_visual_frame_reference.inc"
 #include "oot3d_native_pica_affine_layout.h"
 
@@ -57,6 +60,61 @@ namespace Ref = Oot3dNativeGame::VisualFrameReference;
 
 void Require(bool condition, const std::string& message) {
     if (!condition) Fail(message);
+}
+
+void CheckVisualWorkers() {
+    std::array<unsigned, 8> two{500,500,500,500,500,500,900,900};
+    std::array<unsigned, 8> three{500,500,500,500,500,900,900,1024};
+    std::array<unsigned, 8> four{900,500,900,500,500,500,900,1024};
+    std::array<unsigned, 4> missing{0,0,0,0};
+    Require(VisualHelperBudget(two) == 0 && VisualHelperBudget(three) == 1 &&
+            VisualHelperBudget(four) == 2 && VisualHelperBudget(missing) == 0 &&
+            VisualHelperBudget(std::span(four).last(2)) == 0, "wrong helper budget");
+
+    VisualDrawWorkers pool(2);
+    Require(pool.Count() == 2, "helpers did not start");
+    std::promise<void> started, resume;
+    auto ready = resume.get_future().share();
+    auto active = std::async(std::launch::async, [&] {
+        std::atomic<bool> first{true};
+        VisualDrawWorkers::For(&pool, 256, [&](size_t, size_t, size_t) {
+            if (first.exchange(false)) {
+                started.set_value();
+                ready.wait();
+            }
+        });
+    });
+    started.get_future().wait();
+    size_t inlineDraws = 0;
+    VisualDrawWorkers::For(&pool, 256, [&](size_t lane, size_t begin, size_t end) {
+        Require(lane == 0 && begin == 0 && end == 256, "busy pool blocked a second owner");
+        inlineDraws += end - begin;
+    });
+    resume.set_value();
+    active.get();
+    Require(inlineDraws == 256, "busy fallback lost work");
+    bool caught = false;
+    try {
+        VisualDrawWorkers::For(&pool, 512, [](size_t, size_t begin, size_t) {
+            if (begin == 0) throw std::runtime_error("intentional");
+        });
+    } catch (const std::runtime_error&) { caught = true; }
+    Require(caught, "worker failure was lost");
+    Oot3dPicaVisualFrameAccumulator accumulator;
+    std::vector<uint64_t> expected;
+    for (unsigned i = 0; i < 257; ++i) {
+        Oot3dPicaVulkanDrawPlan plan;
+        plan.SubmissionId = i;
+        plan.VertexCount = i + 3;
+        expected.push_back(ComputeOot3dPicaVisualDrawIdentity(plan));
+        accumulator.Append(std::move(plan));
+    }
+    Oot3dPicaDisplayTransferSubmission top;
+    top.AfterDrawSubmissionId = 256;
+    auto frames = accumulator.FinishFrames(top, {}, {}, &pool);
+    Require(frames.size() == 1 && frames[0].StrictDrawIdentities == expected &&
+            frames[0].Draws.size() == expected.size() && !accumulator.PendingDrawCount(),
+            "snapshot order or identity changed after recovery");
 }
 
 constexpr uint32_t kTopColor = 0x18000000U;
@@ -621,6 +679,7 @@ void RunEquivalence(uint64_t seed, size_t frames, size_t targetDraws, bool chaos
     Scene scene(rng, targetDraws);
     Ref::Transition reference;
     Oot3dPicaPreparedVisualTransition live;
+    live.SetWorkers(CreateVisualDrawWorkers());
     Oot3dPicaVisualFrameViewSample referenceSample, liveSample;
     std::optional<Oot3dPicaVisualFrame> latest;
     const std::array<float, 6> alphas{0.0F, 0.5F, 1.0F / 3.0F, 2.0F / 3.0F, 1.0F, 0.25F};
@@ -716,6 +775,7 @@ void Bench(size_t targetDraws, size_t frames) {
                                   (void)reference.Sample(a, b, alpha, view);
                               });
     Oot3dPicaPreparedVisualTransition live;
+    live.SetWorkers(CreateVisualDrawWorkers());
     Oot3dPicaVisualInterpolationTiming timing;
     const double after = run([&](const auto& a, const auto& b) { (void)live.Prepare(a, b, &timing); },
                              [&](const auto& a, const auto& b, float alpha, auto& view) {
@@ -733,6 +793,11 @@ void Bench(size_t targetDraws, size_t frames) {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string_view(argv[1]) == "--workers") {
+        CheckVisualWorkers();
+        std::puts("visual workers: ok");
+        return 0;
+    }
     if (argc > 1 && std::string_view(argv[1]) == "--bench") {
         const size_t frames = argc > 2 ? static_cast<size_t>(std::strtoul(argv[2], nullptr, 10)) : 300U;
         Bench(200, frames);

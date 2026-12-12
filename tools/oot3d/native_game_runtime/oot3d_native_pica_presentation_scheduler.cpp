@@ -81,7 +81,7 @@ std::vector<Oot3dPicaVisualFrame> Oot3dPicaPresentationScheduler::FinishFrames(
     std::span<const uint32_t> displayOutputs,
     std::span<const Oot3dPicaViewportState> continuationViewports) {
   auto frames = mAccumulator.FinishFrames(topTransfer, displayOutputs,
-                                          continuationViewports);
+                                          continuationViewports, mWorkers.get());
   mStats.CompletedVisualFrames += frames.size();
   mStats.SupersededVisualFrames += frames.empty() ? 0U : frames.size() - 1U;
   return frames;
@@ -138,21 +138,23 @@ bool Oot3dPicaPresentationScheduler::Execute(
   {
     OptionalTimer validationTimer(mTimings.Enabled,
                                   mTimings.ValidationSeconds);
-    std::unordered_set<uint64_t> sampleDraws;
-    sampleDraws.reserve(sample.Draws.size());
-    auto& executedDraws =
-        mExecutedDrawsThisPresentation[renderTargetNamespace];
-    for (const auto &draw : sample.Draws) {
-      if (draw.BasePlan == nullptr ||
-          !sampleDraws.insert(draw.BasePlan->SubmissionId).second ||
-          executedDraws.contains(draw.BasePlan->SubmissionId)) {
+    // Reserve each ID once, directly in the presentation's namespace. A
+    // rejected sample must leave every earlier successful submission intact.
+    auto& executedDraws = mExecutedDrawsThisPresentation[renderTargetNamespace];
+    const size_t required = executedDraws.size() + sample.Draws.size();
+    if (required > executedDraws.bucket_count())
+      executedDraws.reserve(required);
+    for (size_t i = 0; i < sample.Draws.size(); ++i) {
+      const auto* plan = sample.Draws[i].BasePlan;
+      if (plan == nullptr || !executedDraws.insert(plan->SubmissionId).second) {
+        for (size_t j = 0; j < i; ++j)
+          executedDraws.erase(sample.Draws[j].BasePlan->SubmissionId);
         ++mStats.DuplicateDrawAttempts;
         SetError(error,
                  "PICA draw would execute more than once in one presentation");
         return false;
       }
     }
-    executedDraws.insert(sampleDraws.begin(), sampleDraws.end());
   }
   mStats.SelectedDraws += sample.Draws.size();
   const bool presentation =

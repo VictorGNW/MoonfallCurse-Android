@@ -532,6 +532,12 @@ int main() {
         scheduledSample.Draws.push_back({.BasePlan = &draw});
     }
     scheduler.BeginPresentation(100U);
+    auto duplicated = scheduledSample;
+    duplicated.Draws.back().BasePlan = duplicated.Draws.front().BasePlan;
+    Require(!scheduler.Execute(backend, duplicated, 7U,
+                Oot3dNativeGame::Oot3dPicaPresentationExecutionKind::CurrentFrame, true, &error) &&
+            backend.Operations.empty(), "duplicate in sample must roll back its accepted prefix");
+    // Retry the same namespace and frame. The first ID must still be available.
     Require(scheduler.Execute(
                 backend, scheduledSample, 7U,
                 Oot3dNativeGame::Oot3dPicaPresentationExecutionKind::
@@ -647,7 +653,7 @@ int main() {
     const auto& schedulerStats = scheduler.Stats();
     Require(schedulerStats.ProducedGuestDraws == 2U &&
                 schedulerStats.ExecutedDraws == 3U &&
-                schedulerStats.DuplicateDrawAttempts == 1U &&
+                schedulerStats.DuplicateDrawAttempts == 2U &&
                 schedulerStats.RedundantTopSnapshotCopiesAvoided == 2U &&
                 schedulerStats.ReusedSnapshots == 1U &&
                 schedulerStats.CompositionSequencesPublished == 2U &&
