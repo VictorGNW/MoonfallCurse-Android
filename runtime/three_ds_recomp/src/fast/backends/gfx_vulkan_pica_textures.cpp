@@ -262,7 +262,7 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                 }
                 return &exact->second;
             }
-            // A partial view gets a base fill over the whole image; a fully
+            // A partial view fills all texels outside its producer strips. A fully
             // owned one is written only by its regions, so it may reuse an
             // image only when their union is exactly the declared layout.
             bool allowPooledImage = !derivation.CoversDeclaredLayout;
@@ -278,6 +278,12 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
             TextureRecord* record = CreateGpuCopiedTextureRecord(
                 key, texture, derivation.ImageWidth, derivation.ImageHeight,
                 allowPooledImage);
+            const auto finishDerivation = [&] {
+                mGpuProfiler.EndScope(mCurrentFrame, Extension::GpuProfileScope::TextureDerive,
+                                      mCommandBuffers[mCurrentFrame]);
+            };
+            mGpuProfiler.BeginScope(mCurrentFrame, Extension::GpuProfileScope::TextureDerive,
+                                    mCommandBuffers[mCurrentFrame]);
             try {
                 // Only CPU-owned (uncovered) bytes are initialized from the
                 // snapshot, at the declared native size: the expand into the
@@ -325,7 +331,9 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                     throw std::runtime_error(
                         "native PICA copy derivation recorded no region");
                 }
+                finishDerivation();
             } catch (...) {
+                finishDerivation();
                 const auto created = mNativePicaTextures.find(key);
                 if (created != mNativePicaTextures.end()) {
                     DestroyTexture(created->second);

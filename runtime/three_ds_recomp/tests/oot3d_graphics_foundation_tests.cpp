@@ -7240,24 +7240,20 @@ TEST(Oot3dVulkanAdapter, ResolvesSharedAndSeparateQueueTopologies) {
     EXPECT_FALSE(separateFamilies.NriSwapchainEligible);
 }
 
-TEST(Oot3dGpuProfile, AssignsTwoQueriesPerScopeWithoutOverlap) {
+TEST(Oot3dGpuProfile, AssignsUniquePairsInRecordingOrder) {
     using namespace Fast::Extension;
-    std::array<bool, kGpuProfileQueriesPerFrame> used{};
+    GpuProfileFramePlan plan;
     for (size_t index = 0; index < kGpuProfileScopeCount; ++index) {
-        const auto range =
-            GpuProfileQueries(static_cast<GpuProfileScope>(index));
-        EXPECT_EQ(range.End, range.Begin + 1U);
-        ASSERT_LT(range.End, used.size());
-        EXPECT_FALSE(used[range.Begin]);
-        EXPECT_FALSE(used[range.End]);
-        used[range.Begin] = true;
-        used[range.End] = true;
+        const auto scope = static_cast<GpuProfileScope>(index);
+        ASSERT_TRUE(plan.Begin(scope));
+        EXPECT_EQ(plan.Query(scope, false), 2 * index);
+        ASSERT_TRUE(plan.End(scope));
+        EXPECT_EQ(plan.Query(scope, true), 2 * index + 1);
     }
-    EXPECT_TRUE(std::all_of(
-        used.begin(), used.end(), [](bool value) { return value; }));
+    EXPECT_EQ(plan.QueryCount(), 2 * kGpuProfileScopeCount);
 }
 
-TEST(Oot3dGpuProfile, TracksOneClosedIntervalPerScopeAndFrame) {
+TEST(Oot3dGpuProfile, TracksRepeatedIntervalsPerScopeAndFrame) {
     using namespace Fast::Extension;
     GpuProfileFramePlan plan;
 
@@ -7268,7 +7264,8 @@ TEST(Oot3dGpuProfile, TracksOneClosedIntervalPerScopeAndFrame) {
     EXPECT_TRUE(plan.Begin(GpuProfileScope::AmbientOcclusion));
     EXPECT_TRUE(plan.End(GpuProfileScope::AmbientOcclusion));
     EXPECT_TRUE(plan.Written(GpuProfileScope::AmbientOcclusion));
-    EXPECT_FALSE(plan.Begin(GpuProfileScope::AmbientOcclusion));
+    EXPECT_TRUE(plan.Begin(GpuProfileScope::AmbientOcclusion));
+    EXPECT_TRUE(plan.End(GpuProfileScope::AmbientOcclusion));
     EXPECT_FALSE(plan.End(GpuProfileScope::AmbientOcclusion));
 
     EXPECT_TRUE(plan.End(GpuProfileScope::Frame));

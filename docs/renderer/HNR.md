@@ -1,8 +1,18 @@
 # Renderizador híbrido experimental do MM3D
 
-A ponte encaminha desenhos opacos elegíveis a `SubmitOpaqueWorld`. A preparação de material, os shaders, os alvos e o registro de geometria permanecem compartilhados com PICA. O backend Vulkan usa o layout atual e envia até 16 streams contíguos de uma vez ao NRI. O primeiro comando nativo emite `TRIAEVUM_HNR native_world=active`. Isso confirma gravação do comando, sem comprovar equivalência visual ou ganho.
+A ponte encaminha desenhos opacos elegíveis a `SubmitOpaqueWorld`. O caminho de geometria também aceita camadas identificadas com operação de fragmento convencional. Cada desenho mantém os shaders, os materiais, a animação, os alvos e a ordem do PICA. O primeiro envio de geometria pelo NRI registra `TRIAEVUM_HNR native_geometry=active`. A substituição de materiais continua limitada aos testes.
 
-Layouts esparsos usam a vinculação convencional. O backend preserva os índices, a base de vértices e a ordem de apresentação. Erros de submissão encerram a operação sem reenvio. O contrato sintético de substituição de materiais continua limitado aos testes. Para comparar a vinculação anterior, defina `TRIAEVUM_HNR_WORLD=0` antes do primeiro desenho e reinicie o processo. O modo de observação é independente.
+O backend agrupa até 16 entradas de vértices em sequências de posições consecutivas. Lacunas permanecem intactas. Posições duplicadas ou fora desse intervalo usam a vinculação convencional. O cache de comandos vale dentro da mesma passagem, para desenhos consecutivos com o mesmo pipeline. Reutilizar o conjunto de descritores exige igualdade dos 31 recursos. Os descritores de buffers uniformes são locais ao quadro e à posição na fila. Para comparar com a vinculação anterior, defina `TRIAEVUM_HNR_WORLD=0` antes do primeiro desenho e reinicie o processo.
+
+## Medições no Android
+
+Com o tempo de GPU no HUD, `TRIAEVUM_GPU_PASS` registra o intervalo do quadro a cada apresentação medida. Os detalhes usam um quadro a cada sete, ou todos com o diagnóstico completo. A janela de 240 quadros informa quantas chamadas de cada etapa foram acumuladas. `texture_capture` mede a captura e `texture_derive` inclui o preenchimento da textura para amostragem.
+
+Em `TRIAEVUM_GPU_COVERAGE`, `complete` conta as amostras detalhadas que couberam em 128 intervalos. Os tempos de cobertura usam apenas essas amostras. `mean_covered_ms` conta uma vez cada intervalo coberto. `mean_overlap_ms` soma o excedente das etapas sobrepostas. O tempo sem marcação pode incluir trabalho, sincronização e lacunas entre envios. A espera da CPU entre envio e sinalização da cerca de leitura é uma medida separada, calculada sobre a janela inteira.
+
+`TRIAEVUM_HNR` conta comandos e descritores evitados. Ao encerrar, `TRIAEVUM_GPU_COPY_SAMPLER` informa em `split_fills` quantos preenchimentos cobriram apenas uma faixa complementar. `skipped_fill_pixels` soma os pixels que deixaram de ser escritos duas vezes. O corte exige uma única região de largura ou altura completa junto à borda. As duas escritas disjuntas mantêm a imagem em modo de escrita até terminar a segunda.
+
+Execute `scripts/hnr/check-gpu.sh` para validar agregação, sobreposição, volta do contador, limite de consultas e cobertura das faixas. O teste Vulkan isolado em `tools/renderer/tev_program/texture_copy_derive_gpu_tests.cpp` compara cinco formatos nas duas orientações de linha. Para avaliar o resultado no jogo, compare cenas equivalentes com os mesmos ajustes e verifique também P95, P99, HUD e transparências.
 
 Para verificar shaders de composição, decodificação DDS e o módulo ASTC, configure `ANDROID_NDK_HOME` e execute `scripts/hnr/check-mobile.sh`. No aparelho, procure `TRIAEVUM_SGSR_EDGEDIR` com resultado e motivo, e `TRIAEVUM_BCN_ASTC result=recorded` para a primeira textura enviada ao encoder.
 

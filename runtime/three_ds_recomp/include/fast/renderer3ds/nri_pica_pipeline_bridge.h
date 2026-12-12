@@ -216,6 +216,8 @@ class NriPicaPipelineBridge final {
     // waits for it: only for a draw that has no other program.
     NriPicaPipelineRequest CompleteOwnedPipeline(NriPicaPipelineId pipelineId);
     [[nodiscard]] size_t PendingOwnedPipelineCount() const;
+    // Reset at render-pass boundaries and before foreign graphics commands.
+    void InvalidateDrawState();
     bool BindOwnedDraw(const NriPicaOwnedDrawDesc& desc);
     // Same layout/resources as the immediately preceding owned draw; no uploads.
     bool DrawBoundGeometry(const NriPicaOwnedDrawDesc& desc);

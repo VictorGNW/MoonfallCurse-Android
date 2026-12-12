@@ -870,7 +870,7 @@ void GfxRenderingAPIVulkan::StorePipelineCache() {
                      "resolve_ms=%.3f bind_ms=%.3f pool_created=%llu pool_reused=%llu "
                      "pool_released=%llu pool_trimmed=%llu pool_rejected=%llu pool_bytes=%llu "
                      "pool_peak_bytes=%llu pool_entries=%llu sampler_cache_hits=%llu "
-                     "sampler_cache_created=%llu create_ms=%.3f retire_ms=%.3f\n",
+                     "sampler_cache_created=%llu create_ms=%.3f retire_ms=%.3f split_fills=%llu skipped_fill_pixels=%llu\n",
                      static_cast<unsigned long long>(copySampler.Resolutions),
                      static_cast<unsigned long long>(copySampler.ProducerResolutions),
                      static_cast<unsigned long long>(copySampler.GpuBound),
@@ -896,7 +896,9 @@ void GfxRenderingAPIVulkan::StorePipelineCache() {
                      static_cast<unsigned long long>(copySampler.SamplerCacheHits),
                      static_cast<unsigned long long>(copySampler.SamplerCacheCreated),
                      copySampler.PoolCreateSeconds * 1000.0,
-                     copySampler.RetireSeconds * 1000.0);
+                     copySampler.RetireSeconds * 1000.0,
+                     static_cast<unsigned long long>(copySampler.SplitFills),
+                     static_cast<unsigned long long>(copySampler.SkippedFillPixels));
     }
     if (mRawCopyEncodeVerifyBytes != 0U) {
         std::fprintf(stderr,

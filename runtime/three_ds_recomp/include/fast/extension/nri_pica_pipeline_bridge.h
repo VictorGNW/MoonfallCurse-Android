@@ -63,6 +63,7 @@ class NriPicaPipelineBridge final {
     NriPicaPipelineRequest PollOwnedPipeline(NriPicaPipelineId pipelineId);
     NriPicaPipelineRequest CompleteOwnedPipeline(NriPicaPipelineId pipelineId);
     [[nodiscard]] size_t PendingOwnedPipelineCount() const;
+    void InvalidateDrawState() { mBridge.InvalidateDrawState(); }
     bool BindOwnedDraw(const NriPicaOwnedDrawDesc& desc);
     bool DrawBoundGeometry(const NriPicaOwnedDrawDesc& desc);
     bool Bind(uint32_t frameIndex, VkPipeline pipeline);

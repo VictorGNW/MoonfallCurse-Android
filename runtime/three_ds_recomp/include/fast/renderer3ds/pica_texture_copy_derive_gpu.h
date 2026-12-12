@@ -59,12 +59,6 @@ layout(push_constant) uniform Derive {
     uvec4 Extent;
 } derive;
 
-int floorDiv(int value, int divisor) {
-    const int remainder = value % divisor;
-    return (remainder < 0) ? (value - remainder) / divisor - 1
-                           : value / divisor;
-}
-
 void main() {
     const uvec2 local = gl_GlobalInvocationID.xy;
     if (local.x >= derive.Rect.z || local.y >= derive.Rect.w) {
@@ -89,19 +83,21 @@ void main() {
     const int numeratorY = rowY * int(imageHeight);
     const int denominatorX = 2 * int(densityX) * int(sourceNativeWidth);
     const int denominatorY = 2 * int(densityY) * int(sourceNativeHeight);
-    const int sx = clamp(floorDiv(numeratorX, denominatorX), 0,
-                         int(imageWidth) - 1);
-    const int sy = clamp(floorDiv(numeratorY, denominatorY), 0,
-                         int(imageHeight) - 1);
+    // Negative pixels clamp to zero anyway. Avoid signed remainder and
+    // correction on every sample, preserving the exact integer mapping.
+    const int sx = min(max(numeratorX, 0) / denominatorX, int(imageWidth) - 1);
+    const int sy = min(max(numeratorY, 0) / denominatorY, int(imageHeight) - 1);
     const vec4 value = texelFetch(
         sampler2D(SourceImage, SourceSampler), ivec2(sx, sy), 0);
-    const uvec4 c = uvec4(clamp(value, 0.0, 1.0) * 255.0 + 0.5);
     const uint format = derive.Extent.z;
+    if (format <= 1u) {
+        // Source and destination are RGBA8 UNORM. RGB8 forces opaque alpha.
+        imageStore(DestinationImage, destination, format == 0u ? value : vec4(value.rgb, 1.0));
+        return;
+    }
+    const uvec4 c = uvec4(clamp(value, 0.0, 1.0) * 255.0 + 0.5);
     uvec4 outColor = c;
-    if (format == 1u) {
-        // RGB8 stores no alpha.
-        outColor = uvec4(c.rgb, 255u);
-    } else if (format == 2u) {
+    if (format == 2u) {
         // RGB565, expanded as the native decoder expands it.
         const uint r = (c.r >> 3u);
         const uint g = (c.g >> 2u);

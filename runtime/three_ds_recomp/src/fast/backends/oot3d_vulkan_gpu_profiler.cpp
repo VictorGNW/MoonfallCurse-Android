@@ -77,6 +77,8 @@ void StoreTiming(Oot3dVulkanGpuTimings& timings,
         case Extension::GpuProfileScope::GrassCards:
             timings.GrassCardsMilliseconds = milliseconds;
             break;
+        case Extension::GpuProfileScope::TextureCapture:
+        case Extension::GpuProfileScope::TextureDerive:
         case Extension::GpuProfileScope::Count:
             break;
     }
@@ -101,7 +103,7 @@ constexpr std::array<const char*, Extension::kGpuProfileScopeCount> kScopeBeginL
                                                                                    "grass_blades",
                                                                                    "grass_shadows",
                                                                                    "grass_lighting",
-                                                                                   "grass_cards" };
+                                                                                   "grass_cards", "texture_capture", "texture_derive" };
 constexpr std::array<const char*, Extension::kGpuProfileScopeCount> kScopeEndLabels{ "after frame",
                                                                                  "after native_pica",
                                                                                  "after toon_raster",
@@ -121,7 +123,7 @@ constexpr std::array<const char*, Extension::kGpuProfileScopeCount> kScopeEndLab
                                                                                  "after grass_blades",
                                                                                  "after grass_shadows",
                                                                                  "after grass_lighting",
-                                                                                 "after grass_cards" };
+                                                                                 "after grass_cards", "after texture_capture", "after texture_derive" };
 
 bool EnvironmentFlag(const char* name) {
     const char* value = std::getenv(name);
@@ -269,12 +271,8 @@ void Oot3dVulkanGpuProfiler::ReportTimeline() {
     mTimelineOverflowFrames = 0U;
 }
 
-void Oot3dVulkanGpuProfiler::TraceFrameGap(uint32_t slot) {
-    std::array<uint64_t, 2> ticks{};
-    if (vkGetQueryPoolResults(mDevice, mPool, Query(slot, Extension::GpuProfileScope::Frame, false), 2U,
-                              sizeof(ticks), ticks.data(), sizeof(uint64_t),
-                              VK_QUERY_RESULT_64_BIT) != VK_SUCCESS || ticks[1] < ticks[0])
-        return;
+void Oot3dVulkanGpuProfiler::TraceFrameGap(const uint64_t* ticks) {
+    if (ticks[1] < ticks[0]) return;
     const double milliseconds = mNanosecondsPerTick / 1'000'000.0;
     if (mGapTraceLastEnd != 0U && ticks[0] >= mGapTraceLastEnd) {
         const double busy = static_cast<double>(ticks[1] - ticks[0]) * milliseconds;
@@ -309,32 +307,35 @@ void Oot3dVulkanGpuProfiler::Shutdown() {
     mNanosecondsPerTick = 0.0;
     mFrames = {};
     mTimingFrame = false;
+    mCoverage = {};
+    mGapTraceLastEnd = mGapTraceFrames = mGapTraceOver60Hz = 0;
+    mGapTraceBusy = mGapTraceIdle = mGapTraceMaxBusy = 0;
     for (auto& samples : mPassSamples) samples.clear();
 }
 
 uint32_t Oot3dVulkanGpuProfiler::Query(
     uint32_t slot, Extension::GpuProfileScope scope, bool end) const {
-    const auto range = Extension::GpuProfileQueries(scope);
-    return slot * Extension::kGpuProfileQueriesPerFrame +
-           (end ? range.End : range.Begin);
+    return slot * Extension::kGpuProfileQueriesPerFrame + mFrames[slot].Plan.Query(scope, end);
 }
 
-std::optional<double> Oot3dVulkanGpuProfiler::ReadMilliseconds(
-    uint32_t slot, Extension::GpuProfileScope scope) const {
-    std::array<uint64_t, 2> ticks{};
-    const VkResult result = vkGetQueryPoolResults(
-        mDevice, mPool, Query(slot, scope, false),
-        static_cast<uint32_t>(ticks.size()), sizeof(ticks),
-        ticks.data(), sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
-    if (result != VK_SUCCESS) return std::nullopt;
-    constexpr double kNanosecondsPerMillisecond = 1'000'000.0;
-    return static_cast<double>((ticks[1] - ticks[0]) & mTimestampMask) *
-           mNanosecondsPerTick / kNanosecondsPerMillisecond;
+void Oot3dVulkanGpuProfiler::RecordReadbackWait(uint32_t slot, double milliseconds) {
+    if (mPool && mTimingFrame && slot < kFramesInFlight) {
+        ++mFrames[slot].Readbacks;
+        mFrames[slot].ReadbackWaitMs += milliseconds;
+    }
 }
 
 void Oot3dVulkanGpuProfiler::RecordPassWindow(uint64_t frameIndex) {
     const auto frameCount = mPassSamples.front().size();
     if (frameCount < 240U) return;
+    const double divisor = std::max(1U, mCoverage.Frames);
+    std::fprintf(stderr,
+        "TRIAEVUM_GPU_COVERAGE frame=%llu complete=%u dropped_intervals=%u "
+        "mean_covered_ms=%.3f mean_uncovered_ms=%.3f mean_overlap_ms=%.3f "
+        "readbacks=%u mean_cpu_readback_wait_ms=%.3f\n",
+        static_cast<unsigned long long>(frameIndex), mCoverage.Frames, mCoverage.Dropped,
+        mCoverage.Covered / divisor, mCoverage.Uncovered / divisor, mCoverage.Overlap / divisor,
+        mCoverage.Readbacks, mCoverage.ReadbackWaitMs / frameCount);
     for (size_t index = 0; index < mPassSamples.size(); ++index) {
         auto& samples = mPassSamples[index];
         if (samples.empty()) continue;
@@ -344,11 +345,12 @@ void Oot3dVulkanGpuProfiler::RecordPassWindow(uint64_t frameIndex) {
         };
         std::fprintf(stderr,
             "TRIAEVUM_GPU_PASS frame=%llu window=%zu pass=%s samples=%zu "
-            "p50_ms=%.3f p95_ms=%.3f p99_ms=%.3f max_ms=%.3f\n",
+            "p50_ms=%.3f p95_ms=%.3f p99_ms=%.3f max_ms=%.3f calls=%u\n",
             static_cast<unsigned long long>(frameIndex), frameCount, kScopeBeginLabels[index],
-            samples.size(), percentile(50U), percentile(95U), percentile(99U), samples.back());
+            samples.size(), percentile(50U), percentile(95U), percentile(99U), samples.back(), mCoverage.Calls[index]);
         samples.clear();
     }
+    mCoverage = {};
 }
 
 std::optional<Oot3dVulkanGpuTimings>
@@ -362,6 +364,7 @@ Oot3dVulkanGpuProfiler::BeginFrame(
 
     auto& frame = mFrames[slot];
     if (!reportPassTimings) {
+        mCoverage = {};
         for (auto& samples : mPassSamples) samples.clear();
     }
     if (!mTimingFrame) {
@@ -370,40 +373,58 @@ Oot3dVulkanGpuProfiler::BeginFrame(
     }
     std::optional<Oot3dVulkanGpuTimings> result;
     if (frame.Pending) {
-        Oot3dVulkanGpuTimings timings;
-        bool anyTiming = false;
-        const bool profilePasses = reportPassTimings && frame.ReportPassTimings;
-        bool profileFrame = false;
-        for (size_t index = 0; index < Extension::kGpuProfileScopeCount; ++index) {
-            const auto scope =
-                static_cast<Extension::GpuProfileScope>(index);
-            if (!frame.Plan.Written(scope)) {
-                continue;
+        // This slot has passed its fence. Read only the contiguous written prefix,
+        // with no WAIT_BIT and a single driver call regardless of pass count.
+        std::array<uint64_t, Extension::kGpuProfileQueriesPerFrame> ticks;
+        const auto count = frame.Plan.QueryCount();
+        if (vkGetQueryPoolResults(mDevice, mPool, slot * Extension::kGpuProfileQueriesPerFrame,
+                                  count, count * sizeof(uint64_t), ticks.data(), sizeof(uint64_t),
+                                  VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+            const auto totals = frame.Plan.Measure({ticks.data(), count}, mTimestampMask);
+            const auto ms = mNanosecondsPerTick / 1'000'000.0;
+            const bool report = reportPassTimings && frame.ReportPassTimings;
+            Oot3dVulkanGpuTimings timings{};
+            for (size_t i = 0; i < totals.Calls.size(); ++i) {
+                if (!totals.Calls[i] || (i && frame.Plan.Dropped())) continue;
+                const double elapsed = totals.Ticks[i] * ms;
+                StoreTiming(timings, static_cast<Extension::GpuProfileScope>(i), elapsed);
+                if (report) {
+                    mPassSamples[i].push_back(elapsed);
+                    mCoverage.Calls[i] += totals.Calls[i];
+                }
             }
-            const auto milliseconds =
-                ReadMilliseconds(slot, scope);
-            if (milliseconds.has_value()) {
-                StoreTiming(timings, scope, *milliseconds);
-                anyTiming = true;
-                if (scope == Extension::GpuProfileScope::Frame) profileFrame = profilePasses;
-                if (profileFrame) mPassSamples[index].push_back(*milliseconds);
-            }
-        }
-        if (anyTiming) {
             result = timings;
+            if (report) {
+                mCoverage.Dropped += frame.Plan.Dropped();
+                mCoverage.Readbacks += frame.Readbacks;
+                mCoverage.ReadbackWaitMs += frame.ReadbackWaitMs;
+                if (frame.SamplePasses && !frame.Plan.Dropped()) {
+                    ++mCoverage.Frames;
+                    mCoverage.Covered += totals.Covered * ms;
+                    mCoverage.Uncovered += (totals.Ticks[0] - totals.Covered) * ms;
+                    mCoverage.Overlap += totals.Overlap * ms;
+                }
+                RecordPassWindow(frame.FrameIndex);
+            }
+            if (mGapTrace) TraceFrameGap(ticks.data());
         }
-        if (profileFrame) RecordPassWindow(frame.FrameIndex);
-        if (mGapTrace && frame.Plan.Written(Extension::GpuProfileScope::Frame)) TraceFrameGap(slot);
         if (mTimelinePool != VK_NULL_HANDLE) ReadTimeline(slot);
     }
 
-    frame = {};
+    frame.Plan.Reset();
+    frame.TimelineLabels.clear();
+    frame.Pending = false;
+    frame.Readbacks = 0;
+    frame.ReadbackWaitMs = 0;
+    // Keep frame percentiles at full cadence. Sample expensive pass timestamps
+    // at a stride coprime to the usual 2/3/4-frame patterns in HUD mode.
+    frame.SamplePasses = mDetailed || frameIndex % 7U == 0;
     frame.FrameIndex = frameIndex;
     frame.ReportPassTimings = reportPassTimings;
     vkCmdResetQueryPool(
         commandBuffer, mPool,
         slot * Extension::kGpuProfileQueriesPerFrame,
-        Extension::kGpuProfileQueriesPerFrame);
+        frame.SamplePasses ? Extension::kGpuProfileQueriesPerFrame : 2U);
     if (mTimelinePool != VK_NULL_HANDLE) {
         vkCmdResetQueryPool(commandBuffer, mTimelinePool, slot * kTimelineMarksPerFrame,
                             kTimelineMarksPerFrame);
@@ -442,6 +463,7 @@ void Oot3dVulkanGpuProfiler::BeginScope(
     if (mPool == VK_NULL_HANDLE || slot >= kFramesInFlight ||
         commandBuffer == VK_NULL_HANDLE ||
         !mTimingFrame ||
+        (!mFrames[slot].SamplePasses && scope != Extension::GpuProfileScope::Frame) ||
         !mFrames[slot].Plan.Begin(scope)) {
         return;
     }
@@ -453,7 +475,8 @@ void Oot3dVulkanGpuProfiler::BeginScope(
 void Oot3dVulkanGpuProfiler::EndScope(
     uint32_t slot, Extension::GpuProfileScope scope,
     VkCommandBuffer commandBuffer) {
-    if (static_cast<size_t>(scope) < Extension::kGpuProfileScopeCount) {
+    if (static_cast<size_t>(scope) < Extension::kGpuProfileScopeCount &&
+        (!mTimingFrame || (slot < kFramesInFlight && mFrames[slot].Plan.Open(scope)))) {
         Mark(slot, kScopeEndLabels[static_cast<size_t>(scope)], commandBuffer);
     }
     if (mPool == VK_NULL_HANDLE || slot >= kFramesInFlight ||

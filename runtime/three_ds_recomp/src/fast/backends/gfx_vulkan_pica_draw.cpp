@@ -937,17 +937,26 @@ bool GfxRenderingAPIVulkan::PreparePicaSequenceDraw(
     }
 }
 
-bool GfxRenderingAPIVulkan::SubmitPicaDraw(
-    const GfxNativePicaDrawView& draw, std::string* error) {
-    return RecordWorldDraw(draw, error, false);
-}
-
-bool GfxRenderingAPIVulkan::SubmitOpaqueWorld(const GfxNativePicaDrawView& draw, std::string* error) {
+static bool NativeGeometryEnabled() {
     static const bool enabled = [] {
         const char* setting = std::getenv("TRIAEVUM_HNR_WORLD");
         return !setting || std::string_view(setting) != "0";
     }();
-    return RecordWorldDraw(draw, error, enabled);
+    return enabled;
+}
+
+bool GfxRenderingAPIVulkan::SubmitPicaDraw(
+    const GfxNativePicaDrawView& draw, std::string* error) {
+    // Only the live stream encoder is shared. The original draw still owns
+    // shader, skinning, order, blending, stencil and framebuffer dependencies.
+    // The stricter replacement-material contract stays in SubmitOrdered.
+    const bool geometry = NativeGeometryEnabled() && draw.FragmentOperationMode == 0 &&
+                          draw.Composition.Layer != Renderer3ds::PicaCompositionLayer::Unknown;
+    return RecordWorldDraw(draw, error, geometry);
+}
+
+bool GfxRenderingAPIVulkan::SubmitOpaqueWorld(const GfxNativePicaDrawView& draw, std::string* error) {
+    return RecordWorldDraw(draw, error, NativeGeometryEnabled());
 }
 
 bool GfxRenderingAPIVulkan::RecordWorldDraw(
@@ -4528,6 +4537,7 @@ void GfxRenderingAPIVulkan::TryRenderWorldDebugLines(NativePicaRenderTarget& tar
                                 2.0F * mTemporalJitterPixels[1] / static_cast<float>(target.Height) }
         : std::array<float, 2>{};
     BeginNativePicaRenderPass(target);
+    mNriPicaPipelineBridge.InvalidateDrawState();
     const bool drawn = mWorldDebugLinePass.Draw(
         mCommandBuffers[mCurrentFrame], mCurrentFrame, mFrameCounter, target.Width, target.Height, *lines,
         perspective->WorldToClip, jitterNdc, mFramePicaAttachmentRequirements);
@@ -4618,6 +4628,7 @@ bool GfxRenderingAPIVulkan::TryRenderInteractiveGrass(
         Extension::GrassStageTimer drawTimer(Extension::GrassStage::Draw);
         if (Extension::GrassStageProfileEnabled())
             mGpuProfiler.BeginScope(mCurrentFrame, Extension::GpuProfileScope::GrassBlades, mCommandBuffers[mCurrentFrame]);
+        mNriPicaPipelineBridge.InvalidateDrawState();
         executed = mInteractiveGrassPass.DrawPrepared(
             mCommandBuffers[mCurrentFrame],
             target.Width, target.Height,

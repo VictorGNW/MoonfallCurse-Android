@@ -61,7 +61,12 @@ struct NriPicaDisplayCopyDesc {
 // maps through the region's native translation onto a fractional position inside
 // the capture, so internal-or-higher density is kept per axis even for
 // anisotropic or non-integral source scales.
+// A split is exactly two adjacent, disjoint writes to the same destination.
+// Only the first transitions from undefined, only the second makes it readable.
+enum class CopyRegionPhase { Standalone, FirstStrip, LastStrip };
+
 struct NriPicaDisplayCopyRegionDesc {
+    CopyRegionPhase Phase = CopyRegionPhase::Standalone;
     uint32_t FrameIndex = 0;
     uint64_t FrameId = 0;
     VkImage SourceImage = VK_NULL_HANDLE;

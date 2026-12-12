@@ -295,6 +295,16 @@ bool GfxRenderingAPIVulkan::BuildGpuTextureCopyDerivation(
     derivation.DeclaredHeight = texture.Height;
     derivation.ImageWidth = imageWidth;
     derivation.ImageHeight = imageHeight;
+    derivation.BaseRect = {0, 0, imageWidth, imageHeight};
+    if (!derivation.CoversDeclaredLayout && derivation.Groups.size() == 1 &&
+        derivation.Groups.front().Regions.size() == 1) {
+        const auto& r = derivation.Groups.front().Regions.front();
+        const auto base = GpuCopyBaseRect(texture.Width, texture.Height,
+            {r.DestinationX, r.DestinationY, r.Width, r.Height});
+        derivation.SplitFill = base.Width != texture.Width || base.Height != texture.Height;
+        derivation.BaseRect = {base.X * densityX, base.Y * densityY,
+                               base.Width * densityX, base.Height * densityY};
+    }
     return true;
 }
 
@@ -319,10 +329,11 @@ bool GfxRenderingAPIVulkan::RecordGpuTextureCopyBaseFill(
     desc.DestinationWidth = record.Width;
     desc.DestinationHeight = record.Height;
     desc.DestinationInitialized = false;
-    desc.DestinationX = 0U;
-    desc.DestinationY = 0U;
-    desc.Width = record.Width;
-    desc.Height = record.Height;
+    desc.DestinationX = derivation.BaseRect.X;
+    desc.DestinationY = derivation.BaseRect.Y;
+    desc.Width = derivation.BaseRect.Width;
+    desc.Height = derivation.BaseRect.Height;
+    if (derivation.SplitFill) desc.Phase = Extension::CopyRegionPhase::FirstStrip;
     desc.NativeDeltaX = 0;
     desc.NativeDeltaY = 0;
     desc.DensityX = derivation.DensityX;
@@ -392,9 +403,14 @@ bool GfxRenderingAPIVulkan::RecordGpuTextureCopyDerivation(
             desc.SourceNativeWidth = surface.SourceWidth;
             desc.SourceNativeHeight = surface.SourceHeight;
             desc.NativeFormat = surface.SourceFormat;
+            if (derivation.SplitFill) desc.Phase = Extension::CopyRegionPhase::LastStrip;
             if (!mNriPicaTextureCopyDerivePass.ExecuteRegion(desc)) {
                 throw std::runtime_error(
                     "raw PICA copy derivation dispatch was refused");
+            }
+            if (derivation.SplitFill) {
+                ++mGpuTextureCopySamplerCost.SplitFills;
+                mGpuTextureCopySamplerCost.SkippedFillPixels += uint64_t{desc.Width} * desc.Height;
             }
             ++regions;
         }
@@ -614,8 +630,11 @@ void GfxRenderingAPIVulkan::FlushGpuTextureCopyPrefix() {
     mBreadcrumbs.Record(command, "materialization_prefix_end");
     RequireCopyVk(vkEndCommandBuffer(command), "end materialization prefix");
     RequireCopyVk(vkResetFences(mDevice, 1, &mRawCopyFence), "reset materialization fence");
+    const auto waitStart = std::chrono::steady_clock::now();
     SubmitFrameCommandBuffer(command, mRawCopyFence);
     const VkResult prefixWait = vkWaitForFences(mDevice, 1, &mRawCopyFence, VK_TRUE, UINT64_MAX);
+    mGpuProfiler.RecordReadbackWait(mCurrentFrame, std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - waitStart).count());
     ReportDeviceLoss(prefixWait, "wait materialization fence");
     RequireCopyVk(prefixWait, "wait materialization fence");
     ++mRawCopyTiming.PrefixWaits;
@@ -1019,6 +1038,8 @@ bool GfxRenderingAPIVulkan::CaptureGpuTextureCopySource(
     // to native bytes first.
     const Extension::PicaDisplayTransferPlan plan{
         width, height, width, height, 1U, 1U, 0U};
+    mGpuProfiler.BeginScope(mCurrentFrame, Extension::GpuProfileScope::TextureCapture,
+                            mCommandBuffers[mCurrentFrame]);
     const bool capturedOk = mNriPicaTextureCopyCapturePass.Execute(
         {mCurrentFrame,
          mFrameCounter,
@@ -1028,6 +1049,8 @@ bool GfxRenderingAPIVulkan::CaptureGpuTextureCopySource(
          plan,
          source.ShaderRead,
          false});
+    mGpuProfiler.EndScope(mCurrentFrame, Extension::GpuProfileScope::TextureCapture,
+                          mCommandBuffers[mCurrentFrame]);
     if (!capturedOk) {
         mNriInterop.DestroyOwnedTexture(captured.Image);
         return false;
@@ -1952,8 +1975,11 @@ bool GfxRenderingAPIVulkan::SubmitNativePicaTextureCopy(
         RequireCopyVk(vkEndCommandBuffer(command), "end raw-copy prefix");
         // This prefix may already contain presentation writes.
         RequireCopyVk(vkResetFences(mDevice, 1, &mRawCopyFence), "reset raw-copy fence");
+        const auto waitStart = std::chrono::steady_clock::now();
         SubmitFrameCommandBuffer(command, mRawCopyFence);
         const VkResult prefixWait = vkWaitForFences(mDevice, 1, &mRawCopyFence, VK_TRUE, UINT64_MAX);
+        mGpuProfiler.RecordReadbackWait(mCurrentFrame, std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - waitStart).count());
         ReportDeviceLoss(prefixWait, "wait raw-copy fence");
         RequireCopyVk(prefixWait, "wait raw-copy fence");
         ++mRawCopyTiming.PrefixWaits;

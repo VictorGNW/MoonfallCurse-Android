@@ -465,6 +465,7 @@ bool NriPicaDisplayCopyPass::ExecuteRegion(
     };
     seed(sourceKey, ResourceAccess::ShaderRead);
     seed(destinationKey,
+         desc.Phase == CopyRegionPhase::LastStrip ? ResourceAccess::ComputeWrite :
          desc.DestinationInitialized ? ResourceAccess::ShaderRead
                                      : ResourceAccess::Undefined);
 
@@ -478,7 +479,9 @@ bool NriPicaDisplayCopyPass::ExecuteRegion(
         {desc.SourceImage, toCompute[0], 0, 1},
         {desc.DestinationImage, toCompute[1], 0, 1},
     }};
-    if (!NriInteropAccess::CmdTextureBarriers(
+    // Both sources already have shader-read visibility. The two disjoint
+    // writes need no intermediate layout change or write-after-write barrier.
+    if (desc.Phase != CopyRegionPhase::LastStrip && !NriInteropAccess::CmdTextureBarriers(
             *mImpl->Interop, desc.FrameIndex, toComputeDescs.data(),
             static_cast<uint32_t>(toComputeDescs.size()))) {
         return false;
@@ -535,6 +538,10 @@ bool NriPicaDisplayCopyPass::ExecuteRegion(
     };
     mImpl->Core->CmdDispatch(*command, dispatch);
 
+    if (desc.Phase == CopyRegionPhase::FirstStrip) {
+        mImpl->LastBarrierCount = 2U;
+        return true;
+    }
     const std::array<ResourceTransition, 2> fromCompute{{
         mImpl->States.PlanTransition(sourceKey,
                                      {ResourceAccess::ShaderRead, 0}),
@@ -552,7 +559,7 @@ bool NriPicaDisplayCopyPass::ExecuteRegion(
     }
     for (const auto& transition : fromCompute)
         mImpl->States.Commit(transition);
-    mImpl->LastBarrierCount = 4U;
+    mImpl->LastBarrierCount = desc.Phase == CopyRegionPhase::LastStrip ? 2U : 4U;
     return true;
 #endif
 }

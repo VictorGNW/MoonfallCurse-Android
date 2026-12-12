@@ -1841,6 +1841,8 @@ public:
         uint64_t FallbackMipChain = 0;
         uint64_t Regions = 0;
         uint64_t ProducerRestores = 0;
+        uint64_t SplitFills = 0;
+        uint64_t SkippedFillPixels = 0;
         double ResolveSeconds = 0.0;
         double BindSeconds = 0.0;
         // Image pool (captures and derived images): time spent obtaining an
@@ -1921,6 +1923,8 @@ public:
         // Every texel of the declared layout is owned by a producer, so the
         // sampled image carries no CPU-owned pixel.
         bool CoversDeclaredLayout = false;
+        GpuCopyCoverRect BaseRect{};
+        bool SplitFill = false;
         // Bounding rectangle of every owned region in declared native texels.
         uint32_t OwnedX0 = 0;
         uint32_t OwnedY0 = 0;

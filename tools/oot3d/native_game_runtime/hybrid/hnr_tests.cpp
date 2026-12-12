@@ -202,7 +202,20 @@ int main() {
         assert(!mesh.CanEncode());
         mesh.Indexed = false;
         assert(mesh.CanEncode());
+        unsigned calls = 0;
+        mesh.ForEachRun([&](auto run) { ++calls; assert(run.size() == 2); });
+        assert(calls == 1);
         streams[1].Binding = 2;
+        assert(mesh.CanEncode());
+        calls = 0;
+        mesh.ForEachRun([&](auto run) {
+            assert(run.size() == 1 && run.front().Binding == calls * 2);
+            ++calls;
+        });
+        assert(calls == 2);
+        streams[1].Binding = 16;
+        assert(!mesh.CanEncode());
+        streams[1].Binding = 0;
         assert(!mesh.CanEncode());
         streams[1].Binding = 1;
         streams[1].Offset = UINT64_MAX;

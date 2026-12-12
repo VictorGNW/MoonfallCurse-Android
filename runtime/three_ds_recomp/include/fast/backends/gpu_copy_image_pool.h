@@ -180,11 +180,29 @@ struct GpuCopyCoverRect {
     uint32_t Height = 0;
 };
 
+// Only a single edge-aligned strip has a rectangular complement. All other
+// cases retain the full base pass, including holes and overlapping producers.
+inline GpuCopyCoverRect GpuCopyBaseRect(uint32_t w, uint32_t h, GpuCopyCoverRect r) {
+    if (r.Width && r.Width < w && r.Y == 0 && r.Height == h) {
+        if (r.X == 0) return {r.Width, 0, w - r.Width, h};
+        if (r.X == w - r.Width) return {0, 0, w - r.Width, h};
+    }
+    if (r.Height && r.Height < h && r.X == 0 && r.Width == w) {
+        if (r.Y == 0) return {0, r.Height, w, h - r.Height};
+        if (r.Y == h - r.Height) return {0, 0, w, h - r.Height};
+    }
+    return {0, 0, w, h};
+}
+
 inline bool GpuCopyRectsCoverExactly(uint32_t width, uint32_t height,
                                      const std::vector<GpuCopyCoverRect>& rects) {
     if (width == 0U || height == 0U) return false;
     const uint64_t texels = uint64_t{width} * height;
     if (texels > (16ULL << 20)) return false;  // not worth proving; allocate fresh
+    if (rects.size() == 1) {
+        const auto& r = rects.front();
+        return !r.X && !r.Y && r.Width >= width && r.Height >= height;
+    }
     std::vector<bool> covered(static_cast<size_t>(texels), false);
     uint64_t count = 0;
     for (const auto& rect : rects) {

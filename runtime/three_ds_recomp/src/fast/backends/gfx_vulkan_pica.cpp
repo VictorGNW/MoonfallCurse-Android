@@ -1768,6 +1768,7 @@ bool GfxRenderingAPIVulkan::BeginNativePicaRenderPass(
             mCurrentFrame, Extension::GpuProfileScope::ToonRaster,
             mCommandBuffers[mCurrentFrame]);
     }
+    mNriPicaPipelineBridge.InvalidateDrawState();
     mNativePicaRenderPassActive = true;
     mActiveNativePicaRenderTarget = &target;
     mActiveNativePicaAttachments = attachments;

@@ -467,10 +467,8 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
         // it for that consumer. Presentation keeps the swapchain target.
         const bool copyBoundary = copyOutput != nullptr;
         VkCommandBuffer command = mCommandBuffers[mCurrentFrame];
-        VkDescriptorSet descriptor = VK_NULL_HANDLE;
         if (!copyBoundary) {
             CreateNativePicaScanoutPipeline();
-            descriptor = AllocateNativePicaScanoutDescriptorSet();
         }
         const bool alphaOverlay = !copyBoundary &&
             transfer.PresentationMode ==
@@ -3897,21 +3895,6 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
             imageInfos[slot].imageView =
                 reinterpret_cast<VkImageView>(binding->NativeView);
         }
-        std::array<VkWriteDescriptorSet, 11> descriptorWrites{};
-        for (uint32_t binding = 0; binding < descriptorWrites.size(); ++binding) {
-            descriptorWrites[binding] = {
-                VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            descriptorWrites[binding].dstSet = descriptor;
-            descriptorWrites[binding].dstBinding = binding;
-            descriptorWrites[binding].descriptorCount = 1;
-            descriptorWrites[binding].descriptorType =
-                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            descriptorWrites[binding].pImageInfo = &imageInfos[binding];
-        }
-        vkUpdateDescriptorSets(mDevice,
-                               static_cast<uint32_t>(descriptorWrites.size()),
-                               descriptorWrites.data(), 0, nullptr);
-
         // The display is fitted into the presentation picture (the aspect
         // ratio's letterbox, centred in the swapchain); the scanout clear
         // paints the bars around it with the clear colour.
@@ -4014,6 +3997,23 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
                 true, mNriPicaScanoutPass.PipelineOwnedByNri(),
                 mNriPicaScanoutPass.DescriptorsOwnedByNri(), true);
         } else {
+            // NRI supplies its own set on success. Allocate the compatibility
+            // set only for commands that actually bind it.
+            const auto descriptor = AllocateNativePicaScanoutDescriptorSet();
+            std::array<VkWriteDescriptorSet, 11> descriptorWrites{};
+            for (uint32_t binding = 0; binding < descriptorWrites.size(); ++binding) {
+                descriptorWrites[binding] = {
+                    VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                descriptorWrites[binding].dstSet = descriptor;
+                descriptorWrites[binding].dstBinding = binding;
+                descriptorWrites[binding].descriptorCount = 1;
+                descriptorWrites[binding].descriptorType =
+                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                descriptorWrites[binding].pImageInfo = &imageInfos[binding];
+            }
+            vkUpdateDescriptorSets(mDevice,
+                                   static_cast<uint32_t>(descriptorWrites.size()),
+                                   descriptorWrites.data(), 0, nullptr);
             if (alphaOverlay) {
                 VkRenderPassBeginInfo begin{
                     VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
