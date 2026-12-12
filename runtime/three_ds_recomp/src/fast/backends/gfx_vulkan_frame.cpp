@@ -906,6 +906,8 @@ void GfxRenderingAPIVulkan::StartFrame() {
     frame.UniformBytesUsed = 0;
     frame.SurfaceLightingUniformOffset.reset();
     frame.BalancedSurfaceUniforms.Reset();
+    frame.RecentVertex.Reset();
+    frame.RecentFragment.Reset();
     CheckVk(vkResetDescriptorPool(mDevice, frame.DescriptorPool, 0), "vkResetDescriptorPool");
     frame.TextureDescriptorSets.clear();
     CheckVk(vkResetFences(mDevice, 1, &mInFlightFences[mCurrentFrame]), "vkResetFences");

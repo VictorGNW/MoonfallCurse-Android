@@ -3,6 +3,9 @@
 #include <vulkan/vulkan.h>
 #include <cstdint>
 #include <optional>
+#include <array>
+#include <span>
+#include <cstring>
 
 namespace Fast::Renderer3ds {
 
@@ -41,4 +44,30 @@ inline bool TrimVertexArena(uint64_t capacity, uint64_t used, uint32_t& idle) {
 inline bool FitsUpload(uint64_t capacity, uint64_t offset, uint64_t bytes) {
     return offset <= capacity && bytes <= capacity - offset;
 }
+
+// Keep one CPU copy per binding and slot. A coherent upload heap may be
+// write-combined, so never read mapped GPU memory to compare a new draw.
+// Mask represents the Android gradient word patched after the upload.
+template<size_t Capacity>
+struct RecentUniform {
+    std::array<uint8_t, Capacity> Bytes{};
+    uint64_t Offset = 0;
+    size_t Size = 0;
+    uint32_t Mask = 0;
+
+    void Reset() { Size = 0; }
+
+    void Remember(uint64_t offset, std::span<const uint8_t> bytes, uint32_t mask = 0) {
+        Size = bytes.size() <= Capacity ? bytes.size() : 0;
+        if (Size) std::memcpy(Bytes.data(), bytes.data(), Size);
+        Offset = offset;
+        Mask = mask;
+    }
+
+    bool Matches(uint64_t used, std::span<const uint8_t> bytes, uint32_t mask = 0) const {
+        return Size && Size == bytes.size() && Mask == mask && FitsUpload(used, Offset, Size) &&
+               std::memcmp(Bytes.data(), bytes.data(), Size) == 0;
+    }
+};
+
 } // namespace Fast::Renderer3ds

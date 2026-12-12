@@ -10,6 +10,8 @@
 #include <functional>
 #include <memory>
 #include "fast/backends/gpu_copy_image_pool.h"
+#include "fast/renderer3ds/mobile_memory.h"
+#include "fast/extension/pica_uniform_layout.h"
 #include "fast/renderer/spirv_cache.h"
 #include "fast/renderer3ds/pica_shader_module_identity.h"
 #include "fast/renderer3ds/pica_temporal_history.h"
@@ -517,6 +519,8 @@ public:
     struct FrameResources {
         BufferAllocation VertexBuffer;
         BufferAllocation UniformBuffer;
+        Renderer3ds::RecentUniform<Extension::kPicaPackedVertexUniformSize> RecentVertex;
+        Renderer3ds::RecentUniform<Extension::kPicaPackedFragmentUniformSize> RecentFragment;
         VkDeviceSize VertexBytesUsed = 0;
         uint32_t VertexQuietFrames = 0;
         VkDeviceSize UniformBytesUsed = 0;

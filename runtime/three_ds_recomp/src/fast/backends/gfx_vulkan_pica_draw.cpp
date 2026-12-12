@@ -2935,8 +2935,15 @@ bool GfxRenderingAPIVulkan::RecordWorldDraw(
             frame.UniformBytesUsed = offset + bytes.size();
             return offset;
         };
-        const VkDeviceSize vertexUniformOffset =
-            uploadUniform(draw.VertexUniformBytes);
+        // Extended UI patches both vertex blocks later. Give these draws
+        // private ranges so they cannot modify an earlier recorded draw.
+        const bool shareVertex = mMobileUma && draw.UiFrameExtensionY <= 1.0F;
+        const bool reuseVertex = shareVertex && frame.RecentVertex.Matches(
+            frame.UniformBytesUsed, draw.VertexUniformBytes);
+        const VkDeviceSize vertexUniformOffset = reuseVertex
+            ? frame.RecentVertex.Offset : uploadUniform(draw.VertexUniformBytes);
+        if (reuseVertex) mSharedUniformBytes += draw.VertexUniformBytes.size();
+        else if (shareVertex) frame.RecentVertex.Remember(vertexUniformOffset, draw.VertexUniformBytes);
         const VkDeviceSize previousVertexUniformOffset =
             sameVertexUniform ? vertexUniformOffset : uploadUniform(previousVertexUniformBytes);
         if (sameVertexUniform) mSharedUniformBytes += draw.VertexUniformBytes.size();
@@ -2958,10 +2965,17 @@ bool GfxRenderingAPIVulkan::RecordWorldDraw(
             }
             return offset;
         };
+        const bool reuseFragment = mMobileUma && frame.RecentFragment.Matches(
+            frame.UniformBytesUsed, draw.FragmentUniformBytes, gradientTextureMask);
+        const VkDeviceSize fragmentUniformOffset = reuseFragment
+            ? frame.RecentFragment.Offset : uploadFragmentUniform(draw.FragmentUniformBytes);
+        if (reuseFragment) mSharedUniformBytes += draw.FragmentUniformBytes.size();
+        else if (mMobileUma)
+            frame.RecentFragment.Remember(fragmentUniformOffset, draw.FragmentUniformBytes, gradientTextureMask);
 #else
         const auto& uploadFragmentUniform = uploadUniform;
-#endif
         const VkDeviceSize fragmentUniformOffset = uploadFragmentUniform(draw.FragmentUniformBytes);
+#endif
         const VkDeviceSize directionalShadowUniformOffset = uniformShadow
             ? uploadFragmentUniform(std::span<const uint8_t>(
                 reinterpret_cast<const uint8_t*>(&directionalShadowUniforms),

@@ -36,7 +36,7 @@ enum class GpuProfileScope : uint8_t {
 inline constexpr size_t kGpuProfileScopeCount =
     static_cast<size_t>(GpuProfileScope::Count);
 // Compact pairs in recording order. The first pair belongs to the frame.
-inline constexpr uint32_t kGpuProfileIntervals = 128;
+inline constexpr uint32_t kGpuProfileIntervals = 256;
 inline constexpr uint32_t kGpuProfileQueriesPerFrame = 2 * kGpuProfileIntervals;
 
 struct GpuProfileTotals {

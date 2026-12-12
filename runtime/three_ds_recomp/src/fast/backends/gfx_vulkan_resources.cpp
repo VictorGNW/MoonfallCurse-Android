@@ -30,6 +30,8 @@ void GfxRenderingAPIVulkan::EnsureFrameUniformCapacity(
     frame.UniformBytesUsed = 0;
     frame.SurfaceLightingUniformOffset.reset();
     frame.BalancedSurfaceUniforms.Reset();
+    frame.RecentVertex.Reset();
+    frame.RecentFragment.Reset();
     // Legacy descriptor keys contain textures, not the implicit uniform buffer.
     // Existing sets stay alive in the frame pool; new draws need fresh bindings.
     frame.TextureDescriptorSets.clear();
