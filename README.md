@@ -1,47 +1,39 @@
-# MM3D-Android
+# Moonfall Curse Android
 
-MM3D-Android is an experimental native Android recompilation of **The Legend of Zelda: Majora's Mask 3D**. The port uses the [TriAevum runtime](https://github.com/coccofresco/TriAevum), with the translated Nintendo 3DS code compiled ahead of time for ARM64. On Android, SDL2 handles the window and input, and NRI runs the renderer on Vulkan.
+Port experimental de **The Legend of Zelda: Majora’s Mask 3D** para Android, baseado no [TriAevum](https://github.com/coccofresco/TriAevum). O jogo usa código recompilado antecipadamente para ARM64, SDL2 para janela e entrada, controles de toque e renderização Vulkan via NRI.
 
-## Current status
+[Baixar versões publicadas](https://github.com/VictorGNW/MoonfallCurse-Android/releases) · [Guia de compilação](ports/android/MM3D.md) · [Documentação da principal](https://github.com/VictorGNW/MoonfallCurse-Android/blob/MM3D-Android/docs/INDEX.md) · [Relatar problema](https://github.com/VictorGNW/MoonfallCurse-Android/issues)
 
-- **MM3D-Android** uses the Moonfall Curse build profile (`mc`, `org.triaevum.moonfallcurse`). It targets ARM64 phones running Android 10 (API 29) or later with a compatible Vulkan driver. The app contains the Forge installer and an editable touch overlay derived from Azahar.
-- The latest public APK is [0.5.0-alpha.2](https://github.com/VictorGNW/MoonfallCurse-Android/releases/tag/v0.5.0-alpha.2). The [consolidated Android candidate](https://github.com/VictorGNW/MoonfallCurse-Android/pull/10) adds shader-cache and Vulkan recovery changes, the revised mobile graphics preset, SGSR Edge Direction, BCn-to-ASTC texture transcoding, and Turnip support for compatible Adreno devices. See the [changelog](CHANGELOG.md).
-- The consolidated candidate passed the Android APK audit with the published signing certificate. On-device validation of that build is pending, including Forge installation, first frame, app resume, and the Turnip test variant.
-- A brief gameplay test reached in-game play on a Motorola Edge 60 with a Mali-G615 MC2 using a decrypted USA v1.1 dump on the [earlier MM3D-Mobile prototype](https://github.com/VictorGNW/MM3D-Mobile/tree/46caf82a3014661b9407aa38aa4e57cb2bcda71e). USA v1.1 support for the current Forge package is tracked separately in [PR #2](https://github.com/VictorGNW/MoonfallCurse-Android/pull/2).
+## Instalação
 
-## Build and test
+1. Para o caminho moderno, use **Android 10 ou superior**, sistema **ARM64** e driver **Vulkan 1.2+** com suporte à apresentação na tela. A versão da API sozinha não garante compatibilidade.
+2. Escolha um APK nas Releases e confira as notas daquela versão. Para atualizar, preserve os dados do aplicativo e confira pacote, certificado e código de versão. Se o Android recusar a atualização, guarde o erro antes de tentar outra instalação.
+3. Abra **Moonfall Curse** e selecione no Forge uma imagem de cartucho descriptografada da sua própria cópia. A preparação inicial pode demorar. O APK não inclui o jogo.
 
-Follow the [MM3D Android build guide](ports/android/MM3D.md) for the Moonfall Curse inputs, build command and device checks. Forge's current MM3D recipe expects a matching decrypted **EUR** cartridge dump from your own copy. See the [supported revision catalog](titles/mm3d/forge/supported_revisions.json) and the [Android release guide](docs/TRIAEVUM_ANDROID_RELEASE.md) for package and signing details.
+O [catálogo da principal](https://github.com/VictorGNW/MoonfallCurse-Android/blob/MM3D-Android/titles/mm3d/forge/supported_revisions.json) identifica a revisão **EUR**. A receita **USA v1.1** exige uma build que a inclua. Não basta renomear a imagem ou escolher outro idioma.
 
-When reporting an issue, include the APK or commit version, phone model, Android version, GPU, reproduction steps and the relevant diagnostics. The build guide shows how to collect logs with ADB.
+## Qual versão estou usando?
 
-## Samsung Xclipse 540 installer test
+| Origem | O que conferir |
+|---|---|
+| [Releases](https://github.com/VictorGNW/MoonfallCurse-Android/releases) | As notas, o APK e o hash da mesma publicação. O nome da tag pode diferir da versão exibida pelo aplicativo. |
+| [Actions](https://github.com/VictorGNW/MoonfallCurse-Android/actions/workflows/android-apk-artifact.yml) | O campo `source_commit` de `BUILD_INFO.txt` identifica o código compilado. O workflow pode apontar para um commit anterior. |
+| Checkout local | Veja [os dados do produto](titles/mm3d/android.json) e o commit. O pacote Android é `org.triaevum.moonfallcurse`, variante `mc`. |
 
-Forge leaves **Prepare known shaders before playing** unchecked by default on new
-installs. This optional step creates Vulkan pipelines in the installer process
-and can increase memory pressure. Existing preferences are kept, so uncheck it
-manually if you previously enabled it. Skipping this step can increase stutter
-during the first play session.
+## O que está em desenvolvimento
 
-This mitigation is awaiting device validation. On a Samsung SM-A566E with
-Xclipse 540, install from your own decrypted dump with the option unchecked,
-then launch the game and check whether it reaches the first rendered frame.
-If installation or launch fails, reopen the app and export Diagnostics with the
-Forge log. Include the APK version, whether shader preparation was enabled, and
-the last observed Forge stage. If ADB is available, collect the native crash
-message with `adb logcat -b crash -d`.
+Na principal `MM3D-Android`, a captura e a interpolação visual compartilham até duas threads auxiliares. A simulação continua separada da apresentação. O renderizador híbrido permite investigar os desenhos da cena e ainda usa PICA para desenhar o jogo. As mudanças no cache e na preparação de shaders precisam de medições com a mesma cena e o mesmo driver.
 
-## Credits and licensing
+As opções de Turnip, SGSR Edge Direction, transcodificação de texturas e presets variam entre builds. Consulte o [estado por revisão](https://github.com/VictorGNW/MoonfallCurse-Android/blob/MM3D-Android/docs/DEVELOPMENT_STATUS.md) antes de comparar resultados. Vulkan 1.1 continua em avaliação separada.
 
-Thanks to the [TriAevum](https://github.com/coccofresco/TriAevum) contributors, the [MM3D-PC](https://github.com/Volpe34/MM3D-PC) project that provided the basis for MM3D-Mobile, and the [Azahar](https://github.com/azahar-emu/azahar) contributors whose overlay is used by the Android app. See the [third-party notices](THIRD_PARTY_NOTICES.md) and [license scope](LICENSE_SCOPE.md) for component credits and terms.
+## Diagnóstico e contribuição
 
-Majora's Mask 3D and its game assets belong to their respective rights holders. This is an unofficial fan project. Use your own dump and keep ROM images, extracted game data, keys and locally generated title files private.
+Ao abrir uma issue, informe versão ou SHA, aparelho, Android, GPU, driver, resolução interna, preset e modo de interpolação. Para travamentos, diga se a pausa se repete na segunda execução. Anexe o diagnóstico TriAevum após remover dados pessoais. Mantenha ROMs, saves, chaves e arquivos gerados do jogo em privado.
 
-## Android documentation and development
+Para compilar, consulte o [guia do Moonfall Curse](ports/android/MM3D.md) e o [processo de assinatura](docs/TRIAEVUM_ANDROID_RELEASE.md). A árvore pública sozinha não contém todos os insumos do APK completo.
 
-See the [documentation index](docs/INDEX.md) for Android builds, Vulkan
-compatibility, performance investigations and upstream tracking. Follow the
-[development instructions](AGENTS.md) when working on this repository.
+## Créditos e licenças
 
-Consult the [device test status](ports/android/ANDROID_TEST_STATUS.md) for
-feature validation and compatibility reports.
+O projeto usa o [TriAevum](https://github.com/coccofresco/TriAevum) e o overlay de toque do [Azahar](https://github.com/azahar-emu/azahar). O [MM3D-PC](https://github.com/Volpe34/MM3D-PC) serviu de base para o protótipo MM3D-Mobile. Consulte os [avisos de terceiros](THIRD_PARTY_NOTICES.md) e o [escopo das licenças](LICENSE_SCOPE.md).
+
+Moonfall Curse é um projeto de fãs não oficial. Majora’s Mask 3D e seus assets pertencem aos respectivos titulares. Mantenha ROMs, dados extraídos do jogo, chaves e arquivos de título gerados localmente em privado.

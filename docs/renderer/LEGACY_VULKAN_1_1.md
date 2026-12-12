@@ -1,6 +1,17 @@
-# Renderizador híbrido no Android e Vulkan 1.1
+# Vulkan 1.1 e renderização híbrida
 
-A migração começa pelos objetos opacos do cenário. A proposta é ler geometria, materiais e transformações antes de o jogo gerar comandos PICA200. O desenho nativo e o caminho PICA devem compartilhar dispositivo, alvos de cor e profundidade, ordem de execução e apresentação. O caminho PICA continua a tratar as operações ainda sem equivalente comprovado. [Chat de referência](https://chatgpt.com/share/6b1a7b24-afac-83e9-883d-0803f2eec882)
+## Estado por revisão
+
+| Revisão | Caminho disponível |
+|---|---|
+| Principal `3654d34` | O backend moderno solicita Vulkan 1.2. O diagnóstico híbrido observa a submissão PICA. |
+| Integração [`43bf8fe`](https://github.com/VictorGNW/MoonfallCurse-Android/commit/43bf8fe714ae502fc58c5da5f80a9919c8e89c6b) | Há código experimental para Vulkan 1.1 e validação de geometria. Os resultados abaixo pertencem a essa revisão. |
+
+Antes de habilitar o caminho de compatibilidade, verifique a versão efetiva do loader e do dispositivo, as extensões, os formatos e a apresentação. Preserve o caminho moderno e valide a criação da superfície, o primeiro quadro, a retomada e a recriação da swapchain. O Adreno 619 com Vulkan 1.1.128 é um caso de teste pendente. Resultados em llvmpipe não comprovam funcionamento no Android.
+
+## Escopo do protótipo em 43bf8fe
+
+A migração começa pelos objetos opacos do cenário. A proposta é ler geometria, materiais e transformações antes de o jogo gerar comandos PICA200. O desenho nativo e o caminho PICA devem compartilhar dispositivo, alvos de cor e profundidade, ordem de execução e apresentação. O caminho PICA continua a tratar as operações ainda sem equivalente comprovado.
 
 ## Implementação inicial
 

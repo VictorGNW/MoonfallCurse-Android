@@ -1,12 +1,16 @@
-# Build MM3D-Android
+# Moonfall Curse · Android ARM64
 
-MM3D-Android uses TriAevum's **Moonfall Curse** Android flavor (`mc`), whose package ID is `org.triaevum.moonfallcurse`. The APK contains the ARM64 runtime, a precompiled title module and Forge. On the phone, Forge uses the system file picker and prepares the game from your own decrypted **EUR** cartridge dump matching the [supported revision catalog](../../titles/mm3d/forge/supported_revisions.json). The USA v1.1 dump documented by MM3D-Mobile was used with the older prototype.
+Use the `mc` flavor for Moonfall Curse (`org.triaevum.moonfallcurse`). Check [product metadata](../../titles/mm3d/android.json) in the exact source revision. The `dev` flavor is a separate application. See the [Android platform notes](README.md) for native probes and the [publisher guide](../../docs/TRIAEVUM_ANDROID_RELEASE.md) for signing.
+
+## Match the cartridge to the build
+
+The main Android recipe uses the [EUR catalog](../../titles/mm3d/forge/supported_revisions.json). The [USA v1.1 change](https://github.com/VictorGNW/MoonfallCurse-Android/pull/2) adds `titles/mm3d/forge/android_usa_v11.json`, region selection and English, French and Spanish message archives. Both revisions use the same executable, title module and A32 registry. Forge checks the exheader and RomFS separately for each revision. Confirm the recipe, packager and native region handling are present together before advertising support. The historical MM3D-Mobile staging path is separate.
 
 ## Prepare the publisher build
 
 Use a Linux x86-64 host with Android SDK Platform 35, NDK r29, JDK 17, Gradle 8.13, CMake 3.30 or newer, Ninja, Python 3, Rust/Cargo with the `aarch64-linux-android` target, and ADB.
 
-The build needs the verified translated sources and reference package from the matching Moonfall Curse desktop release, its full source commit ID and the generated A32 registry directory `a32_generated_overlay_r18`. Run this from the checkout root after setting the indicated paths and commit:
+The build needs the verified translated sources and reference package from the matching Moonfall Curse desktop release, the full source commit ID of the checkout being packaged and the generated A32 registry directory `a32_generated_overlay_r18`. Run this from the checkout root after setting the indicated paths and commit:
 
 ```bash
 python3 tools/android/android_release.py --title mm3d \
@@ -30,9 +34,7 @@ adb devices -l
 adb install -r "$MM3D_APK"
 ```
 
-Open **Moonfall Curse** and select your own compatible dump. The installer can prepare known shaders and Vulkan pipelines before you play. This option starts enabled and makes installation take longer, uses extra cache space and may warm up the phone. Turn it off to skip the optional device-pipeline warmup; Forge still prepares the required game data and portable shader pack.
-
-On a test device, verify first launch, gameplay, saving and reloading, overlay editing, controller input and background/resume. The Android release guide tracks the remaining qualification checks.
+Verify the package, signing certificate and version code before updating. Preserve existing saves. Open **Moonfall Curse**, select your own compatible dump and let Forge finish. On a test device, verify first launch, gameplay, saving and reloading, overlay editing, controller input and background/resume. The Android release guide tracks the remaining qualification checks.
 
 If startup fails, collect the app's diagnostics or read the native logs:
 
@@ -68,7 +70,12 @@ python3 tools/android/prepare_mm3d_data.py \
 
 The legacy staging directory contains ROM-derived data. Keep it private and use the Forge workflow above for Moonfall Curse.
 
-## Mesa Turnip on compatible Adreno GPUs
+
+## Options specific to the Android integration branch
+
+The following notes describe [the integration snapshot](https://github.com/VictorGNW/MoonfallCurse-Android/commit/43bf8fe714ae502fc58c5da5f80a9919c8e89c6b). Check the selected revision before using these controls. Optional device pipeline preparation may increase install time, storage use and temperature. Skipping it still leaves the mandatory game data and portable shader pack.
+
+### Mesa Turnip on compatible Adreno GPUs
 
 The launcher offers **GPU driver**. The default **Auto** setting tries the
 bundled Mesa Turnip 26.3.0 on a Qualcomm Adreno 600-series GPU reported by the
@@ -100,7 +107,7 @@ driver. Record time to first frame, frame times for the first and repeated
 runs, and any startup or presentation errors. Include the phone, Android
 version, GPU and Turnip package version.
 
-## Enhanced for Mobile
+### Enhanced for Mobile
 
 The revised preset keeps the 2× interpolation option and extended draw
 distance. It selects SMAA 1x with FXAA as a capability fallback, up to 16×
