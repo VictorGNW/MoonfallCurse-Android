@@ -1015,6 +1015,27 @@ bool GfxRenderingAPIVulkan::CaptureGpuTextureCopySource(
     }
     const uint32_t width = source.Width;
     const uint32_t height = source.Height;
+    if (surface.CaptureVersion.Write) {
+        unsigned examined = 0;
+        for (auto it = mGpuTextureCopySurfaces.rbegin();
+             it != mGpuTextureCopySurfaces.rend() && examined++ < 8; ++it) {
+            auto& old = it->second;
+            if (!surface.CaptureVersion.Matches(old.CaptureVersion) ||
+                old.CaptureSource != source.Image || old.ImageWidth != width || old.ImageHeight != height ||
+                !old.ImagePoolable || old.Layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ||
+                old.Encoding != source.Encoding || old.Image == VK_NULL_HANDLE) continue;
+            if (!old.SharedCapture) old.SharedCapture = std::make_shared<const uint64_t>(old.Identity);
+            surface.SharedCapture = old.SharedCapture;
+            surface.Image = old.Image;
+            surface.ImageView = old.ImageView;
+            surface.ImagePoolable = true;
+            surface.ImageWidth = width;
+            surface.ImageHeight = height;
+            surface.Encoding = source.Encoding;
+            ++mGpuTextureCopySamplerCost.CaptureHits;
+            return true;
+        }
+    }
     Extension::NriOwnedTexture2D captured;
     // The capture pass writes every texel of the destination (identity plan,
     // destination seeded Undefined), so a pooled image of the same key is
@@ -1173,7 +1194,8 @@ void GfxRenderingAPIVulkan::DestroyGpuTextureCopySurface(uint64_t identity, bool
             mNriInterop.DestroyOwnedTexture(image);
         }
     };
-    if (found->second.Image != VK_NULL_HANDLE) {
+    if (found->second.Image != VK_NULL_HANDLE &&
+        (!found->second.SharedCapture || found->second.SharedCapture.use_count() == 1)) {
         retireCapture(found->second.Image, found->second.ImageView);
     }
     if (found->second.NativeImage != VK_NULL_HANDLE &&
@@ -1671,6 +1693,13 @@ bool GfxRenderingAPIVulkan::SubmitNativePicaRenderTargetCapture(
             copySource.Width = source->Width;
             copySource.Height = source->Height;
         }
+        if (copySource.Image == source->ColorImage && !copySource.ShaderRead &&
+            !copySource.SceneEffectsResolved && !mGrassInsertionAttemptedTargetsThisFrame.contains(source->Key)) {
+            surface.CaptureVersion = {mFrameCounter, surface.RenderTargetNamespace,
+                source->ContentWriteSerial, surface.AfterDrawSubmissionId, surface.SourceWidth,
+                surface.SourceHeight, surface.SourceFormat};
+            surface.CaptureSource = source->ColorImage;
+        }
         if (!CaptureGpuTextureCopySource(copySource, surface)) {
             throw std::runtime_error("colour-target capture failed: " +
                                      (mNriPicaTextureCopyCapturePass.Available()
@@ -1894,6 +1923,13 @@ bool GfxRenderingAPIVulkan::SubmitNativePicaTextureCopy(
             }
         }
         const VkCommandBuffer command = mCommandBuffers[mCurrentFrame];
+        if (copySource.Image == source->ColorImage && !copySource.ShaderRead &&
+            !copySource.SceneEffectsResolved && !mGrassInsertionAttemptedTargetsThisFrame.contains(source->Key)) {
+            surface.CaptureVersion = {mFrameCounter, surface.RenderTargetNamespace,
+                source->ContentWriteSerial, surface.AfterDrawSubmissionId, surface.SourceWidth,
+                surface.SourceHeight, surface.SourceFormat};
+            surface.CaptureSource = source->ColorImage;
+        }
         if (sampleable && !CaptureGpuTextureCopySource(copySource, surface)) {
             surface.Image = VK_NULL_HANDLE;
             static bool captureReported = false;

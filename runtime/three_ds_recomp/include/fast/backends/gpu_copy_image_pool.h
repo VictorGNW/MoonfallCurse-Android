@@ -23,6 +23,17 @@
 
 namespace Fast {
 
+// Only captures of an unchanged, uncomposited native attachment can alias.
+// A completion id belongs to the guest and never identifies pixel content.
+struct GpuCaptureVersion {
+    uint64_t Frame = 0, Namespace = 0, Write = 0, Boundary = 0;
+    uint32_t Width = 0, Height = 0, Format = 0;
+    bool operator==(const GpuCaptureVersion&) const = default;
+    bool Matches(const GpuCaptureVersion& other) const {
+        return Write != 0 && *this == other;
+    }
+};
+
 struct GpuCopyImagePoolKey {
     uint32_t Width = 0;
     uint32_t Height = 0;

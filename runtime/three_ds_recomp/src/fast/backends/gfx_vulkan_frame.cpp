@@ -752,6 +752,35 @@ void GfxRenderingAPIVulkan::StartFrame() {
             return;
         }
     }
+    mNativePicaShadowReadsVisible = false;
+    if (mFrameCounter && mFrameCounter % 240 == 0) {
+        const auto& cost = mGpuTextureCopySamplerCost;
+        std::fprintf(stderr, "TRIAEVUM_COPY_REUSE frame=%llu captures=%llu derived=%llu shared_derived=%llu\n",
+            static_cast<unsigned long long>(mFrameCounter), static_cast<unsigned long long>(cost.CaptureHits),
+            static_cast<unsigned long long>(cost.DeriveHits), static_cast<unsigned long long>(cost.WholeHits));
+    }
+    if (mFrameCounter && mFrameCounter % 240 == 0) {
+        const auto& s = mMobileDrawStats;
+        const auto n = [](uint64_t v) { return static_cast<unsigned long long>(v); };
+        std::fprintf(stderr, "TRIAEVUM_MOBILE_DRAW frame=%llu nri=%llu direct_instrumented=%llu "
+            "unclassified=%llu general=%llu alternate=%llu sampled_slots=%llu anisotropic=%llu "
+            "single_level=%llu shadow_barriers=%llu shadow_reused=%llu load_clears=%llu\n",
+            n(mFrameCounter), n(s.Draws), n(s.Decorated), n(s.Unknown), n(s.General), n(s.Alternate),
+            n(s.Sampled), n(s.Anisotropic), n(s.SingleLevel), n(s.Barriers), n(s.Reused), n(s.LoadClears));
+        mMobileDrawStats = {};
+    }
+    // A mobile process can exit without shutdown. Publish slow recipes on a worker.
+    auto& replay = mPipelineReplay;
+    if (replay.Dirty && mPreparationQueue && mFrameCounter >= replay.NextSave &&
+        (!replay.Checkpoint || replay.Checkpoint->Done()) && mPreparationQueue->Pending() == 0) {
+        replay.Checkpoint = mPreparationQueue->Submit([history = replay.History] {
+            const bool saved = history.Save();
+            std::fprintf(stderr, "TRIAEVUM_PIPELINE_CHECKPOINT observed=%zu saved=%d\n",
+                         history.Observed(), int(saved));
+        });
+        replay.Dirty = false;
+        replay.NextSave = mFrameCounter + 240;
+    }
     PrewarmNativePicaPipelines();
     mPipelineReplay.Pump = mPipelineReplay.Pending ||
         mPipelineReplay.Next < mPipelineReplay.History.Prior().size();

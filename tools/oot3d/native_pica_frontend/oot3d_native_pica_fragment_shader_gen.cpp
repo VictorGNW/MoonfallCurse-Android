@@ -70,24 +70,35 @@ DirectLayers ResolveDirectLayers(
         owner.Provenance == Oot3dPicaCompositionProvenance::Unknown) return DirectLayers::None;
     if (owner.Layer == Oot3dPicaCompositionLayer::Ui) {
         if (owner.Provenance != Oot3dPicaCompositionProvenance::NativeUiLifecycle) return DirectLayers::None;
+    } else if (owner.Layer == Oot3dPicaCompositionLayer::Atmosphere) {
+        if (owner.Provenance != Oot3dPicaCompositionProvenance::NativeControlFlow ||
+            !owner.SourcePc) return DirectLayers::None;
     } else {
         if (owner.Layer != Oot3dPicaCompositionLayer::OpaqueWorld &&
             owner.Layer != Oot3dPicaCompositionLayer::TransparentWorld) return DirectLayers::None;
         if (owner.Provenance != Oot3dPicaCompositionProvenance::NativeCmbDrawPass) return DirectLayers::None;
         if (packet.NativeIndexInput) {
             if (!MatchesOot3dPicaNativeIndexInput(packet, *packet.NativeIndexInput)) return DirectLayers::None;
-        } else if (!packet.NativeVertexLayout ||
-                   !MatchesOot3dPicaNativeVertexLayout(packet, *packet.NativeVertexLayout)) return DirectLayers::None;
+        } else if (packet.NativeVertexLayout) {
+            if (!MatchesOot3dPicaNativeVertexLayout(packet, *packet.NativeVertexLayout)) return DirectLayers::None;
+        } else {
+            // A validated native mesh pass can use the original vertex path.
+            // This changes only the fragment combiner, never the geometry.
+            const unsigned pass = owner.Layer == Oot3dPicaCompositionLayer::OpaqueWorld ? 0 : 1;
+            if (!owner.SourcePc || owner.NativeValue != pass) return DirectLayers::None;
+        }
     }
-    uint8_t textures = 0;
-    for (unsigned i = 0; i < 3; ++i)
-        if (state.Textures[i].Enabled && state.Textures[i].Type == 0) textures |= 1U << i;
+    uint8_t textures = 0, disabled = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (!state.Textures[i].Enabled) disabled |= 1U << i;
+        else if (state.Textures[i].Type == 0) textures |= 1U << i;
+    }
     simple = Fast::Renderer3ds::PicaDirectMaterial::Decode(packet.Registers, textures);
     if (simple.Count) return DirectLayers::Simple;
     // Only normalized 2D color textures. Control[1] also marks procedural
     // references and accounts for the stage-zero PREVIOUS alias.
     if (Fast::Renderer3ds::DecodePicaTevProgram(packet.Registers, program) !=
-            Fast::Renderer3ds::PicaTevDecodeError::None || (program.Control[1] & ~uint32_t(textures)))
+            Fast::Renderer3ds::PicaTevDecodeError::None || (program.Control[1] & ~uint32_t(textures | disabled)))
         return DirectLayers::None;
     return DirectLayers::Complex;
 }
@@ -819,7 +830,11 @@ bool GenerateOot3dPicaFragmentShader(
     if (route == DirectLayers::Complex) {
         const auto material = ComplexMaterial::Build(program);
         hooks.Semantics |= Oot3d::Renderer::PicaShaderSemantic::ComplexMaterial;
-        hooks.SampledTextureMask |= material.Textures;
+        // SourceExpression returns exact zero for disabled units. Never
+        // advertise a sampler to instrumentation for those constant inputs.
+        for (unsigned slot = 0; slot < 3; ++slot)
+            if (state.Textures[slot].Enabled && (material.Textures & (1U << slot)))
+                hooks.SampledTextureMask |= 1U << slot;
         if (material.VertexColor)
             hooks.Semantics |= Oot3d::Renderer::PicaShaderSemantic::PrimaryColorConsumed;
         if (material.SecondaryColor)

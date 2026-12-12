@@ -130,6 +130,13 @@ static void Coverage() {
 }
 
 int main() {
+    const GpuCaptureVersion original{9, 4, 81, 10, 320, 240, 0};
+    Require(original.Matches(original), "identical capture refused");
+    Require(!GpuCaptureVersion{}.Matches({}), "unknown version accepted");
+    for (auto changed : {GpuCaptureVersion{10,4,81,10,320,240,0}, {9,5,81,10,320,240,0},
+                         {9,4,82,10,320,240,0}, {9,4,81,11,320,240,0},
+                         {9,4,81,10,640,240,0}, {9,4,81,10,320,240,1}})
+        Require(!original.Matches(changed), "stale capture accepted");
     try {
         KeyEquality();
         ReuseOnlyExactKey();

@@ -246,6 +246,20 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                     (key.GpuCopyIdentity ^ group.SurfaceIdentity) * 1099511628211ULL;
             }
             if (key.GpuCopyIdentity == 0U) key.GpuCopyIdentity = 1U;
+            // For a single complete untranslated rectangle, identity of the
+            // immutable storage replaces the guest completion/order key.
+            if (derivation.CoversDeclaredLayout && derivation.Groups.size() == 1 &&
+                derivation.Groups.front().Regions.size() == 1) {
+                const auto& group = derivation.Groups.front();
+                const auto& r = group.Regions.front();
+                const auto& owner = mGpuTextureCopySurfaces.at(group.SurfaceIdentity);
+                if (owner.CaptureVersion.Write && !r.SourceX && !r.SourceY &&
+                    !r.DestinationX && !r.DestinationY && r.Width == texture.Width &&
+                    r.Height == texture.Height) {
+                    key.WholeCapture = true;
+                    key.GpuCopyIdentity = owner.SharedCapture ? *owner.SharedCapture : owner.Identity;
+                }
+            }
         }
         key.ContentHash = derivesCopy && derivation.CoversDeclaredLayout
             ? 0U
@@ -255,6 +269,10 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
         if (derivesCopy) {
             const auto exact = mNativePicaTextures.find(key);
             if (exact != mNativePicaTextures.end()) {
+                ++mGpuTextureCopySamplerCost.DeriveHits;
+                if (key.WholeCapture && !exact->second.CopyProducerIdentities.empty() &&
+                    exact->second.CopyProducerIdentities.front() != derivation.Groups.front().SurfaceIdentity)
+                    ++mGpuTextureCopySamplerCost.WholeHits;
                 for (const auto identity : exact->second.CopyProducerIdentities) {
                     const auto producer = mGpuTextureCopySurfaces.find(identity);
                     if (producer != mGpuTextureCopySurfaces.end())

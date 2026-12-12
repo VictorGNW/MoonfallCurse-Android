@@ -307,6 +307,8 @@ bool NriPicaScanoutPass::Execute(
                              : EffectResource::PresentationOutput);
     const bool sgsr = desc.OffscreenTarget &&
         (desc.Push.AaMode == kPicaScanoutSgsrEdgeDir || desc.Push.AaMode == kPicaScanoutFxaaSgsrEdgeDir);
+    if (sgsr && (desc.Push.AmbientOcclusion || desc.Push.Outline || desc.Push.Reflections))
+        return false;
     const VkFormat roleFormat = desc.OffscreenTarget
         ? (sgsr ? mImpl->SgsrFormat : mImpl->OffscreenFormat) : mImpl->TargetFormat;
     nri::Pipeline* const pipeline = desc.OffscreenTarget

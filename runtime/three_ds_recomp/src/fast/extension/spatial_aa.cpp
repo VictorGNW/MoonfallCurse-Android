@@ -18,6 +18,11 @@ vec4 oot3d_fxaa(vec2 uv, vec4 center) {
     vec3 southwest = oot3d_compose_at(uv + texel * vec2(-1.0,  1.0)).rgb;
     vec3 southeast = oot3d_compose_at(uv + texel * vec2( 1.0,  1.0)).rgb;
 
+    // Flat linear/HDR areas would run five identical sRGB conversions.
+    // Exact equality implies zero contrast under either luma transfer.
+    if (scanout.input_linear != 0u && all(equal(northwest, center.rgb)) &&
+        all(equal(northeast, center.rgb)) && all(equal(southwest, center.rgb)) &&
+        all(equal(southeast, center.rgb))) return center;
     float luma_center = oot3d_aa_luma(center.rgb);
     float luma_northwest = oot3d_aa_luma(northwest);
     float luma_northeast = oot3d_aa_luma(northeast);

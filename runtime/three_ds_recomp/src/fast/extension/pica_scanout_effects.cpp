@@ -154,6 +154,26 @@ vec3 oot3d_linear_to_srgb(vec3 value) {
     return mix(higher,lower,cutoff);
 }
 )glsl";
+    if (includeSgsrEdgeDir) {
+        // The offscreen scene already owns AO, reflections and outlines.
+        // Keep the FXAA taps on that image and omit the guide sampling paths.
+        source += R"glsl(
+vec4 oot3d_compose_at(vec2 uv) { return texture(physical_scanout, uv); }
+)glsl";
+        source +=
+#include "sgsr_edge_direction_glsl.inc"
+            ;
+        source += BuildSpatialAaShaderLibrary();
+        source += EffectSurfaceCoordinateShaderLibrary;
+        source += R"glsl(
+void main() {
+    vec2 source_uv = OOT3D_SCANOUT_SOURCE_UV;
+    if (OOT3D_SCANOUT_FLIP_Y) source_uv.y = 1.0 - source_uv.y;
+    vec4 center = oot3d_compose_at(source_uv);
+    if (scanout.aa_mode == 4u) center = oot3d_fxaa(source_uv, center);
+    output_color = sgsr_edge_direction(source_uv, center);
+)glsl";
+    } else {
     source += Renderer3ds::PicaGeometryGuideShaderLibrary();
     source += R"glsl(
 float oot3d_outline_sample_scene_depth(vec2 uv) {
@@ -211,11 +231,6 @@ vec4 oot3d_compose_at(vec2 uv) {
     return color;
 }
 )glsl";
-    if (includeSgsrEdgeDir) {
-        source +=
-#include "sgsr_edge_direction_glsl.inc"
-            ;
-    }
     source += BuildSpatialAaShaderLibrary();
     source += EffectSurfaceCoordinateShaderLibrary;
     source += PicaGuideDiagnosticShaderLibrary(
@@ -250,12 +265,6 @@ void main() {
     vec4 center = oot3d_compose_at(source_uv);
     if (scanout.aa_mode == 1u) output_color = oot3d_fxaa(source_uv, center);
     else output_color = center;
-)glsl";
-    if (includeSgsrEdgeDir) {
-        source += R"glsl(    if (scanout.aa_mode == 3u || scanout.aa_mode == 4u) {
-        if (scanout.aa_mode == 4u) center = oot3d_fxaa(source_uv, center);
-        output_color = sgsr_edge_direction(source_uv, center);
-    }
 )glsl";
     }
     source += R"glsl(    if(scanout.encode_srgb!=0u)

@@ -141,10 +141,46 @@ void GfxRenderingAPIVulkan::OpenNativePicaHistory() {
             entry.DescriptorSchemaVersion == mPicaAotShaderPack.DescriptorSchemaVersion()) {
             if (modules.Fragment.empty())
                 modules.Fragment = mPicaAotShaderPack.Find(Extension::PicaAotShaderStage::NriFragment, f);
-            if (!modules.Fragment.empty())
-                modules.Vertex = mPicaAotShaderPack.Find(Extension::PicaAotShaderStage::Vertex, entry.VertexSource);
+            // A local fragment resolved later can still use the packaged vertex.
+            modules.Vertex = mPicaAotShaderPack.Find(Extension::PicaAotShaderStage::Vertex, entry.VertexSource);
         }
     }
+    const auto prior = replay.History.Prior();
+    std::vector<std::pair<size_t, Renderer3ds::PicaShaderSourceIdentity>> missing;
+    for (size_t j = 0; j < prior.size(); ++j) {
+        const auto& f = prior[j].NriFragmentSource;
+        if (replay.Resident[j].Fragment.empty())
+            missing.emplace_back(j, Renderer3ds::PicaShaderSourceIdentity{f.Id, f.SecondaryHash, f.Size});
+    }
+    std::fprintf(stderr, "TRIAEVUM_PIPELINE_REPLAY prior=%zu missing=%zu\n", prior.size(), missing.size());
+    if (missing.empty() || !mCompiledShaderCache.Enabled()) return;
+    replay.Cached = std::make_shared<PipelineReplay::CachedFragments>();
+    replay.Lookup = mPreparationQueue->Submit([missing = std::move(missing), out = replay.Cached,
+                                               directory = VulkanShaderCacheDirectory()] {
+        try {
+            Renderer::SpirvCache cache;
+            cache.Configure(directory, Renderer::ShadercCompilerContract());
+            size_t hits = 0;
+            cache.VisitForPrewarm(Renderer::SpirvStage::Fragment,
+                [&](size_t n) {
+                    return std::any_of(missing.begin(), missing.end(), [&](const auto& request) {
+                        return request.second.Size == n && out->Words[request.first].empty();
+                    });
+                },
+                [&](std::string_view source, std::vector<uint32_t> words) {
+                    const auto id = Renderer3ds::IdentifyPicaShaderSource(source);
+                    for (const auto& [index, expected] : missing) {
+                        if (id != expected || !out->Words[index].empty()) continue;
+                        out->Words[index] = words;
+                        ++hits;
+                    }
+                    return hits == missing.size();
+                });
+            std::fprintf(stderr, "TRIAEVUM_PIPELINE_REPLAY local=%zu\n", hits);
+        } catch (const std::exception&) {
+            // Missing cache entries fall back to ordinary draw-time preparation.
+        }
+    });
 }
 
 void GfxRenderingAPIVulkan::ConfigureNativePicaAotShaders() {

@@ -515,9 +515,11 @@ void GfxRenderingAPIVulkan::PumpNativePicaHistory(const GfxNativePicaDrawView& d
     }
     const auto prior = replay.History.Prior();
     if (replay.Next == prior.size() || mPreparationQueue->Pending() >= mPreparationQueue->Threads()) return;
+    if (replay.Lookup && !replay.Lookup->Done()) return;
     const auto index = replay.Next++;
     const auto& entry = prior[index];
     auto modules = replay.Resident[index];
+    if (modules.Fragment.empty() && replay.Cached) modules.Fragment = replay.Cached->Words[index];
     if (modules.Fragment.empty() || entry.DescriptorSchemaVersion != draw.CanonicalDescriptorSchemaVersion ||
         entry.AttachmentRequirementsKey != ActivePicaAttachmentRequirements().Key() ||
         entry.SampleCount != static_cast<uint8_t>(mNativePicaSampleCount) ||

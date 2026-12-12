@@ -1773,7 +1773,6 @@ bool GfxRenderingAPIVulkan::BeginNativePicaRenderPass(
     mNativePicaRenderPassActive = true;
     mActiveNativePicaRenderTarget = &target;
     mActiveNativePicaAttachments = attachments;
-    mNativePicaShadowReadsVisible = false;
     return clearedOnLoad;
 }
 
@@ -1826,7 +1825,6 @@ void GfxRenderingAPIVulkan::EndNativePicaRenderPass(std::source_location where) 
         mCommandBuffers[mCurrentFrame]);
     mNativePicaRenderPassActive = false;
     mActiveNativePicaRenderTarget = nullptr;
-    mNativePicaShadowReadsVisible = false;
 }
 
 std::pair<bool, bool> GfxRenderingAPIVulkan::NativePicaFillCoverage(

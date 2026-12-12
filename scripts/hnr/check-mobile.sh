@@ -38,6 +38,9 @@ ext=src/fast/extension
 "$tmp/check" >"$tmp/base.frag"
 "$tmp/check" sgsr >"$tmp/sgsr.frag"
 grep -q sgsr_edge_direction "$tmp/sgsr.frag"
+grep -q 'oot3d_fxaa(source_uv, center)' "$tmp/sgsr.frag"
+grep -q 'oot3d_toon_outline_edge' "$tmp/base.frag"
+if grep -q 'oot3d_toon_outline_edge' "$tmp/sgsr.frag"; then exit 1; fi
 for mode in base sgsr; do
     "$shader/glslc" --target-env=vulkan1.2 "$tmp/$mode.frag" -o "$tmp/$mode.spv"
     "$shader/spirv-val" --target-env vulkan1.2 "$tmp/$mode.spv"

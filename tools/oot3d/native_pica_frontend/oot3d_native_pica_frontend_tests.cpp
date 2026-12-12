@@ -943,6 +943,25 @@ int main(int argc, char** argv) {
             Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, material, &error) &&
                         material.Hooks.Has(Semantic::ComplexMaterial) && material.Hooks.SamplesTexture(0),
                     "delayed buffer lost a live RGB texture sample");
+            layered.NativeIndexInput.reset();
+            layered.Composition.NativeValue = 1;
+            layered.Composition.SourcePc = 0x1000;
+            Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, material, &error) &&
+                        material.Hooks.Has(Semantic::ComplexMaterial), "attributed mesh lost fragment specialization");
+            layered.Composition.NativeValue = 0;
+            Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, reference, &error) &&
+                        !reference.Hooks.Has(direct), "mismatched mesh pass accepted");
+            layered.Composition.Layer = Oot3dPicaCompositionLayer::Atmosphere;
+            layered.Composition.Provenance = Oot3dPicaCompositionProvenance::NativeControlFlow;
+            auto skyState = opaqueState;
+            skyState.Textures[0].Enabled = false;
+            Require(GenerateOot3dPicaFragmentShader(layered, skyState, material, &error) &&
+                        material.Hooks.Has(Semantic::ComplexMaterial) && !material.Hooks.SamplesTexture(0) &&
+                        material.Source.find("material_tex0 = vec4(0.0)") != std::string::npos,
+                    "disabled atmosphere input did not become a constant");
+            layered.Composition.SourcePc = 0;
+            Require(GenerateOot3dPicaFragmentShader(layered, skyState, reference, &error) &&
+                        !reference.Hooks.Has(direct), "atmosphere without an owner was specialized");
         }
         opaqueState.OutputMerger.Blend.Enabled = false;
         opaquePacket.NativeIndexInput->IndexCount = 4;

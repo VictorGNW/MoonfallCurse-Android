@@ -684,6 +684,7 @@ public:
         // same copy reuse one texture record instead of allocating a version
         // per lookup.
         uint64_t GpuCopyIdentity = 0;
+        bool WholeCapture = false;
         uint64_t ReplacementGeneration = 0;
         uint32_t PhysicalAddress = 0;
         uint16_t Width = 0;
@@ -1624,6 +1625,13 @@ public:
             std::span<const uint32_t> Vertex, Fragment;
         };
         std::array<Modules, Extension::PicaPipelineHistory::Capacity> Resident{};
+        struct CachedFragments {
+            std::array<std::vector<uint32_t>, Extension::PicaPipelineHistory::Capacity> Words;
+        };
+        std::shared_ptr<CachedFragments> Cached;
+        std::shared_ptr<Renderer3ds::PicaPreparationTask> Lookup, Checkpoint;
+        bool Dirty = false;
+        uint64_t NextSave = 0;
         Extension::NriPicaPipelineId Pending{};
         size_t Next = 0, Requested = 0, Ready = 0, Failed = 0;
         bool Pump = false;
@@ -1723,6 +1731,11 @@ public:
         uint32_t SourceHeight = 0;
         uint8_t SourceFormat = 0;
         std::vector<Renderer3ds::PicaRawCopySpan> Spans;
+        GpuCaptureVersion CaptureVersion{};
+        VkImage CaptureSource = VK_NULL_HANDLE;
+        // Separate from guest memory pins. Only the last fenced alias may
+        // return the image to the pool.
+        std::shared_ptr<const uint64_t> SharedCapture;
         // The source's internal extent: the extent the copy is captured at.
         uint32_t ImageWidth = 0;
         uint32_t ImageHeight = 0;
@@ -1851,6 +1864,7 @@ public:
         uint64_t FallbackMipChain = 0;
         uint64_t Regions = 0;
         uint64_t ProducerRestores = 0;
+        uint64_t CaptureHits = 0, DeriveHits = 0, WholeHits = 0;
         uint64_t SplitFills = 0;
         uint64_t SkippedFillPixels = 0;
         double ResolveSeconds = 0.0;
@@ -2107,9 +2121,14 @@ public:
     NativePicaRenderTarget* mActiveNativePicaRenderTarget = nullptr;
     // The layout the active native PICA pass began with.
     Extension::PicaAttachmentRequirements mActiveNativePicaAttachments;
-    // A fragment dependency was recorded before this scope and no shadow
-    // writer has run in the scope since. It covers all sampled shadow images.
+    // Global fragment write -> read barrier, valid across attachment switches
+    // on the graphics queue until a shadow writer or the next frame.
     bool mNativePicaShadowReadsVisible = false;
+    struct MobileDrawStats {
+        uint64_t Draws = 0, Decorated = 0, Unknown = 0, General = 0, Alternate = 0;
+        uint64_t Sampled = 0, Anisotropic = 0, SingleLevel = 0;
+        uint64_t Barriers = 0, Reused = 0, LoadClears = 0;
+    } mMobileDrawStats;
     std::optional<GfxNativePicaDisplayTransferView>
         mLastPresentedNativePicaDisplayTransfer;
     std::vector<GfxNativePicaMemoryFillView> mPendingNativePicaMemoryFills;

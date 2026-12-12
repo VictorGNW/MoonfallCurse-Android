@@ -2509,6 +2509,7 @@ bool GfxRenderingAPIVulkan::RecordWorldDraw(
                         !mFrameReproducibleProgramSelection && !mNativePicaPrepassVariant &&
                         !mNativePicaDrawGeometryGuideAtReset && !selectedProgram->EffectBlock &&
                         mNriPicaPipelineBridge.OwnedPipelineReady(selectedPipeline->Id)) {
+                        mPipelineReplay.Dirty = true;
                         mPipelineReplay.History.Observe(DescribeNativePicaPipeline(
                             effectiveDraw, *selectedProgram, shaderVariant.Reactive, shaderVariant.Domain,
                             shaderVariant.RequestedFeatures, shaderVariant.AppliedFeatures, false), pipelineMs);
@@ -3149,14 +3150,15 @@ bool GfxRenderingAPIVulkan::RecordWorldDraw(
                 return texture != nullptr && texture->LiveRenderTargetAlias;
             });
         const bool writesShadow = draw.FragmentOperationMode == 3U;
-        const bool reuseShadowDependency = samplesLiveShadow && !writesShadow &&
-            mNativePicaRenderPassActive && mActiveNativePicaRenderTarget == &renderTarget &&
-            mNativePicaShadowReadsVisible &&
-            mActiveNativePicaAttachments == ActivePicaAttachmentRequirements();
+        // The barrier below covers all prior fragment writes, not just the
+        // attachment set that happened to be active at the next draw.
+        const bool reuseShadowDependency = samplesLiveShadow && !writesShadow && mNativePicaShadowReadsVisible;
+        mMobileDrawStats.Reused += reuseShadowDependency;
         const bool needsShadowDependency = samplesLiveShadow && !reuseShadowDependency;
         if (samplesLiveShadow)
             mDiagnostics.RecordNativePicaShadowRead(reuseShadowDependency);
         if (needsShadowDependency) {
+            ++mMobileDrawStats.Barriers;
             EndNativePicaRenderPass();
             if (mGpuProfiler.TimelineEnabled())
                 mGpuProfiler.Mark(mCurrentFrame, "pica live shadow barrier", commandBuffer);
@@ -3529,6 +3531,22 @@ bool GfxRenderingAPIVulkan::RecordWorldDraw(
             for (size_t slot = 0; slot < nriDraw.Textures.size(); ++slot)
                 bindTexture(nriDraw.Textures[slot], *textures[slot], *nativeTextures[slot],
                     textureFormats[slot], integerTextures[slot]);
+            auto& audit = mMobileDrawStats;
+            ++audit.Draws;
+            if (selectedDraw != &effectiveDraw) ++audit.Alternate;
+            else if (draw.FragmentShaderHooks.Has(Renderer3ds::PicaShaderSemantic::DirectMaterial))
+                audit.Decorated += !shaderVariant.IsCanonical();
+            else if (draw.Composition.Layer == Renderer3ds::PicaCompositionLayer::Unknown) ++audit.Unknown;
+            else ++audit.General;
+            for (size_t slot = 0; slot < nriDraw.Textures.size(); ++slot) {
+                if (!draw.FragmentShaderHooks.SamplesTexture(slot)) continue;
+                ++audit.Sampled;
+                const auto& binding = nriDraw.Textures[slot];
+                if (binding.Anisotropy > 1) {
+                    ++audit.Anisotropic;
+                    audit.SingleLevel += binding.MaxLod == binding.MinLod;
+                }
+            }
             for (size_t role = 0; role < nriDraw.PbrTextures.size(); ++role)
                 bindTexture(nriDraw.PbrTextures[role], *pbrTextures[role],
                     pbrMaterial ? *nativeTextures[pbrOptions.TextureSlot] : mFallbackTexture,

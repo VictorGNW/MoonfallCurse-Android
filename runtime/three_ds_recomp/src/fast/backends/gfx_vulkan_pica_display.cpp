@@ -4355,7 +4355,17 @@ bool GfxRenderingAPIVulkan::ClearPicaRenderTarget(
                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
                     nullptr, 1, &barrier);
             }
-            BeginNativePicaRenderPass(target);
+            // A fresh color-only dynamic pass can clear in tile memory. A
+            // running pass, legacy render pass or guide set keeps the explicit
+            // clear because its attachment mask or load semantics differ.
+            const Extension::PicaAttachmentLoadClear reset{
+                {}, {1.0F, 0U}, true, true, key.DepthFormat == 3U};
+            if (BeginNativePicaRenderPass(target, ActivePicaAttachmentRequirements().NativeColorOnly()
+                    ? &reset : nullptr)) {
+                ++mMobileDrawStats.LoadClears;
+                target.ContentWriteSerial = ++mGpuTextureCopyWriteSerial;
+                continue;
+            }
             // The colour, the bound normal, material and motion guides, the depth.
             const std::array<VkClearColorValue, 4> colorClears{
                 {{{0.0F, 0.0F, 0.0F, 0.0F}}, {{0.5F, 0.5F, 1.0F, 0.0F}},

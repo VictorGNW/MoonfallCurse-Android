@@ -238,6 +238,32 @@ int main() {
         Check(sharedStats.Requests == 2 && sharedStats.Compilations == 1 &&
               sharedStats.Writes == 1 && sharedStats.Hits + sharedStats.Coalesced == 1);
         CheckIndependentCompilations(root.Path / "independent");
+        SpirvCache warm;
+        const auto probe = root.Path / "warm";
+        warm.Configure(probe, "driver");
+        warm.Resolve("frag", SpirvStage::Fragment, Compile);
+        warm.Resolve("vert", SpirvStage::Vertex, Compile);
+        unsigned visits = 0;
+        auto scan = [&] {
+            warm.VisitForPrewarm(SpirvStage::Fragment, [](size_t n){ return n == 4; },
+                [&](auto src, auto code) {
+                    Check(src == "frag" && code == module);
+                    ++visits;
+                    return false;
+                });
+        };
+        scan();
+        Check(visits == 1);
+        warm.Configure(probe, "other!");
+        scan();
+        warm.Configure(probe, "driver");
+        for (const auto& e : std::filesystem::directory_iterator(probe / "spirv-v2")) {
+            auto bytes = ReadFile(e.path());
+            bytes.back() ^= 1;
+            Put(e.path(), bytes);
+        }
+        scan();
+        Check(visits == 1);
 
         // Shared publication with concurrent writers/readers: no partial final file.
         const auto concurrent = root.Path / "concurrent.bin";
