@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       source_ref:
-        description: "Source to compile (latest published source by default)"
+        description: "Source to compile (experimental source pinned for this build)"
         required: true
-        default: "v0.5.0-alpha.2"
+        default: "33869421a64ac7b2b3070fb7e1383a6071addd4f"
         type: string
       unsigned_candidate:
         description: "Developer-only unsigned candidate (cannot update signed installation)"
@@ -14,7 +14,7 @@ on:
         default: false
         type: boolean
   push:
-    branches: [MM3D-Android]
+    branches: ["build/apk-3386942"]
     paths:
       - ".github/workflows/android-apk-artifact.yml"
 
@@ -95,7 +95,7 @@ jobs:
       - name: Checkout requested source (not necessarily the workflow branch)
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_ref || 'v0.5.0-alpha.2' }}
+          ref: ${{ inputs.source_ref || '33869421a64ac7b2b3070fb7e1383a6071addd4f' }}
           submodules: false
           persist-credentials: false
 
@@ -190,7 +190,7 @@ jobs:
           find ports/android/app/build/outputs/apk/mc/release -maxdepth 1 -name "*.apk" -type f -print -quit | grep -q .
           cp ports/android/app/build/outputs/apk/mc/release/*.apk "$RUNNER_TEMP/mm3d-artifact/"
           (cd "$RUNNER_TEMP/mm3d-artifact" && sha256sum *.apk > SHA256SUMS.txt)
-          printf 'source_commit=%s\nsource_ref=%s\nsigned=%s\n' "$(git rev-parse HEAD)" "${{ inputs.source_ref || 'v0.5.0-alpha.2' }}" "$([[ "$UNSIGNED" != "true" ]] && echo yes || echo no)" > "$RUNNER_TEMP/mm3d-artifact/BUILD_INFO.txt"
+          printf 'source_commit=%s\nsource_ref=%s\nsigned=%s\n' "$(git rev-parse HEAD)" "${{ inputs.source_ref || '33869421a64ac7b2b3070fb7e1383a6071addd4f' }}" "$([[ "$UNSIGNED" != "true" ]] && echo yes || echo no)" > "$RUNNER_TEMP/mm3d-artifact/BUILD_INFO.txt"
           echo "APK build completed; artifact contains an APK, checksum and source commit." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK to Actions only (not GitHub Releases)
