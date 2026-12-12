@@ -1,16 +1,13 @@
-# Preset Enhanced for Mobile — proposta
+# Authentic e Enhanced for Mobile
 
-**Não implementado/validado neste documento.**
+Configurações documentadas para a [integração 43bf8fe](../../ports/android/MM3D.md#enhanced-for-mobile). Confira a revisão do APK e os valores salvos. Reaplicar um preset substitui as personalizações correspondentes.
 
-| Recurso | Configuração inicialmente proposta |
+| Configuração | Valor na revisão de integração |
 |---|---|
-| Resolução interna | 720p, ajustável por aspecto/densidade |
-| Upscaler | SGSR v1 GSR EdgeDir, com fallback convencional |
-| Anti-aliasing | SMAA; opções FXAA/desligado |
-| Frame generation | 2x, opcional e sujeito a validação |
-| Anisotrópica | 8x apenas se suportado e viável |
-| Mipmaps | 4 níveis como hipótese; avaliar cadeia adequada por textura |
-| Visão estendida | Ativa se custo e correção permitirem |
-| HUD/touch | Preferencialmente na resolução final |
+| Escala da cena | Authentic usa 50% das dimensões de saída e Enhanced for Mobile usa 80%. A superfície Android define a referência. |
+| Interpolação no Enhanced | 2× visual. Registre a taxa de simulação separadamente da apresentação. |
+| Anti-aliasing no Enhanced | SMAA 1× com FXAA como alternativa conforme o suporte. |
+| Filtragem no Enhanced | Até 16× de anisotropia e até quatro níveis de mipmap nas texturas elegíveis. |
+| Visão e cenário no Enhanced | Campo de visão da cena em 1,10×, distância estendida, orçamento de grama em 80% da referência desktop e reflexos de água em espaço de tela desligados. |
 
-Não forçar em todas as GPUs nem confundir FPS gerado com FPS nativo. Preservar qualidade superior para GPUs potentes e opções simples para entrada. Medir P95/P99, consumo, memória, latência e qualidade visual em cenários equivalentes. Não habilitar opções fictícias.
+O [SGSR Edge Direction](../optimization/GSR_EDGEDIR.md) depende da composição da cena. Para comparar presets, registre as dimensões internas e de saída, driver, tempos p95/p99, temperatura e aparência do HUD. Consulte o [estado por revisão](../DEVELOPMENT_STATUS.md) antes de transferir esses valores para outra build.

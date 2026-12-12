@@ -8,7 +8,7 @@ A admissão de entrada pode esperar o quadro anterior para reduzir a latência. 
 
 ## Trabalho distribuído
 
-A branch experimental usa até duas threads auxiliares persistentes por sessão com apresentação paralela. O jogo e o renderizador compartilham essas threads. Se ambas as etapas pedirem ajuda ao mesmo tempo, a segunda continua localmente. Cada chamada termina antes de liberar os dados de entrada.
+A principal, desde a integração de `594413b`, usa até duas threads auxiliares persistentes por sessão com apresentação paralela. O jogo e o renderizador compartilham essas threads. Se ambas as etapas pedirem ajuda ao mesmo tempo, a segunda continua localmente. Cada chamada termina antes de liberar os dados de entrada.
 
 - No fechamento do quadro, cada lote calcula as identidades dos desenhos em posições independentes. Um quadro único pode assumir o vetor de comandos inteiro quando sua capacidade não excede o dobro do tamanho necessário.
 - No renderizador, os lotes analisam mudanças entre desenhos correspondentes e interpolam vértices, uniformes, luzes e estado visual. Os contadores e o cache de luzes são locais a cada participante. A redução usa os mesmos percentis e critérios de continuidade.

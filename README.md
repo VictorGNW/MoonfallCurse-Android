@@ -1,35 +1,36 @@
 # Moonfall Curse Android
 
-Moonfall Curse é um port experimental de **The Legend of Zelda: Majora’s Mask 3D** para Android. Usa o runtime [TriAevum](https://github.com/coccofresco/TriAevum), recompilação AOT para ARM64, renderização Vulkan via NRI e controles de toque.
+Port experimental de **The Legend of Zelda: Majora’s Mask 3D** para Android, baseado no [TriAevum](https://github.com/coccofresco/TriAevum). O jogo usa código recompilado antecipadamente para ARM64, SDL2 para janela e entrada, controles de toque e renderização Vulkan via NRI.
 
-## Baixar e instalar
+[Baixar versões publicadas](https://github.com/VictorGNW/MoonfallCurse-Android/releases) · [Guia de compilação](ports/android/MM3D.md) · [Documentação da principal](https://github.com/VictorGNW/MoonfallCurse-Android/blob/MM3D-Android/docs/INDEX.md) · [Relatar problema](https://github.com/VictorGNW/MoonfallCurse-Android/issues)
 
-**Pré-release atual:** 0.5.0-beta.1 · Desempenho móvel. No GitHub, ela está sob a tag `v0.5.0-alpha.2-mobile-performance`.
+## Instalação
 
-[**Baixar APK ARM64**](https://github.com/VictorGNW/MoonfallCurse-Android/releases/download/v0.5.0-alpha.2-mobile-performance/Moonfall-Curse-Android-v0.5.0-alpha.2-mobile-performance-arm64.apk) · [Notas da versão e SHA-256](https://github.com/VictorGNW/MoonfallCurse-Android/releases/tag/v0.5.0-alpha.2-mobile-performance)
+1. Para o caminho moderno, use **Android 10 ou superior**, sistema **ARM64** e driver **Vulkan 1.2+** com suporte à apresentação na tela. A versão da API sozinha não garante compatibilidade.
+2. Escolha um APK nas Releases e confira as notas daquela versão. Para atualizar, preserve os dados do aplicativo e confira pacote, certificado e código de versão. Se o Android recusar a atualização, guarde o erro antes de tentar outra instalação.
+3. Abra **Moonfall Curse** e selecione no Forge uma imagem de cartucho descriptografada da sua própria cópia. A preparação inicial pode demorar. O APK não inclui o jogo.
 
-1. Use um aparelho ARM64 com **Android 10 ou mais recente**, **Vulkan 1.2 ou mais recente** e suporte à apresentação Vulkan.
-2. Instale o APK e abra o Moonfall Curse.
-3. Na primeira execução, selecione no Forge um dump descriptografado compatível, extraído da sua própria cópia do jogo, e aguarde a preparação. A ROM é fornecida pelo usuário.
+O [catálogo da principal](https://github.com/VictorGNW/MoonfallCurse-Android/blob/MM3D-Android/titles/mm3d/forge/supported_revisions.json) identifica a revisão **EUR**. A receita **USA v1.1** exige uma build que a inclua. Não basta renomear a imagem ou escolher outro idioma.
 
-## Recursos da pré-release
+## Qual versão estou usando?
 
-- **Gráficos:** tela cheia com resolução de saída detectada automaticamente. Os presets **Authentic** e **Enhanced for Mobile** usam escalas internas de 50% e 80%, respectivamente. Reaplique o preset para atualizar configurações salvas.
-- **Imagem:** SGSR Edge Direction nos modos compatíveis, com ampliação da cena 3D antes da composição da interface. A filtragem usa até 16× de anisotropia e quatro níveis de mipmap, conforme a textura e a GPU.
-- **Mods e traduções:** o instalador reconhece mods RomFS e pacotes de texturas em pastas internas do ZIP.
-- **Driver:** Mesa Turnip 26.3.0 R5 integrado para Adreno compatível, com retorno ao driver do sistema em caso de falha na inicialização.
+| Origem | O que conferir |
+|---|---|
+| [Releases](https://github.com/VictorGNW/MoonfallCurse-Android/releases) | As notas, o APK e o hash da mesma publicação. O nome da tag pode diferir da versão exibida pelo aplicativo. |
+| [Actions](https://github.com/VictorGNW/MoonfallCurse-Android/actions/workflows/android-apk-artifact.yml) | O campo `source_commit` de `BUILD_INFO.txt` identifica o código compilado. O workflow pode apontar para um commit anterior. |
+| Checkout local | Veja [os dados do produto](titles/mm3d/android.json) e o commit. O pacote Android é `org.triaevum.moonfallcurse`, variante `mc`. |
 
-## Desempenho e compatibilidade
+## O que está em desenvolvimento
 
-A pré-release passou por verificação de assinatura do APK e dos arquivos do Forge. Uma build de desenvolvimento foi instalada sobre a anterior no **Motorola Edge 60 (Mali-G615)**. Ainda faltam medições comparativas de tempo de GPU e validação dessa pré-release em Adreno 610 e Xclipse.
+Na principal `MM3D-Android`, a captura e a interpolação visual compartilham até duas threads auxiliares. A simulação continua separada da apresentação. O renderizador híbrido permite investigar os desenhos da cena e ainda usa PICA para desenhar o jogo. As mudanças no cache e na preparação de shaders precisam de medições com a mesma cena e o mesmo driver.
 
-O branch `MM3D-Android` também traz ajustes posteriores no cache de pipelines NRI e nos logs de misses de shaders PICA. Esses ajustes aguardam um APK e medições em hardware. O renderizador **Legacy Vulkan 1.1** segue no [roadmap](docs/renderer/LEGACY_VULKAN_1_1.md).
+As opções de Turnip, SGSR Edge Direction, transcodificação de texturas e presets variam entre builds. Consulte o [estado por revisão](https://github.com/VictorGNW/MoonfallCurse-Android/blob/MM3D-Android/docs/DEVELOPMENT_STATUS.md) antes de comparar resultados. Vulkan 1.1 continua em avaliação separada.
 
-## Compilar e relatar problemas
+## Diagnóstico e contribuição
 
-- [GitHub Actions](https://github.com/VictorGNW/MoonfallCurse-Android/actions/workflows/android-apk-artifact.yml) gera o APK como artefato da execução. A [build completa](docs/ANDROID_ACTIONS_BUILD.md) exige o pacote privado de insumos de compilação e, para o APK assinado, as configurações de assinatura do APK e do Forge. A [execução do commit `adba6f9`](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/47460793427) pulou a compilação por falta desses insumos e configurações.
-- Ao [relatar um problema](https://github.com/VictorGNW/MoonfallCurse-Android/issues), inclua a versão do APK ou commit, modelo do aparelho, Android, GPU e driver, passos para reproduzir e o diagnóstico do TriAevum.
-- Consulte o [índice técnico](docs/INDEX.md), o [estado do desenvolvimento](docs/DEVELOPMENT_STATUS.md) e o [guia de build Android](ports/android/MM3D.md).
+Ao abrir uma issue, informe versão ou SHA, aparelho, Android, GPU, driver, resolução interna, preset e modo de interpolação. Para travamentos, diga se a pausa se repete na segunda execução. Anexe o diagnóstico TriAevum após remover dados pessoais. Mantenha ROMs, saves, chaves e arquivos gerados do jogo em privado.
+
+Para compilar, consulte o [guia do Moonfall Curse](ports/android/MM3D.md) e o [processo de assinatura](docs/TRIAEVUM_ANDROID_RELEASE.md). A árvore pública sozinha não contém todos os insumos do APK completo.
 
 ## Créditos e licenças
 

@@ -1,5 +1,11 @@
 # Histórico documental
 
+## 2026-12-12
+
+- Revisados os guias de instalação, compilação e assinatura por origem do APK.
+- Documentadas a integração dos PRs #11 e #12 e as diferenças de código dos PRs #2 e #10 no [estado por revisão](DEVELOPMENT_STATUS.md).
+- Atualizados os guias de interpolação, pipelines, presets e Vulkan. Os resultados históricos mantêm a identificação da build.
+
 ## 2026-11-22
 - Consolidada documentação sobre compatibilidade ampla, performance, frame pacing, energia, Mali/Adreno/Xclipse, caches e troubleshooting.
 - Alterada direção planejada de upscaling para SGSR v1 com EdgeDir; não pressupõe implementação.

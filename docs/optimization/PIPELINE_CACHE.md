@@ -7,7 +7,7 @@
 - Medir misses a frio/quente e custos de preparação.
 - Não afirmar benefício sem resultados; manter fallback após invalidação.
 
-## Diagnóstico Android e Forge na branch experimental
+## Diagnóstico Android e Forge na principal
 
 Use duas execuções da mesma versão, perfil, driver, preset e cena. Guarde o `native-stderr.log` de cada uma antes de reiniciar. Preserve o cache entre elas. A [ferramenta de comparação](../../tools/android/shader_cache_report.py) funciona sem SDK.
 

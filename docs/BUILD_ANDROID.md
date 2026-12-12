@@ -1,11 +1,13 @@
-# Build Android — guia de validação
+# Como escolher a build Android
 
-Não inventar comandos; ler Gradle, CMake e scripts da branch antes de executar.
-1. Identificar módulo afetado e dependências Forge, Java/Kotlin e C++.
-2. Preferir teste unitário e compilação incremental ao build completo.
-3. Build e instalação de APK somente quando a alteração impactar integração Android.
-4. Usar chave de assinatura persistente existente; segredos fora do Git.
-5. Preservar applicationId, ABI arm64-v8a, assets, atualização e saves.
-6. Registrar commit, ferramentas, comando, resultado e APK apenas se realmente produzido.
+| Objetivo | Procedimento | Evidência esperada |
+|---|---|---|
+| Revisar documentação | Conferir links e comparar o diff | Apenas Markdown alterado |
+| Verificar lógica de CPU do renderizador híbrido | [Teste local do HNR](renderer/HNR.md#reprodução) | Resultado dos testes com e sem diagnóstico |
+| Investigar inicialização Vulkan | [Probe de apresentação](../ports/android/MM3D.md#standalone-vulkan-diagnostic) | Log de criação e apresentação, sem ROM |
+| Gerar APK com insumos privados | [Actions](ANDROID_ACTIONS_BUILD.md) ou [receita Linux](../ports/android/MM3D.md#prepare-the-publisher-build) | SHA do código, variante, hash, assinatura e logs |
+| Preparar uma atualização | [Auditoria da distribuição](TRIAEVUM_ANDROID_RELEASE.md) | Pacote, certificado, versão e assinatura do Forge conferidos |
 
-Não iniciar sessões de gameplay para validar mudanças sem solicitação.
+O aplicativo de distribuição usa `mc`, `org.triaevum.moonfallcurse` e `arm64-v8a`. A variante `dev` tem outro identificador. Em caso de falha de atualização, confira o motivo antes de remover qualquer instalação. Preserve os saves.
+
+Prefira testes específicos e compilação incremental. Registre o que foi executado e quais verificações dependem de hardware. Não execute gameplay autônomo sem solicitação.

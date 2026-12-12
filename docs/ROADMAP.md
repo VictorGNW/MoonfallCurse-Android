@@ -1,15 +1,15 @@
-# Prioridades de desenvolvimento do Android
+# Próximas etapas do Android
 
-A primeira prioridade está em andamento. As quatro seguintes orientam a próxima rodada de trabalho na branch experimental.
+O [estado por revisão](DEVELOPMENT_STATUS.md) registra o que já entrou na principal. A tabela abaixo descreve o que ainda precisa de verificação.
 
-| Ordem | Área | Próxima entrega e critério de validação |
+| Prioridade | Trabalho | Critério de conclusão |
 |---|---|---|
-| 1 | [Shaders e pipelines](optimization/PIPELINE_CACHE.md) | Reduzir esperas de 1–2 s. Comparar os mesmos trechos com caches frio e aquecido, distinguindo Shaderc, criação de pipelines e tempo de frame. |
-| 2 | [Renderizador híbrido](renderer/HNR.md) | Validar classificação, ordem e equivalência visual dos draws antes de ampliar o caminho nativo. Manter o fallback PICA e o HNR desligado por padrão. |
-| 3 | Forge e instalação | Verificar atualização e retomada após interrupção. Reutilizar pacotes compatíveis, recuperar arquivos incompletos e preservar assinatura, instalação e saves. |
-| 4 | Desempenho geral | Medir alocações por frame, contenção de mutex, esperas CPU/GPU, uploads e picos de memória. Corrigir os maiores custos reproduzíveis e comparar latência e estabilidade. |
-| 5 | APK experimental e diagnóstico | Fixar o SHA em `source_ref` nas builds de teste. Os workflows ainda usam `v0.5.0-alpha.2` por padrão. Identificar commit e perfil no diagnóstico e comparar p50, p95, p99 e pausas longas. |
+| 1 | [Pausas e pipelines](optimization/PIPELINE_CACHE.md) | Comparar a primeira e a segunda execução. Correlacionar pausas de 1–2 s com Shaderc, criação de pipelines, submit e espera de apresentação. |
+| 2 | [Renderização híbrida](renderer/HNR.md) | Demonstrar equivalência de cor, profundidade, stencil e ordem dos desenhos. Preservar PICA quando faltar evidência. |
+| 3 | Forge e atualizações | Combinar a receita USA com os testes de revisão e região. Verificar EUR, rejeição de dados incompatíveis, retomada, certificado e preservação dos saves. |
+| 4 | [CPU e interpolação](optimization/FRAME_GENERATION_SAFETY.md) | Comparar o modo automático com zero auxiliares. Registrar tempos de simulação, apresentação, p95/p99, memória e aquecimento em CPUs com dois e quatro núcleos rápidos. |
+| 5 | Distribuição | Revisar o padrão de `source_ref` e o filtro de push obsoleto. Conferir versão do manifesto, SHA, assinatura do APK e assinatura do Forge antes de publicar. |
 
-## Trabalho posterior
+## Integração gráfica
 
-Manter a negociação Vulkan por capacidades e a validação em Mali, Adreno e Xclipse. Acompanhar ciclo de vida do Android, bateria, aquecimento, recuperação de configurações, SGSR v1 EdgeDir, preset Enhanced for Mobile e Turnip opcional. Desenvolver o Legacy Vulkan 1.1 separadamente. Continuar os ajustes de touch, HUD, tradução e acessibilidade.
+Revisar as alterações do PR #10 por componente. Verificar o driver do sistema e a recuperação após falha do Turnip, a saída convencional quando SGSR estiver indisponível e o envio RGBA8 quando a conversão para ASTC não for possível. Qualificar Vulkan 1.1 separadamente. Registrar resultados em Mali, Adreno e Xclipse com o driver e a build usados em cada teste.
