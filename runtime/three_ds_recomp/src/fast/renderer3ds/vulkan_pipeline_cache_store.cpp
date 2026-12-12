@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <new>
 
 namespace Fast::Renderer3ds {
 namespace {
@@ -18,8 +19,8 @@ uint64_t Read(std::span<const uint8_t> bytes, size_t offset, size_t count) {
     for (size_t i = 0; i < count; ++i) value |= uint64_t{bytes[offset + i]} << (8U * i);
     return value;
 }
-uint64_t Checksum(std::span<const uint8_t> bytes) {
-    uint64_t hash = 1469598103934665603ULL;
+constexpr uint64_t kOffsetBasis = 1469598103934665603ULL;
+uint64_t Checksum(std::span<const uint8_t> bytes, uint64_t hash = kOffsetBasis) {
     for (auto byte : bytes) hash = (hash ^ byte) * 1099511628211ULL;
     return hash;
 }
@@ -34,13 +35,12 @@ VulkanPipelineCacheHeader MakePipelineCacheHeader(const VkPhysicalDeviceProperti
     return result;
 }
 
-bool LoadPipelineCacheData(const std::filesystem::path& path,
-                           const VulkanPipelineCacheHeader& expected,
-                           std::vector<uint8_t>& data, uint64_t maximumBytes) {
-    data.clear();
+template <class Allocate>
+static bool ReadCache(const std::filesystem::path& path, const VulkanPipelineCacheHeader& expected,
+                      uint64_t maximumBytes, Allocate allocate) {
     std::error_code error;
     const auto size = std::filesystem::file_size(path, error);
-    if (error || size <= kHeaderBytes || size > kHeaderBytes + maximumBytes) return false;
+    if (error || size <= kHeaderBytes || size - kHeaderBytes > maximumBytes || size - kHeaderBytes > SIZE_MAX) return false;
     std::ifstream input(path, std::ios::binary);
     std::array<uint8_t, kHeaderBytes> header{};
     if (!input.read(reinterpret_cast<char*>(header.data()), header.size())) return false;
@@ -50,10 +50,42 @@ bool LoadPipelineCacheData(const std::filesystem::path& path,
         Read(header, 20, 4) != expected.DriverVersion ||
         !std::equal(expected.Uuid.begin(), expected.Uuid.end(), header.begin() + 24) ||
         Read(header, 40, 8) != size - kHeaderBytes) return false;
-    std::vector<uint8_t> candidate(static_cast<size_t>(size - kHeaderBytes));
-    if (!input.read(reinterpret_cast<char*>(candidate.data()), candidate.size()) ||
-        input.peek() != std::char_traits<char>::eof() ||
-        Checksum(candidate) != Read(header, 48, 8)) return false;
+    // Verify in cache-sized chunks instead of rereading a large cold payload.
+    auto remaining = allocate(static_cast<size_t>(size - kHeaderBytes));
+    if (remaining.empty()) return false;
+    uint64_t hash = kOffsetBasis;
+    while (!remaining.empty()) {
+        auto block = remaining.first(std::min<size_t>(remaining.size(), 256 * 1024));
+        if (!input.read(reinterpret_cast<char*>(block.data()), block.size())) return false;
+        hash = Checksum(block, hash);
+        remaining = remaining.subspan(block.size());
+    }
+    return input.peek() == std::char_traits<char>::eof() && hash == Read(header, 48, 8);
+}
+
+bool LoadPipelineCacheInput(const std::filesystem::path& path, const VulkanPipelineCacheHeader& expected,
+                            PipelineCacheInput& data, uint64_t maximumBytes) {
+    data = {};
+    PipelineCacheInput candidate;
+    if (!ReadCache(path, expected, maximumBytes, [&](size_t size) {
+            // No zero pass over hundreds of MiB. The driver sees only a
+            // complete, identity-checked and checksum-verified payload.
+            candidate.Bytes.reset(new (std::nothrow) uint8_t[size]);
+            candidate.Size = candidate.Bytes ? size : 0;
+            return std::span<uint8_t>(candidate.Bytes.get(), candidate.Size);
+        })) return false;
+    data = std::move(candidate);
+    return true;
+}
+
+bool LoadPipelineCacheData(const std::filesystem::path& path, const VulkanPipelineCacheHeader& expected,
+                           std::vector<uint8_t>& data, uint64_t maximumBytes) {
+    data.clear();
+    std::vector<uint8_t> candidate;
+    if (!ReadCache(path, expected, maximumBytes, [&](size_t size) {
+            candidate.resize(size);
+            return std::span<uint8_t>(candidate);
+        })) return false;
     data = std::move(candidate);
     return true;
 }

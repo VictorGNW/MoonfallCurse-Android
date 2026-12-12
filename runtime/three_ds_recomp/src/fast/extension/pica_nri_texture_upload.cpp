@@ -67,6 +67,10 @@ bool PackPicaNriTextureUpload(
         static_cast<uint64_t>(layout.RowPitch) * height >
             layout.SlicePitch)
         return false;
+    if (rowBytes == layout.RowPitch) {
+        std::memcpy(destination.data() + layout.Offset, pixels.data(), pixels.size());
+        return true;
+    }
     for (uint32_t row = 0; row < height; ++row) {
         std::memcpy(
             destination.data() + layout.Offset +

@@ -40,11 +40,14 @@ class NriPicaTextureUploadPass final {
     bool Initialize(NriInteropContext& interop,
                     uint64_t bytesPerFrame);
     bool Execute(const NriPicaTextureUploadDesc& desc);
+    // Call only after the slot's submission fence signals.
+    uint64_t ReleaseIdleOverflow(uint32_t frameIndex);
     void ForgetTexture(VkImage image);
     void Shutdown();
 
     [[nodiscard]] bool Available() const;
     [[nodiscard]] uint64_t LastUploadedBytes() const;
+    [[nodiscard]] uint64_t ReservedBytes() const;
     [[nodiscard]] const std::string& UnavailableReason() const;
 
   private:

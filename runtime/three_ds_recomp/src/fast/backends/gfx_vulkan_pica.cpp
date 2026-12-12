@@ -211,45 +211,22 @@ void GfxRenderingAPIVulkan::RetireNativePicaGeometry(uint64_t identity) {
     }
     for (uint32_t frameIndex = 0; frameIndex < kFramesInFlight; ++frameIndex) {
         auto& buffer = found->second.Buffers[frameIndex];
-        if (buffer.Buffer == VK_NULL_HANDLE) {
-            continue;
-        }
-        mRetiredNativePicaGeometryBuffers[frameIndex].push_back(buffer);
-        buffer = {};
+        if (buffer)
+            mRetiredNativePicaGeometryBuffers[frameIndex].push_back(std::move(buffer));
     }
     mNativePicaGeometryBuffers.erase(found);
 }
 
 void GfxRenderingAPIVulkan::ReleaseRetiredNativePicaGeometryBuffers(uint32_t frameIndex) {
-    auto& retired = mRetiredNativePicaGeometryBuffers[frameIndex % kFramesInFlight];
-    for (auto& buffer : retired) {
-        if (buffer.Buffer != VK_NULL_HANDLE) {
-            mNriInterop.ForgetBuffer(buffer.Buffer);
-        }
-        DestroyBuffer(buffer);
-    }
-    retired.clear();
+    // Each slot holds its own lease until its fence signals. The final
+    // release also removes the NRI wrapper in DestroyBuffer.
+    mRetiredNativePicaGeometryBuffers[frameIndex % kFramesInFlight].clear();
 }
 
 void GfxRenderingAPIVulkan::DestroyNativePicaGeometryResources() {
-    for (auto& [_, geometry] : mNativePicaGeometryBuffers) {
-        for (auto& buffer : geometry.Buffers) {
-            if (buffer.Buffer != VK_NULL_HANDLE) {
-                mNriInterop.ForgetBuffer(buffer.Buffer);
-            }
-            DestroyBuffer(buffer);
-        }
-    }
     mNativePicaGeometryBuffers.clear();
-    for (auto& retired : mRetiredNativePicaGeometryBuffers) {
-        for (auto& buffer : retired) {
-            if (buffer.Buffer != VK_NULL_HANDLE) {
-                mNriInterop.ForgetBuffer(buffer.Buffer);
-            }
-            DestroyBuffer(buffer);
-        }
+    for (auto& retired : mRetiredNativePicaGeometryBuffers)
         retired.clear();
-    }
     mPicaGeometryRegistry.Clear();
     mPicaSceneFrame.Reset();
     mNativeSceneView.Reset();

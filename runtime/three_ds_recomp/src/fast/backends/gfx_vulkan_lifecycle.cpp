@@ -304,11 +304,12 @@ void GfxRenderingAPIVulkan::Init() {
     } else {
         VkPhysicalDeviceProperties properties{};
         vkGetPhysicalDeviceProperties(mPhysicalDevice, &properties);
-        std::vector<uint8_t> data;
+        Renderer3ds::PipelineCacheInput input;
         // The title's own cache file (VulkanPipelineCachePath): another
         // title's pipelines are never loaded, nor replaced by this title's.
         const auto nriCachePath = VulkanPipelineCachePath(true);
-        const bool loaded = LoadTitlePipelineCache(true, MakePipelineCacheHeader(properties), data);
+        const bool loaded = LoadTitlePipelineCache(true, MakePipelineCacheHeader(properties), input);
+        const auto data = input.View();
 #if defined(__ANDROID__)
         const auto cacheImportStart = std::chrono::steady_clock::now();
 #endif
@@ -336,6 +337,10 @@ void GfxRenderingAPIVulkan::Init() {
             // Leave large snapshots to clean shutdown. The driver's size
             // query lets the periodic worker skip the allocation and copy.
             flushPolicy.MinimumIntervalSeconds = 60.0;
+            // Preserve the first cold-cache checkpoint. Batch small updates
+            // to large warm caches; shutdown still stores the final state.
+            if (mMobileUma && mNriPicaPipelineBridge.PipelineStatistics().InitialCacheBytes >= (64ull << 20))
+                flushPolicy.MinimumNewPipelines = 16;
             constexpr uint64_t snapshotBudget = Renderer3ds::kMaximumAndroidPeriodicNriSnapshotBytes;
 #else
             constexpr uint64_t snapshotBudget = kMaximumNriPipelineCacheBytes;
@@ -422,8 +427,9 @@ void GfxRenderingAPIVulkan::Init() {
             "OOT3D Vulkan NRI PICA memory-fill clears unavailable: {}",
             mNriPicaMemoryFillClearPass.UnavailableReason());
     }
-    constexpr uint64_t kNriPicaTextureUploadBytesPerFrame =
-        64ULL * 1024ULL * 1024ULL;
+    const uint64_t kNriPicaTextureUploadBytesPerFrame = (mMobileUma ? 8ULL : 64ULL) << 20;
+    std::fprintf(stderr, "TRIAEVUM_UMA texture_upload_per_slot=%llu\n",
+                 static_cast<unsigned long long>(kNriPicaTextureUploadBytesPerFrame));
     if (!mNriPicaTextureUploadPass.Initialize(
             mNriInterop, kNriPicaTextureUploadBytesPerFrame)) {
         SPDLOG_INFO(
@@ -890,6 +896,12 @@ void GfxRenderingAPIVulkan::Shutdown() {
             vkDestroySampler(mDevice, sampler, nullptr);
         }
         mRetiredSamplers.clear();
+        std::fprintf(stderr, "TRIAEVUM_UMA shared_geometry_upload_bytes=%llu shared_uniform_bytes=%llu "
+                             "astc_arena_hits=%llu arena_reclaimed_bytes=%llu\n",
+                     static_cast<unsigned long long>(mSharedGeometryBytes),
+                     static_cast<unsigned long long>(mSharedUniformBytes),
+                     static_cast<unsigned long long>(mAstcArenaHits),
+                     static_cast<unsigned long long>(mArenaReclaimedBytes));
         std::fprintf(stderr, "TRIAEVUM_VULKAN_VERTEX_ARENA summary initial=%llu peak_frame_bytes=%llu grown=%u\n",
                      static_cast<unsigned long long>(InitialFrameVertexArenaBytes()),
                      static_cast<unsigned long long>(mPeakFrameVertexBytes), mFrameVertexArenaGrowths);

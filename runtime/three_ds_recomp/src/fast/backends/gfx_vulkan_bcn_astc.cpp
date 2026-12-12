@@ -1,6 +1,7 @@
 #if defined(__ANDROID__) && defined(ENABLE_OOT3D_VULKAN)
 #include "gfx_vulkan_pica_internal.h"
 #include "fast/renderer/spirv_pack.h"
+#include "fast/renderer3ds/mobile_memory.h"
 #include "fast/renderer3ds/vulkan_image_contract.h"
 
 #include <cstring>
@@ -97,6 +98,14 @@ void GfxRenderingAPIVulkan::ResetBcnAstcFrame(FrameResources& frame, bool shutdo
     for (auto& buffer : frame.RetiredAstcBuffers)
         DestroyBuffer(buffer);
     frame.RetiredAstcBuffers.clear();
+    // This slot's fence covers every dispatch and copy, including prefixes.
+    if (frame.AstcInputUsed) frame.AstcIdleFrames = 0;
+    if (shutdown || (frame.AstcInput.Buffer && ++frame.AstcIdleFrames >= 60)) {
+        DestroyBuffer(frame.AstcInput);
+        DestroyBuffer(frame.AstcOutput);
+        frame.AstcIdleFrames = 0;
+    }
+    frame.AstcInputUsed = frame.AstcOutputUsed = 0;
     if (frame.AstcDescriptorPool == VK_NULL_HANDLE)
         return;
     if (shutdown) {
@@ -158,6 +167,12 @@ bool GfxRenderingAPIVulkan::TryUploadBcnAsAstc(
     std::array<VkDescriptorSet, kMaxMipLevels> sets{};
     BufferAllocation input;
     BufferAllocation output;
+    constexpr VkDeviceSize inputBudget = 2ull << 20, outputBudget = 512ull << 10;
+    const auto inputStart = align(frame.AstcInputUsed);
+    const auto outputStart = align(frame.AstcOutputUsed);
+    const bool pooled = mMobileUma &&
+        Renderer3ds::FitsUpload(inputBudget, inputStart, inputSize) &&
+        Renderer3ds::FitsUpload(outputBudget, outputStart, outputSize);
     try {
         if (frame.AstcDescriptorPool == VK_NULL_HANDLE) {
             const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSetsPerFrame * 2};
@@ -179,17 +194,27 @@ bool GfxRenderingAPIVulkan::TryUploadBcnAsAstc(
             return false;
         CheckVk(allocated, "vkAllocateDescriptorSets(BCn ASTC)");
 
-        frame.RetiredAstcBuffers.reserve(frame.RetiredAstcBuffers.size() + 2);
-        input = CreateBuffer(inputSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
-        output = CreateBuffer(outputSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+        if (pooled && frame.AstcInput.Buffer) {
+            input = frame.AstcInput;
+            output = frame.AstcOutput;
+            ++mAstcArenaHits;
+        } else {
+            if (!pooled) frame.RetiredAstcBuffers.reserve(frame.RetiredAstcBuffers.size() + 2);
+            input = CreateBuffer(pooled ? inputBudget : inputSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                 Renderer3ds::kMappedUpload, true);
+            output = CreateBuffer(pooled ? outputBudget : outputSize,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+        }
         CreateNativePicaTextureStorage(texture, width, height, mipLevels, format, false);
         texture.UploadedMipLevels = mipLevels;
         RecreateSampler(texture);
     } catch (const std::exception& error) {
-        DestroyBuffer(input);
-        DestroyBuffer(output);
+        // Never free a borrowed slice still referenced by earlier commands.
+        if (!pooled || !frame.AstcInput.Buffer) {
+            DestroyBuffer(input);
+            DestroyBuffer(output);
+        }
         DestroyTexture(texture);
         if (!mBcnAstcUploadFailureLogged) {
             mBcnAstcUploadFailureLogged = true;
@@ -198,11 +223,22 @@ bool GfxRenderingAPIVulkan::TryUploadBcnAsAstc(
         return false;
     }
     // The fence also covers frames that submit several command buffer prefixes.
-    frame.RetiredAstcBuffers.push_back(input);
-    frame.RetiredAstcBuffers.push_back(output);
+    if (pooled) {
+        frame.AstcInput = input;
+        frame.AstcOutput = output;
+        frame.AstcInputUsed = inputStart + inputSize;
+        frame.AstcOutputUsed = outputStart + outputSize;
+    } else {
+        frame.RetiredAstcBuffers.push_back(input);
+        frame.RetiredAstcBuffers.push_back(output);
+    }
     size_t lowerOffset = 0;
     for (uint32_t level = 0; level < mipLevels; ++level) {
         auto& mip = mips[level];
+        if (pooled) {
+            mip.Input.offset += inputStart;
+            mip.Output.offset += outputStart;
+        }
         const auto source = level == 0 ? pixels : lowerLevels.subspan(lowerOffset, mip.Input.range);
         if (level != 0)
             lowerOffset += source.size();
@@ -250,7 +286,8 @@ bool GfxRenderingAPIVulkan::TryUploadBcnAsAstc(
     blocks.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     blocks.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     blocks.buffer = output.Buffer;
-    blocks.size = VK_WHOLE_SIZE;
+    blocks.offset = pooled ? outputStart : 0;
+    blocks.size = outputSize;
     VkImageMemoryBarrier image{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     image.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     image.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;

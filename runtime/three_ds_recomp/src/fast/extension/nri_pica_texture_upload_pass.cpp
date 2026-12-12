@@ -53,6 +53,7 @@ struct NriPicaTextureUploadPass::Impl {
     struct FrameUpload {
         uint64_t FrameId = std::numeric_limits<uint64_t>::max();
         std::vector<UploadBuffer> Buffers;
+        unsigned QuietFrames = 0;
     };
     std::array<FrameUpload, kFrameSlots> Frames{};
 
@@ -298,6 +299,7 @@ bool NriPicaTextureUploadPass::Execute(
         return false;
     mImpl->TextureMipStates[stateKey] = readable.After;
     upload->Used = layout->RequiredSize;
+    if (upload != &frame.Buffers.front()) frame.QuietFrames = 0;
     mImpl->LastUploadedBytes = desc.Pixels.size();
     return true;
 #endif
@@ -313,6 +315,24 @@ void NriPicaTextureUploadPass::ForgetTexture(VkImage image) {
                  ? mImpl->TextureMipStates.erase(it)
                  : std::next(it);
     }
+}
+
+uint64_t NriPicaTextureUploadPass::ReleaseIdleOverflow(uint32_t frameIndex) {
+#ifdef ENABLE_OOT3D_NRI
+    auto& frame = mImpl->Frames[frameIndex % kFrameSlots];
+    if (frame.Buffers.size() <= 1 || ++frame.QuietFrames < 120) return 0;
+    uint64_t bytes = 0;
+    for (size_t index = 1; index < frame.Buffers.size(); ++index) {
+        bytes += frame.Buffers[index].Capacity;
+        mImpl->DestroyUploadBuffer(frame.Buffers[index]);
+    }
+    frame.Buffers.resize(1);
+    frame.QuietFrames = 0;
+    return bytes;
+#else
+    (void)frameIndex;
+    return 0;
+#endif
 }
 
 void NriPicaTextureUploadPass::Shutdown() {
@@ -340,6 +360,15 @@ bool NriPicaTextureUploadPass::Available() const {
 #else
     return false;
 #endif
+}
+
+uint64_t NriPicaTextureUploadPass::ReservedBytes() const {
+    uint64_t total = 0;
+#ifdef ENABLE_OOT3D_NRI
+    for (const auto& frame : mImpl->Frames)
+        for (const auto& upload : frame.Buffers) total += upload.Capacity;
+#endif
+    return total;
 }
 
 uint64_t NriPicaTextureUploadPass::LastUploadedBytes() const {

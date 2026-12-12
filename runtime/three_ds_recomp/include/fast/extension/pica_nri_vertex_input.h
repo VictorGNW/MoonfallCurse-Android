@@ -23,6 +23,13 @@ bool RepackPicaNriVertexBinding(
     uint32_t packedStride, std::span<const uint8_t> source,
     std::vector<uint8_t>& packed, std::string* error = nullptr);
 
+// Append to the final geometry payload without a per-binding staging copy.
+bool AppendPackedPicaNriVertexBinding(
+    const PicaNriSourceVertexBinding& sourceBinding,
+    std::span<const PicaNriPackedVertexAttribute> packedAttributes,
+    uint32_t packedStride, std::span<const uint8_t> source,
+    std::vector<uint8_t>& packed, std::string* error = nullptr);
+
 bool BuildPicaNriPackedVertexStreams(
     std::span<const PicaNriSourceVertexStream> streams,
     std::span<const PicaNriSourceVertexAttribute> attributes,

@@ -23,7 +23,21 @@ bool CopyPicaNriUploadRanges(
         }
         total += range.Size;
     }
-    for (const auto& range : ranges) {
+    // Inactive uniforms often bind another live range. Count and copy
+    // identical slices once, after validating the complete transaction.
+    for (size_t i = 0; i < ranges.size(); ++i) {
+        const auto& range = ranges[i];
+        bool covered = false;
+        for (const auto& previous : ranges.first(i)) {
+            if (range.Offset >= previous.Offset && range.Offset + range.Size <= previous.Offset + previous.Size) {
+                covered = true;
+                break;
+            }
+        }
+        if (covered) {
+            total -= range.Size;
+            continue;
+        }
         std::memcpy(destination.data() + range.Offset,
                     source.data() + range.Offset,
                     static_cast<size_t>(range.Size));

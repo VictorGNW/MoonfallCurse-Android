@@ -2,6 +2,7 @@
 // and graphics pipelines.
 #ifdef ENABLE_OOT3D_VULKAN
 #include "gfx_vulkan_internal.h"
+#include "fast/renderer3ds/mobile_memory.h"
 #include "fast/extension/pica_attachment_formats.h"
 
 namespace Fast {
@@ -57,14 +58,16 @@ VkDeviceSize GfxRenderingAPIVulkan::EnsureFrameVertexCapacity(VkDeviceSize bytes
     SPDLOG_INFO("OOT3D Vulkan per-frame vertex arena grown {} -> {} bytes (request {})", frame.VertexBuffer.Size,
                 grown, bytes);
     ++mFrameVertexArenaGrowths;
+    mPeakFrameVertexBytes = std::max(mPeakFrameVertexBytes, frame.VertexBytesUsed);
+    frame.VertexQuietFrames = 0;
     frame.RetiredVertexBuffers.push_back(frame.VertexBuffer);
     frame.VertexBuffer = replacement;
     frame.VertexBytesUsed = 0;
     return 0;
 }
 
-VkDeviceSize GfxRenderingAPIVulkan::InitialFrameVertexArenaBytes() {
-    constexpr VkDeviceSize kDefault = 64ull * 1024ull * 1024ull;
+VkDeviceSize GfxRenderingAPIVulkan::InitialFrameVertexArenaBytes() const {
+    const VkDeviceSize kDefault = mMobileUma ? Renderer3ds::kMobileArenaBytes : Renderer3ds::kDefaultArenaBytes;
     // Diagnostic only: a deliberately small arena exercises the growth path.
     if (const char* value = std::getenv("TRIAEVUM_VULKAN_VERTEX_ARENA_KIB"); value != nullptr && *value != '\0') {
         char* end = nullptr;
@@ -77,10 +80,31 @@ VkDeviceSize GfxRenderingAPIVulkan::InitialFrameVertexArenaBytes() {
     return kDefault;
 }
 
+void GfxRenderingAPIVulkan::TrimFrameVertexArena(FrameResources& frame) {
+    if (mMobileUma && Renderer3ds::TrimVertexArena(frame.VertexBuffer.Size, frame.VertexBytesUsed,
+                                                  frame.VertexQuietFrames) &&
+        InitialFrameVertexArenaBytes() == Renderer3ds::kMobileArenaBytes) {
+        // This slot's fence has signalled. Keep the old arena on allocation failure.
+        try {
+            const auto smaller = CreateBuffer(Renderer3ds::kMobileArenaBytes,
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                Renderer3ds::kMappedUpload, true);
+            mArenaReclaimedBytes += frame.VertexBuffer.Size - smaller.Size;
+            DestroyBuffer(frame.VertexBuffer);
+            frame.VertexBuffer = smaller;
+        } catch (const VulkanCallError& failure) {
+            if (failure.Result != VK_ERROR_OUT_OF_DEVICE_MEMORY && failure.Result != VK_ERROR_OUT_OF_HOST_MEMORY &&
+                failure.Result != VK_ERROR_MEMORY_MAP_FAILED && failure.Result != VK_ERROR_TOO_MANY_OBJECTS)
+                throw;
+        }
+    }
+}
+
 void GfxRenderingAPIVulkan::CreateFrameResources() {
     const VkDeviceSize kVertexArenaSize = InitialFrameVertexArenaBytes();
     constexpr VkDeviceSize kUniformArenaSize = 4ull * 1024ull * 1024ull;
     for (auto& frame : mFrameResources) {
+        frame.VertexQuietFrames = 0;
         frame.VertexBuffer =
             CreateBuffer(kVertexArenaSize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
                                                VK_BUFFER_USAGE_INDEX_BUFFER_BIT |

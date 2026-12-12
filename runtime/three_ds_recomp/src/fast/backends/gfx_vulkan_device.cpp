@@ -2,6 +2,7 @@
 // and the swapchain.
 #ifdef ENABLE_OOT3D_VULKAN
 #include "gfx_vulkan_internal.h"
+#include "fast/renderer3ds/mobile_memory.h"
 #include "gfx_vulkan_raster_stats.h"
 #include "fast/backends/startup_checkpoints.h"
 #include "fast/renderer3ds/vulkan_commands.h"
@@ -251,6 +252,20 @@ void GfxRenderingAPIVulkan::PickPhysicalDevice() {
     vkGetPhysicalDeviceProperties(mPhysicalDevice, &properties);
     mVulkan11Compatibility =
         std::min(properties.apiVersion, mVulkanInstanceApiVersion) < VK_API_VERSION_1_2;
+    vkGetPhysicalDeviceMemoryProperties(mPhysicalDevice, &mMemoryProperties);
+    mMobileUma = false;
+    mPeakFrameVertexBytes = 0;
+    mFrameVertexArenaGrowths = 0;
+    mSharedGeometryBytes = mSharedUniformBytes = mAstcArenaHits = mArenaReclaimedBytes = 0;
+#ifdef __ANDROID__
+    const auto upload = Renderer3ds::SharedUploadType(mMemoryProperties, ~0U, 0);
+    const char* uma = std::getenv("TRIAEVUM_MOBILE_UMA");
+    mMobileUma = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU &&
+                 upload.has_value() && (!uma || std::string_view(uma) != "0");
+    std::fprintf(stderr, "TRIAEVUM_UMA enabled=%u upload_candidate=%d heaps=%u types=%u arena_per_slot=%llu\n",
+                 unsigned(mMobileUma), upload ? int(*upload) : -1, mMemoryProperties.memoryHeapCount,
+                 mMemoryProperties.memoryTypeCount, static_cast<unsigned long long>(InitialFrameVertexArenaBytes()));
+#endif
     mVulkanAdapterVendorId = properties.vendorID;
     mVulkanAdapterDeviceId = properties.deviceID;
     mNativePicaSupportedSampleCounts =
@@ -767,8 +782,9 @@ void GfxRenderingAPIVulkan::CreatePipelineCache() {
     vkGetPhysicalDeviceProperties(mPhysicalDevice, &properties);
     const VulkanPipelineCacheHeader expected =
         MakePipelineCacheHeader(properties);
-    std::vector<uint8_t> cachedData;
-    bool loaded = LoadTitlePipelineCache(false, expected, cachedData);
+    Renderer3ds::PipelineCacheInput input;
+    bool loaded = LoadTitlePipelineCache(false, expected, input);
+    auto cachedData = input.View();
 
     VkPipelineCacheCreateInfo createInfo{
         VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO
@@ -788,7 +804,8 @@ void GfxRenderingAPIVulkan::CreatePipelineCache() {
             static_cast<int>(result));
         createInfo.initialDataSize = 0;
         createInfo.pInitialData = nullptr;
-        cachedData.clear();
+        cachedData = {};
+        input = {};
         loaded = false;
         mPipelineCache = VK_NULL_HANDLE;
         result = vkCreatePipelineCache(mDevice, &createInfo, nullptr,
@@ -1806,8 +1823,11 @@ VkFormat GfxRenderingAPIVulkan::FindDepthFormat() const {
 
 uint32_t GfxRenderingAPIVulkan::FindMemoryType(uint32_t typeFilter,
                                                VkMemoryPropertyFlags properties) const {
-    VkPhysicalDeviceMemoryProperties memoryProperties{};
-    vkGetPhysicalDeviceMemoryProperties(mPhysicalDevice, &memoryProperties);
+    const auto& memoryProperties = mMemoryProperties;
+    if (mMobileUma && (properties & Renderer3ds::kMappedUpload) == Renderer3ds::kMappedUpload) {
+        if (auto preferred = Renderer3ds::SharedUploadType(memoryProperties, typeFilter, properties))
+            return *preferred;
+    }
     for (uint32_t index = 0; index < memoryProperties.memoryTypeCount; ++index) {
         if ((typeFilter & (1u << index)) != 0 &&
             (memoryProperties.memoryTypes[index].propertyFlags & properties) == properties) {
@@ -1821,8 +1841,7 @@ uint32_t GfxRenderingAPIVulkan::FindReadbackMemoryType(uint32_t typeFilter) cons
     // CPU reads of GPU-written staging are the dominant cost of the ordered raw
     // copy when the staging lands in write-combined memory (measured 25.5 ms
     // per copy, ~289 MB/s). Prefer cached host-visible memory for readbacks.
-    VkPhysicalDeviceMemoryProperties memoryProperties{};
-    vkGetPhysicalDeviceMemoryProperties(mPhysicalDevice, &memoryProperties);
+    const auto& memoryProperties = mMemoryProperties;
     constexpr VkMemoryPropertyFlags required = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
     const VkMemoryPropertyFlags preferences[] = {
         VK_MEMORY_PROPERTY_HOST_CACHED_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
@@ -1855,8 +1874,7 @@ GfxRenderingAPIVulkan::BufferAllocation GfxRenderingAPIVulkan::CreateReadbackBuf
     VkMemoryRequirements requirements{};
     vkGetBufferMemoryRequirements(mDevice, buffer.Buffer, &requirements);
     const uint32_t typeIndex = FindReadbackMemoryType(requirements.memoryTypeBits);
-    VkPhysicalDeviceMemoryProperties memoryProperties{};
-    vkGetPhysicalDeviceMemoryProperties(mPhysicalDevice, &memoryProperties);
+    const auto& memoryProperties = mMemoryProperties;
     if (coherent != nullptr) {
         *coherent =
             (memoryProperties.memoryTypes[typeIndex].propertyFlags &
@@ -1881,8 +1899,7 @@ void GfxRenderingAPIVulkan::CreateDepthResources() {
     mDepthImageViews.resize(count);
     VkImageUsageFlags usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     uint32_t lazyTypes = 0;
-    VkPhysicalDeviceMemoryProperties memory{};
-    vkGetPhysicalDeviceMemoryProperties(mPhysicalDevice, &memory);
+    const auto& memory = mMemoryProperties;
     for (uint32_t type = 0; type < memory.memoryTypeCount; ++type) {
         if ((memory.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT) != 0U)
             lazyTypes |= (1U << type);

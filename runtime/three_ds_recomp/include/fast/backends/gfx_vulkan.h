@@ -8,6 +8,7 @@
 
 #include "fast/backends/gfx_rendering_api.h"
 #include <functional>
+#include <memory>
 #include "fast/backends/gpu_copy_image_pool.h"
 #include "fast/renderer/spirv_cache.h"
 #include "fast/renderer3ds/pica_shader_module_identity.h"
@@ -517,6 +518,7 @@ public:
         BufferAllocation VertexBuffer;
         BufferAllocation UniformBuffer;
         VkDeviceSize VertexBytesUsed = 0;
+        uint32_t VertexQuietFrames = 0;
         VkDeviceSize UniformBytesUsed = 0;
         std::optional<VkDeviceSize> SurfaceLightingUniformOffset;
         Renderer3ds::PicaSurfaceLightingUniforms SurfaceLightingUniforms;
@@ -533,6 +535,9 @@ public:
 #ifdef __ANDROID__
         VkDescriptorPool AstcDescriptorPool = VK_NULL_HANDLE;
         std::vector<BufferAllocation> RetiredAstcBuffers;
+        BufferAllocation AstcInput, AstcOutput;
+        VkDeviceSize AstcInputUsed = 0, AstcOutputUsed = 0;
+        uint32_t AstcIdleFrames = 0;
 #endif
     };
 
@@ -635,8 +640,10 @@ public:
         uint64_t UberSurfaceDraws = 0, UberPbrDraws = 0, UberReliefDraws = 0, UberToonDraws = 0;
     };
 
+    using GeometryBufferRef = std::shared_ptr<BufferAllocation>;
     struct NativePicaGeometryBuffer {
-        std::array<BufferAllocation, kFramesInFlight> Buffers{};
+        std::array<GeometryBufferRef, kFramesInFlight> Buffers{};
+        std::array<uint32_t, kFramesInFlight> RecordedFrame{};
         std::array<uint64_t, kFramesInFlight> ContentVersions{};
         std::array<uint64_t, kFramesInFlight> StructuralSignatures{};
         Renderer3ds::PicaShadowCasterCache ShadowCaster;
@@ -1064,7 +1071,8 @@ public:
     // Grows the current frame's vertex/upload arena so `bytes` fit at the
     // next 16-byte offset; returns that offset.
     VkDeviceSize EnsureFrameVertexCapacity(VkDeviceSize bytes);
-    static VkDeviceSize InitialFrameVertexArenaBytes();
+    VkDeviceSize InitialFrameVertexArenaBytes() const;
+    void TrimFrameVertexArena(FrameResources& frame);
     // Cacheable geometry uses its per-identity buffer, uploaded once per
     // content version and frame slot; other geometry is copied into the
     // frame's transient arena.
@@ -1367,6 +1375,12 @@ public:
     VkInstance mInstance = VK_NULL_HANDLE;
     VkSurfaceKHR mSurface = VK_NULL_HANDLE;
     VkPhysicalDevice mPhysicalDevice = VK_NULL_HANDLE;
+    VkPhysicalDeviceMemoryProperties mMemoryProperties{};
+    bool mMobileUma = false;
+    uint64_t mSharedGeometryBytes = 0;
+    uint64_t mSharedUniformBytes = 0;
+    uint64_t mAstcArenaHits = 0;
+    uint64_t mArenaReclaimedBytes = 0;
     uint32_t mVulkanInstanceApiVersion = VK_API_VERSION_1_2;
     bool mVulkan11Compatibility = false;
     VkDevice mDevice = VK_NULL_HANDLE;
@@ -1583,7 +1597,7 @@ public:
     // no longer available is withdrawn from F1 (its capability).
     void WithdrawFailedUpscaler(Extension::UpscalerProvider provider);
     std::string mReportedUpscalerFallback;
-    std::array<std::vector<BufferAllocation>, kFramesInFlight> mRetiredNativePicaGeometryBuffers;
+    std::array<std::vector<GeometryBufferRef>, kFramesInFlight> mRetiredNativePicaGeometryBuffers;
     Extension::PicaShaderPipelineCache mPicaShaderPipelineCache;
     Extension::PicaAotShaderPack mPicaAotShaderPack;
     Renderer::SpirvCache mCompiledShaderCache;

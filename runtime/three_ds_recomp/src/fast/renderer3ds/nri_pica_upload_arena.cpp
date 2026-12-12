@@ -2,13 +2,14 @@
 
 #ifdef ENABLE_RENDERER3DS_NRI
 
+#include <algorithm>
 #include <limits>
 
 namespace Fast::Renderer3ds {
 namespace {
 
 // Buffers span whole multiples of the largest nonCoherentAtomSize Vulkan
-// permits, so a whole-buffer flush is always a valid range.
+// permits, so rounding the final written byte up cannot cross the buffer.
 constexpr uint64_t kFlushAtom = 256U;
 
 uint64_t FlushableSize(uint64_t size) {
@@ -18,8 +19,17 @@ uint64_t FlushableSize(uint64_t size) {
 // The mappings are persistent: host writes reach the GPU only after a flush
 // when NRI placed a buffer in non-coherent memory. NRI's Unmap flushes the
 // last mapped range there and does nothing on coherent memory.
-void Publish(nri::CoreInterface& core, nri::Buffer& buffer, uint64_t size) {
-    core.MapBuffer(buffer, 0, FlushableSize(size));
+void Publish(nri::CoreInterface& core, nri::Buffer& buffer, std::span<const PicaNriUploadRange> ranges) {
+    if (ranges.empty()) return;
+    // Copy() already validated all ranges. Keep the flush atom-aligned
+    // without flushing the entire arena on every draw.
+    uint64_t begin = ranges.front().Offset, end = begin;
+    for (auto range : ranges) {
+        begin = std::min(begin, range.Offset);
+        end = std::max(end, range.Offset + range.Size);
+    }
+    begin = begin / kFlushAtom * kFlushAtom;
+    core.MapBuffer(buffer, begin, FlushableSize(end) - begin);
     core.UnmapBuffer(buffer);
 }
 
@@ -103,8 +113,8 @@ bool NriPicaUploadArena::Copy(
     if (vertexBytes >
         std::numeric_limits<uint64_t>::max() - uniformBytes)
         return false;
-    Publish(*mCore, *mUniformBuffer, mUniformSize);
-    Publish(*mCore, *mVertexBuffer, mVertexSize);
+    Publish(*mCore, *mUniformBuffer, uniformRanges);
+    Publish(*mCore, *mVertexBuffer, vertexRanges);
     copiedBytes = uniformBytes + vertexBytes;
     return true;
 }

@@ -63,7 +63,15 @@ uint64_t StructuralSignature(const PicaGeometryRequest& request) {
 
 bool BuildPreparedGeometry(const PicaGeometryRequest& request, uint64_t structuralSignature,
                            PicaPreparedGeometry& prepared) {
-    prepared = {};
+    // Keep ordinary transient allocations between draws. Do not pin
+    // unusually large transient payloads for the rest of the session.
+    if (prepared.Payload.capacity() > (4u << 20)) prepared.Payload = std::vector<uint8_t>{};
+    prepared.Payload.clear();
+    prepared.SourceBindings.clear();
+    prepared.PackedBindings.clear();
+    prepared.PackedError.clear();
+    prepared.PackedValid = false;
+    prepared.IndexOffset = 0;
     prepared.Identity = request.Identity;
     prepared.ContentVersion = request.ContentVersion;
     prepared.StructuralSignature = structuralSignature;
@@ -84,17 +92,48 @@ bool BuildPreparedGeometry(const PicaGeometryRequest& request, uint64_t structur
     }
 
     if (request.BuildPackedStreams) {
-        std::vector<PicaNriPackedVertexStream> packedStreams;
-        prepared.PackedValid = BuildPicaNriPackedVertexStreams(request.VertexStreams, request.VertexAttributes,
-                                                               packedStreams, &prepared.PackedError);
-        if (prepared.PackedValid) {
-            prepared.PackedBindings.reserve(packedStreams.size());
-            for (const auto& stream : packedStreams) {
-                uint64_t offset = 0;
-                if (!AppendPayload(prepared.Payload, stream.Bytes, 16U, offset)) {
-                    return false;
+        const size_t originalBytes = prepared.Payload.size();
+        std::vector<PicaNriSourceVertexBinding> bindings;
+        bindings.reserve(request.VertexStreams.size());
+        for (const auto& stream : request.VertexStreams) bindings.push_back(stream.Binding);
+        const auto layout = BuildPicaNriVertexInputLayout(bindings, request.VertexAttributes);
+        prepared.PackedValid = layout.Valid() && !layout.Bindings.empty();
+        if (!prepared.PackedValid) {
+            prepared.PackedError = layout.Valid() ? "PICA vertex streams and attributes are required" : layout.Error;
+        } else {
+            // Layout builder emits binding groups in source order, with
+            // attributes sorted by location. Unreferenced streams have no group.
+            size_t next = 0;
+            auto remaining = std::span(layout.Attributes);
+            prepared.PackedBindings.reserve(layout.Bindings.size());
+            for (size_t i = 0; i < request.VertexStreams.size() && next < layout.Bindings.size(); ++i) {
+                const auto& src = request.VertexStreams[i];
+                const auto& out = layout.Bindings[next];
+                if (src.Binding.Binding != out.Binding) continue;
+                ++next;
+                const size_t count = out.ByteStride / (4U * sizeof(float));
+                const auto group = remaining.first(count);
+                remaining = remaining.subspan(count);
+                const bool identical = src.Binding.ByteStride == out.ByteStride &&
+                    src.Bytes.size() % out.ByteStride == 0 &&
+                    std::all_of(group.begin(), group.end(), [](const auto& attr) {
+                        return attr.SourceScalar == PicaNriVertexScalar::Float &&
+                               attr.SourceComponentCount == 4 && attr.SourceByteOffset == attr.ByteOffset;
+                    });
+                if (identical) {
+                    prepared.PackedBindings.push_back(prepared.SourceBindings[i]);
+                    continue;
                 }
-                prepared.PackedBindings.push_back({ stream.Binding, offset, stream.Bytes.size(), stream.ByteStride });
+                uint64_t offset = 0;
+                if (!AlignPayload(prepared.Payload, 16U, offset)) return false;
+                if (!AppendPackedPicaNriVertexBinding(src.Binding, group, out.ByteStride, src.Bytes,
+                                                      prepared.Payload, &prepared.PackedError)) {
+                    prepared.PackedValid = false;
+                    prepared.Payload.resize(originalBytes);
+                    prepared.PackedBindings.clear();
+                    break;
+                }
+                prepared.PackedBindings.push_back({out.Binding, offset, prepared.Payload.size() - offset, out.ByteStride});
             }
         }
     }

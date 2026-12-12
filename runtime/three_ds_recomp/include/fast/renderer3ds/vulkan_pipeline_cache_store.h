@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -29,6 +30,15 @@ struct VulkanPipelineCacheHeader {
 };
 
 VulkanPipelineCacheHeader MakePipelineCacheHeader(const VkPhysicalDeviceProperties& properties);
+// Temporary storage owned only until the driver consumes the cache.
+struct PipelineCacheInput {
+    std::unique_ptr<uint8_t[]> Bytes;
+    size_t Size = 0;
+    std::span<const uint8_t> View() const { return {Bytes.get(), Size}; }
+};
+bool LoadPipelineCacheInput(const std::filesystem::path& path,
+                            const VulkanPipelineCacheHeader& expected,
+                            PipelineCacheInput& data, uint64_t maximumBytes);
 bool LoadPipelineCacheData(const std::filesystem::path& path,
                            const VulkanPipelineCacheHeader& expected,
                            std::vector<uint8_t>& data,

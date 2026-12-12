@@ -777,6 +777,8 @@ void GfxRenderingAPIVulkan::StartFrame() {
     frame.RetiredUniformBuffers.clear();
     for (auto& buffer : frame.RetiredVertexBuffers) DestroyBuffer(buffer);
     frame.RetiredVertexBuffers.clear();
+    TrimFrameVertexArena(frame);
+    if (mMobileUma) mArenaReclaimedBytes += mNriPicaTextureUploadPass.ReleaseIdleOverflow(mCurrentFrame);
 #ifdef __ANDROID__
     ResetBcnAstcFrame(frame, false);
 #endif
@@ -930,6 +932,25 @@ void GfxRenderingAPIVulkan::StartFrame() {
         const char* value = std::getenv("TRIAEVUM_GPU_MEMORY_TRACE");
         return value != nullptr && value[0] == '1';
     }();
+#ifdef __ANDROID__
+    if (mFrameCounter % 600U == 0U && (memoryTrace || mDiagnostics.Enabled())) {
+        uint64_t vertices = 0, uniforms = 0, astc = 0;
+        for (const auto& slot : mFrameResources) {
+            vertices += slot.VertexBuffer.Size;
+            uniforms += slot.UniformBuffer.Size;
+            astc += slot.AstcInput.Size + slot.AstcOutput.Size;
+        }
+        std::fprintf(stderr, "TRIAEVUM_UMA frame=%u vertex_capacity=%llu uniform_capacity=%llu "
+                     "texture_upload_capacity=%llu astc_pool_capacity=%llu shared_geometry_upload_bytes=%llu "
+                     "shared_uniform_bytes=%llu astc_arena_hits=%llu arena_reclaimed_bytes=%llu\n",
+                     mFrameCounter, static_cast<unsigned long long>(vertices),
+                     static_cast<unsigned long long>(uniforms),
+                     static_cast<unsigned long long>(mNriPicaTextureUploadPass.ReservedBytes()),
+                     static_cast<unsigned long long>(astc), static_cast<unsigned long long>(mSharedGeometryBytes),
+                     static_cast<unsigned long long>(mSharedUniformBytes), static_cast<unsigned long long>(mAstcArenaHits),
+                     static_cast<unsigned long long>(mArenaReclaimedBytes));
+    }
+#endif
     if (memoryTrace && mFrameCounter % 5U == 0U) {
         size_t poolEntries = 0;
         uint64_t poolBytes = 0;

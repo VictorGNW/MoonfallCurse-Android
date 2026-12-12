@@ -307,27 +307,49 @@ GfxRenderingAPIVulkan::NativePicaGeometryPlacement GfxRenderingAPIVulkan::PlaceN
     auto& frame = mFrameResources[mCurrentFrame];
     if (resolution.Cacheable) {
         auto& cached = mNativePicaGeometryBuffers[geometry.Identity];
-        auto& buffer = cached.Buffers[mCurrentFrame];
-        const VkDeviceSize payloadSize = static_cast<VkDeviceSize>(geometry.Payload.size());
-        if (buffer.Buffer == VK_NULL_HANDLE || buffer.Size < payloadSize) {
-            if (buffer.Buffer != VK_NULL_HANDLE) {
-                mNriInterop.ForgetBuffer(buffer.Buffer);
+        auto& slot = cached.Buffers[mCurrentFrame];
+        const auto matches = [&](size_t index) {
+            return cached.Buffers[index] && cached.ContentVersions[index] == geometry.ContentVersion &&
+                   cached.StructuralSignatures[index] == geometry.StructuralSignature;
+        };
+        if (!matches(mCurrentFrame)) {
+            // Another draw in this command buffer can already read the old
+            // version. Its lease must survive even if this slot changes again.
+            if (slot && cached.RecordedFrame[mCurrentFrame] == mFrameCounter)
+                mRetiredNativePicaGeometryBuffers[mCurrentFrame].push_back(std::move(slot));
+            GeometryBufferRef shared;
+            if (mMobileUma) {
+                for (size_t index = 0; index < kFramesInFlight; ++index) {
+                    if (index != mCurrentFrame && matches(index)) {
+                        shared = cached.Buffers[index];
+                        break;
+                    }
+                }
             }
-            DestroyBuffer(buffer);
-            buffer = CreateBuffer(payloadSize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
-            cached.ContentVersions[mCurrentFrame] = 0U;
-            cached.StructuralSignatures[mCurrentFrame] = 0U;
-        }
-        if (cached.ContentVersions[mCurrentFrame] != geometry.ContentVersion ||
-            cached.StructuralSignatures[mCurrentFrame] != geometry.StructuralSignature) {
-            std::memcpy(buffer.Mapped, geometry.Payload.data(), geometry.Payload.size());
-            if (cpuTimings != nullptr) {
-                cpuTimings->GeometryPersistentUploadBytes += geometry.Payload.size();
+            if (shared) {
+                mSharedGeometryBytes += geometry.Payload.size();
+                slot = std::move(shared);
+            } else {
+                // Only a unique allocation from a completed slot is writable.
+                if (!slot || slot.use_count() != 1 || slot->Size < geometry.Payload.size()) {
+                    GeometryBufferRef fresh(new BufferAllocation{}, [this](BufferAllocation* allocation) {
+                        DestroyBuffer(*allocation);
+                        delete allocation;
+                    });
+                    *fresh = CreateBuffer(geometry.Payload.size(),
+                        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+                    slot = std::move(fresh);
+                }
+                std::memcpy(slot->Mapped, geometry.Payload.data(), geometry.Payload.size());
+                if (cpuTimings)
+                    cpuTimings->GeometryPersistentUploadBytes += geometry.Payload.size();
             }
             cached.ContentVersions[mCurrentFrame] = geometry.ContentVersion;
             cached.StructuralSignatures[mCurrentFrame] = geometry.StructuralSignature;
         }
+        cached.RecordedFrame[mCurrentFrame] = mFrameCounter;
+        const auto& buffer = *slot;
         cached.LastUsedFrame = mFrameCounter;
         if (cpuTimings != nullptr) {
             cpuTimings->GeometryPersistentDraws = 1U;
@@ -633,10 +655,13 @@ bool GfxRenderingAPIVulkan::PreparePicaSequenceDraw(
                 return true;
             }
         }
-        // The ordered submission owns the transient arena: a caster that does
-        // not fit stays out of this sample's map rather than exhausting it.
+        // Preserve caster admission with a smaller mobile arena. Placement
+        // can grow the slot, retaining previous buffers until its fence.
+        static const bool explicitVertexBudget = std::getenv("TRIAEVUM_VULKAN_VERTEX_ARENA_KIB") != nullptr;
+        const VkDeviceSize casterBudget = mMobileUma && !explicitVertexBudget
+            ? std::max<VkDeviceSize>(frame.VertexBuffer.Size, 64ull << 20) : frame.VertexBuffer.Size;
         const bool placeable = resolution.Cacheable ||
-            ((frame.VertexBytesUsed + 15U) & ~VkDeviceSize(15U)) + geometry.Payload.size() <= frame.VertexBuffer.Size;
+            ((frame.VertexBytesUsed + 15U) & ~VkDeviceSize(15U)) + geometry.Payload.size() <= casterBudget;
         if (!geometry.PackedValid || !layout.Valid() || layout.Bindings.empty() || layout.Attributes.empty() ||
             !placeable) {
             mDiagnostics.RecordNriDirectionalShadowPreparation(false, !resolution.Cacheable);
@@ -2862,8 +2887,12 @@ bool GfxRenderingAPIVulkan::RecordWorldDraw(
 #endif
         const VkDeviceSize surfacePayloadSize =
             Renderer3ds::PicaSurfaceUniformUploadSize(uniformSurface, drawBalanceApplied);
+        // Both descriptors are read-only and receive the same UI clip patch.
+        // Do not compare contents or read back write-combined memory.
+        const bool sameVertexUniform = previousVertexUniformBytes.data() == draw.VertexUniformBytes.data() &&
+                                       previousVertexUniformBytes.size() == draw.VertexUniformBytes.size();
         const std::array<VkDeviceSize, 7> uniformSizes{
-            draw.VertexUniformBytes.size(), previousVertexUniformBytes.size(),
+            draw.VertexUniformBytes.size(), sameVertexUniform ? 0 : previousVertexUniformBytes.size(),
             draw.FragmentUniformBytes.size(), uniformShadow ? directionalShadowUniformSize : 0U,
             uniformToon ? toonBytes.size() : 0U,
             surfacePayloadSize,
@@ -2900,7 +2929,8 @@ bool GfxRenderingAPIVulkan::RecordWorldDraw(
         const VkDeviceSize vertexUniformOffset =
             uploadUniform(draw.VertexUniformBytes);
         const VkDeviceSize previousVertexUniformOffset =
-            uploadUniform(previousVertexUniformBytes);
+            sameVertexUniform ? vertexUniformOffset : uploadUniform(previousVertexUniformBytes);
+        if (sameVertexUniform) mSharedUniformBytes += draw.VertexUniformBytes.size();
 #if defined(__ANDROID__)
         uint32_t gradientTextureMask = 0U;
         if (mTextureMipLimit != 0U) {
@@ -3230,6 +3260,7 @@ bool GfxRenderingAPIVulkan::RecordWorldDraw(
                 std::memcpy(static_cast<uint8_t*>(frame.UniformBuffer.Mapped) + offset +
                                 Extension::kPicaPackedVertexClipScaleDeltaOffset,
                             clipScaleDelta.data(), sizeof(clipScaleDelta));
+                if (sameVertexUniform) break;
             }
         }
         const float framebufferScaleX = rasterCanvas.ScaleX;
