@@ -85,6 +85,7 @@ struct Oot3dPicaPresentationSchedulerState {
 // presentation. Raw-copy completion belongs only to the native dependency.
 class Oot3dPicaPresentationScheduler final {
 public:
+  void SetWorkers(const std::shared_ptr<VisualDrawWorkers>& workers) { mWorkers = workers; }
   void Capture(Oot3dPicaVulkanDrawPlan plan);
   void Capture(Oot3dPicaMemoryFillSubmission fill);
   void Capture(Oot3dPicaDisplayTransferSubmission transfer);
@@ -158,6 +159,7 @@ private:
   MakeSnapshotTarget(const Oot3dPicaDisplayTransferSubmission &transfer,
                      uint64_t renderTargetNamespace);
 
+  std::shared_ptr<VisualDrawWorkers> mWorkers;
   Oot3dPicaVisualFrameAccumulator mAccumulator;
   Oot3dPicaPresentationSchedulerStats mStats;
   Oot3dPicaPresentationSchedulerTimings mTimings;

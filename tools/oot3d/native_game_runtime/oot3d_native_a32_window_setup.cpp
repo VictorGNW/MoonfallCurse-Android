@@ -1963,6 +1963,11 @@ void NativeA32WindowSession::Setup() {
           : launch.ParallelPresentation;
   fast3dGui = dynamic_cast<Fast::Fast3dGui*>(gui.get());
   if (parallelPresentation) {
+    // The guest closes snapshots while the renderer samples earlier ones.
+    // Both may borrow the same bounded pool, without waiting on each other.
+    const auto visualWorkers = Oot3dNativeGame::CreateVisualDrawWorkers();
+    picaPresentationScheduler.SetWorkers(visualWorkers);
+    preparedVisualTransition.SetWorkers(visualWorkers);
     // Renderer timings accumulate apart and merge once the stream drains.
     rendererTiming = &workerPhaseTiming;
     renderStream.SetMode(

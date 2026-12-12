@@ -255,6 +255,7 @@ SpirvCacheStats CachedPassShaderCompiler::Stats() const {
     for (const auto& [variant, cache] : mVariants) {
         const auto& stats = cache.Stats();
         total.Requests += stats.Requests; total.Hits += stats.Hits;
+        total.Coalesced += stats.Coalesced;
         total.Misses += stats.Misses; total.Rejected += stats.Rejected;
         total.Compilations += stats.Compilations; total.CompilationFailures += stats.CompilationFailures;
         total.Writes += stats.Writes; total.WriteFailures += stats.WriteFailures;

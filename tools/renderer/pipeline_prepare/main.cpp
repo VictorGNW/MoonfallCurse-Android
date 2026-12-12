@@ -1,3 +1,4 @@
+#include "fast/renderer/cache_file.h"
 #include "fast/renderer3ds/vulkan_pipeline_cache_store.h"
 #include "fast/renderer3ds/pica_startup_programs.h"
 #include "fast/renderer3ds/pica_native_fragment_binaries.h"
@@ -288,6 +289,9 @@ int TriAevumPipelinePrepareMain(int argc, char** argv) {
         const bool loaded = Renderer3ds::LoadPipelineCacheData(cachePath, identity, cache,
                                                                Renderer3ds::kMaximumNriPipelineCacheBytes);
         if (!bridge.InitializePipelineCache(cache)) throw std::runtime_error("NRI device pipeline cache unavailable");
+        // CreatePipelineCache consumes its initial data synchronously. Do not
+        // retain the old payload alongside compiler workers and new snapshots.
+        std::vector<uint8_t>().swap(cache);
         const unsigned workers = Fast::Renderer::PreparationWorkerCount(
             {std::thread::hardware_concurrency(), device.DriverId == VK_DRIVER_ID_AMD_PROPRIETARY,
              std::getenv("TRIAEVUM_PIPELINE_PREPARE_THREADS")});
@@ -295,7 +299,7 @@ int TriAevumPipelinePrepareMain(int argc, char** argv) {
         // while creation continues, then stored once more at the end.
         Renderer3ds::PipelineCacheFlusher flusher;
         flusher.Start(cachePath, identity, Renderer3ds::kMaximumNriPipelineCacheBytes,
-                      [&] { return bridge.GetPipelineCacheData(); });
+                      [&] { return bridge.GetPipelineCacheData(Renderer3ds::kMaximumNriPipelineCacheBytes); });
         const auto cancelled = [&] { return args.contains("--cancel-file") && std::filesystem::exists(args.at("--cancel-file")); };
 
         // The parts the renderer creates before its first frame: the same
@@ -357,7 +361,9 @@ int TriAevumPipelinePrepareMain(int argc, char** argv) {
             });
         flusher.Stop();
         const auto flushes = flusher.Stats();
-        cache = bridge.GetPipelineCacheData();
+        cache = bridge.GetPipelineCacheData(Renderer3ds::kMaximumNriPipelineCacheBytes);
+        if (cache.empty())
+            throw std::runtime_error("pipeline snapshot unavailable or over budget; previous cache left intact");
         if (!Renderer3ds::StorePipelineCacheData(cachePath, identity, cache, &error,
                                                  Renderer3ds::kMaximumNriPipelineCacheBytes))
             throw std::runtime_error(error);
@@ -384,6 +390,7 @@ int TriAevumPipelinePrepareMain(int argc, char** argv) {
             {"host_memory_total_bytes", hostMemoryAtStart.TotalBytes},
             {"host_memory_available_bytes", hostMemoryAtStart.AvailableBytes},
             {"peak_working_set_bytes", Fast::Renderer::PeakWorkingSetBytes()},
+            {"cache_flush_failures", flushes.Failures}, {"cache_flush_skips", flushes.Skipped},
             {"cache_flushes", flushes.Flushes}, {"cache_flushed_bytes", flushes.FlushedBytes},
             {"driver_id", static_cast<uint32_t>(device.DriverId)},
             {"validation_requested", validation}, {"validation_errors", device.ValidationErrors()},
@@ -398,10 +405,10 @@ int TriAevumPipelinePrepareMain(int argc, char** argv) {
             {"renderer_abi", identity.RendererAbi}, {"depth_format", static_cast<uint32_t>(depthFormat)},
             {"game_booted", false}, {"game_coverage_proven", false},
             {"seconds", std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count()}};
-        if (!reportPath.parent_path().empty()) std::filesystem::create_directories(reportPath.parent_path());
-        std::ofstream out(reportPath, std::ios::binary | std::ios::trunc);
-        out << report.dump(2) << '\n'; out.close();
-        if (!out) throw std::runtime_error("cannot write preparation report");
+        const auto text = report.dump(2) + "\n";
+        if (!Fast::Renderer::WriteCacheFileAtomically(reportPath, {},
+                {reinterpret_cast<const uint8_t*>(text.data()), text.size()}, &error))
+            throw std::runtime_error("cannot publish preparation report: " + error);
         std::cout << report.dump() << std::endl;
         return complete ? 0 : wasCancelled ? 4 : 3;
     } catch (const std::exception& exception) {

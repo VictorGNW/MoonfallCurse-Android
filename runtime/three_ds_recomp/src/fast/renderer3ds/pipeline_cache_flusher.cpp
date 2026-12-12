@@ -29,15 +29,18 @@ void PipelineCacheFlusher::Start(std::filesystem::path path, VulkanPipelineCache
     {
         std::lock_guard lock(mMutex);
         mStopping = false;
-        mFlushedTotal = mCreatedTotal.load();
+        mStatistics = {};
+        mCreatedTotal = 0;
+        mFlushedTotal = 0;
         mLastFlush = std::chrono::steady_clock::now();
     }
     mThread = std::thread([this] { Worker(); });
 }
 
 void PipelineCacheFlusher::Notice(uint64_t createdTotal) {
-    const uint64_t previous = mCreatedTotal.exchange(createdTotal);
-    if (createdTotal != previous) mWake.notify_one();
+    // Worker polls once per second. Notifications for every pipeline only
+    // woke the thread to recheck the stop predicate.
+    mCreatedTotal.store(createdTotal);
 }
 
 void PipelineCacheFlusher::Stop() {
@@ -57,6 +60,7 @@ PipelineCacheFlusher::Statistics PipelineCacheFlusher::Stats() const {
 
 void PipelineCacheFlusher::Worker() {
     Renderer::LowerPreparationThreadPriority();
+    bool retry = false;
     for (;;) {
         uint64_t created = 0;
         {
@@ -67,15 +71,21 @@ void PipelineCacheFlusher::Worker() {
             created = mCreatedTotal.load();
             const double elapsed =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - mLastFlush).count();
-            if (!PipelineCacheFlushDue(created - mFlushedTotal, elapsed, mPolicy)) continue;
+            if (created <= mFlushedTotal ||
+                !PipelineCacheFlushDue(created - mFlushedTotal, elapsed, mPolicy)) continue;
         }
         const bool stored = FlushOnce(created);
         std::lock_guard lock(mMutex);
         mLastFlush = std::chrono::steady_clock::now();
-        // A failed or skipped flush is not retried for the same pipelines; the
-        // next creations try again after the interval.
-        mFlushedTotal = created;
-        (void)stored;
+        // A size query can race new pipeline creation. Give a transient
+        // failure one more interval, even if no subsequent Notice arrives.
+        // Do not poll a permanently full cache or disk on every interval.
+        if (stored || retry) {
+            mFlushedTotal = created;
+            retry = false;
+        } else {
+            retry = true;
+        }
     }
 }
 

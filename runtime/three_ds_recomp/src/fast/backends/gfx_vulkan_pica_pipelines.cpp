@@ -2,6 +2,7 @@
 #ifdef ENABLE_OOT3D_VULKAN
 #include "gfx_vulkan_pica_internal.h"
 #include "fast/renderer3ds/pica_vrs.h"
+#include "fast/extension/pica_pipeline_preparation.h"
 
 namespace Fast {
 
@@ -64,13 +65,8 @@ bool GfxRenderingAPIVulkan::AdoptNativePicaProgram(NativePicaShaderProgram& shad
     if (preparation == nullptr) return true;
     if (preparation->Task != nullptr && !preparation->Task->Done()) {
         if (!complete) return false;
-        const auto start = std::chrono::steady_clock::now();
+        // The draw measures this wait once, separately from the subsequent pipeline wait.
         mPreparationQueue->Complete(*preparation->Task);
-        const double milliseconds = std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - start).count();
-        mNativePicaPreparationCounters.CompleteMilliseconds += milliseconds;
-        mNativePicaPreparationCounters.MaximumCompleteMilliseconds =
-            std::max(mNativePicaPreparationCounters.MaximumCompleteMilliseconds, milliseconds);
     }
     shader.Preparation.reset();
     // A vertex program that cannot be compiled has no draw (as before).
@@ -98,6 +94,30 @@ bool GfxRenderingAPIVulkan::AdoptNativePicaProgram(NativePicaShaderProgram& shad
     return true;
 }
 
+Extension::PicaGraphicsPipelineManifestEntry GfxRenderingAPIVulkan::DescribeNativePicaPipeline(
+    const GfxNativePicaDrawView& draw, const NativePicaShaderProgram& shader, bool writesReactiveMask,
+    Extension::PicaShaderDomain domain, Extension::PicaShaderInstrumentationFeature requestedFeatures,
+    Extension::PicaShaderInstrumentationFeature appliedFeatures, bool outlineOcclusionOnly) const {
+    auto entry = Extension::DescribePicaGraphicsPipelineDraw(draw);
+    entry.Domain = domain == Extension::PicaShaderDomain::Canonical
+        ? Extension::PicaGraphicsPipelineDomain::Canonical
+        : Extension::PicaGraphicsPipelineDomain::Instrumented;
+    entry.VertexSource = shader.VertexSource;
+    entry.FragmentSource = shader.FragmentSource;
+    entry.NriFragmentSource = shader.NriFragmentSource;
+    entry.NriFragmentAvailable = shader.NriDescriptorContract;
+    entry.RequestedFeatures = requestedFeatures;
+    entry.AppliedFeatures = appliedFeatures;
+    entry.AttachmentRequirementsKey =
+        ActivePicaAttachmentRequirements().Key();
+    entry.SampleCount =
+        static_cast<uint8_t>(mNativePicaSampleCount);
+    entry.WritesReactiveMask = writesReactiveMask;
+    entry.OutlineOcclusionOnly = outlineOcclusionOnly;
+    entry.ShaderOutputs = shader.FragmentOutputs;
+    return entry;
+}
+
 Renderer3ds::PicaDevicePipelineRecord& GfxRenderingAPIVulkan::GetOrCreateNativePicaPipeline(
     const GfxNativePicaDrawView& draw,
     NativePicaShaderProgram& shader, bool writesReactiveMask,
@@ -108,27 +128,8 @@ Renderer3ds::PicaDevicePipelineRecord& GfxRenderingAPIVulkan::GetOrCreateNativeP
     NativePicaPipelineAcquisition acquisition, bool* pending) {
     if (pending != nullptr) *pending = false;
     if (recordInventory && mPicaPipelineInventory.Enabled()) {
-        auto entry = Extension::DescribePicaGraphicsPipelineDraw(draw);
-        entry.DescriptorSchemaVersion =
-            draw.CanonicalDescriptorSchemaVersion;
-        entry.Domain = domain == Extension::PicaShaderDomain::Canonical
-            ? Extension::PicaGraphicsPipelineDomain::Canonical
-            : Extension::PicaGraphicsPipelineDomain::Instrumented;
-        entry.VertexShaderKey = draw.VertexShaderKey;
-        entry.FragmentShaderKey = draw.FragmentShaderKey;
-        entry.VertexSource = shader.VertexSource;
-        entry.FragmentSource = shader.FragmentSource;
-        entry.NriFragmentSource = shader.NriFragmentSource;
-        entry.NriFragmentAvailable = shader.NriDescriptorContract;
-        entry.RequestedFeatures = requestedFeatures;
-        entry.AppliedFeatures = appliedFeatures;
-        entry.AttachmentRequirementsKey =
-            ActivePicaAttachmentRequirements().Key();
-        entry.SampleCount =
-            static_cast<uint8_t>(mNativePicaSampleCount);
-        entry.WritesReactiveMask = writesReactiveMask;
-        entry.OutlineOcclusionOnly = outlineOcclusionOnly;
-        entry.ShaderOutputs = shader.FragmentOutputs;
+        auto entry = DescribeNativePicaPipeline(draw, shader, writesReactiveMask, domain,
+                                                requestedFeatures, appliedFeatures, outlineOcclusionOnly);
         mPicaPipelineInventory.Observe(
             std::move(entry), draw.CanonicalPipelineId,
             mFrameGraphicsSettingsRevision);
@@ -222,38 +223,12 @@ Renderer3ds::PicaDevicePipelineRecord& GfxRenderingAPIVulkan::GetOrCreateNativeP
         if (acquisition == NativePicaPipelineAcquisition::Libraries) return record;
     }
 
-    std::vector<VkVertexInputBindingDescription> bindings;
-    bindings.reserve(draw.VertexBindings.size());
+    std::vector<Extension::PicaNriSourceVertexBinding> nriSourceBindings;
+    nriSourceBindings.reserve(draw.VertexBindings.size());
     for (const auto& binding : draw.VertexBindings) {
         if (binding.ByteStride == 0 || binding.Bytes.empty()) {
             throw std::runtime_error("native PICA vertex binding is empty");
         }
-        bindings.push_back({binding.Binding, binding.ByteStride,
-                            binding.PerInstance
-                                ? VK_VERTEX_INPUT_RATE_INSTANCE
-                                : VK_VERTEX_INPUT_RATE_VERTEX});
-    }
-    std::vector<VkVertexInputAttributeDescription> attributes;
-    attributes.reserve(draw.VertexAttributes.size());
-    bool nativeVertexFormatsSupported = true;
-    for (const auto& attribute : draw.VertexAttributes) {
-        const VkFormat format = ToNativeVkVertexFormat(
-            attribute.Format, attribute.ComponentCount);
-        VkFormatProperties properties{};
-        vkGetPhysicalDeviceFormatProperties(mPhysicalDevice, format,
-                                            &properties);
-        if ((properties.bufferFeatures &
-             VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) == 0) {
-            // The NRI path repacks such attributes into four floats (mobile
-            // GPUs lack three-byte formats); only the legacy pipeline needs them.
-            nativeVertexFormatsSupported = false;
-        }
-        attributes.push_back({attribute.Location, attribute.Binding, format,
-                              attribute.ByteOffset});
-    }
-    std::vector<Extension::PicaNriSourceVertexBinding> nriSourceBindings;
-    nriSourceBindings.reserve(draw.VertexBindings.size());
-    for (const auto& binding : draw.VertexBindings) {
         nriSourceBindings.push_back(
             {binding.Binding, binding.ByteStride, binding.PerInstance});
     }
@@ -349,6 +324,33 @@ Renderer3ds::PicaDevicePipelineRecord& GfxRenderingAPIVulkan::GetOrCreateNativeP
     // An always-available program never takes the compiling Vulkan fallback.
     if (acquisition == NativePicaPipelineAcquisition::Libraries) return record;
 
+    // Only the Vulkan fallback needs the original formats and driver queries.
+    std::vector<VkVertexInputBindingDescription> bindings;
+    bindings.reserve(draw.VertexBindings.size());
+    for (const auto& binding : draw.VertexBindings) {
+        bindings.push_back({binding.Binding, binding.ByteStride,
+                            binding.PerInstance
+                                ? VK_VERTEX_INPUT_RATE_INSTANCE
+                                : VK_VERTEX_INPUT_RATE_VERTEX});
+    }
+    std::vector<VkVertexInputAttributeDescription> attributes;
+    attributes.reserve(draw.VertexAttributes.size());
+    bool nativeVertexFormatsSupported = true;
+    for (const auto& attribute : draw.VertexAttributes) {
+        const VkFormat format = ToNativeVkVertexFormat(
+            attribute.Format, attribute.ComponentCount);
+        VkFormatProperties properties{};
+        vkGetPhysicalDeviceFormatProperties(mPhysicalDevice, format,
+                                            &properties);
+        if ((properties.bufferFeatures &
+             VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) == 0) {
+            // The NRI path repacks such attributes into four floats (mobile
+            // GPUs lack three-byte formats); only the legacy pipeline needs them.
+            nativeVertexFormatsSupported = false;
+        }
+        attributes.push_back({attribute.Location, attribute.Binding, format,
+                              attribute.ByteOffset});
+    }
     if (!nativeVertexFormatsSupported)
         throw std::runtime_error("native PICA vertex format is not supported by this GPU and the "
                                  "NRI pipeline is unavailable");
@@ -452,6 +454,63 @@ Renderer3ds::PicaDevicePipelineRecord& GfxRenderingAPIVulkan::GetOrCreateNativeP
     record.Vulkan = pipeline;
     ++mNativePicaVulkanPipelineCreations;
     return record;
+}
+
+void GfxRenderingAPIVulkan::PumpNativePicaHistory(const GfxNativePicaDrawView& draw) {
+    auto& replay = mPipelineReplay;
+    replay.Pump = false; // At most one speculative request per frame, one in flight.
+    if (mFrameReproducibleProgramSelection || !mPreparationQueue ||
+        !mNriPicaPipelineBridge.OwnedDrawsEnabled()) return;
+    const auto finish = [&](Extension::NriPicaPipelineRequest state) {
+        if (state == Extension::NriPicaPipelineRequest::Pending) return;
+        if (state == Extension::NriPicaPipelineRequest::Ready) {
+            ++replay.Ready;
+        } else {
+            ++replay.Failed;
+        }
+        // The device pool retains idle objects under its usual budget. A
+        // speculative alias must not pin one for the lifetime of the title.
+        mNriPicaPipelineBridge.ForgetOwned(replay.Pending);
+        replay.Pending = {};
+    };
+    if (replay.Pending) {
+        finish(mNriPicaPipelineBridge.PollOwnedPipeline(replay.Pending));
+        if (replay.Pending) return;
+    }
+    const auto prior = replay.History.Prior();
+    if (replay.Next == prior.size() || mPreparationQueue->Pending() >= mPreparationQueue->Threads()) return;
+    const auto index = replay.Next++;
+    const auto& entry = prior[index];
+    auto modules = replay.Resident[index];
+    if (modules.Fragment.empty() || entry.DescriptorSchemaVersion != draw.CanonicalDescriptorSchemaVersion ||
+        entry.AttachmentRequirementsKey != ActivePicaAttachmentRequirements().Key() ||
+        entry.SampleCount != static_cast<uint8_t>(mNativePicaSampleCount) ||
+        mNativePicaDrawGeometryGuideAtReset || mNativePicaPrepassVariant) return;
+    const auto features = Extension::ResolvePicaShaderProfileFeatures(
+        mFrameGraphicsSettings.Effects, mTemporalMotionEnabled, Extension::PicaExtensionPassEnabled(
+            mPicaExtensionGraph, Extension::PicaExtensionPass::DirectionalShadowLighting));
+    if (!entry.MatchesPrewarmProfile(features, mNativeFidelityProfile)) return;
+    const auto& v = entry.VertexSource;
+    for (const auto& artifact : draw.VertexArtifacts) {
+        if (artifact.Source == Renderer3ds::PicaShaderSourceIdentity{v.Id, v.SecondaryHash, v.Size} &&
+            artifact.Spirv.size() >= 5 && artifact.Spirv.front() == 0x07230203U) {
+            modules.Vertex = artifact.Spirv;
+            break;
+        }
+    }
+    if (modules.Vertex.empty()) return;
+    Extension::PicaPipelinePreparationItem item;
+    try {
+        item = Extension::BuildPicaPipelinePreparationItem(entry, mDepthFormat, modules.Vertex, modules.Fragment);
+    } catch (const std::exception&) {
+        return; // Stale vertex layout. Never invalidate the live draw.
+    }
+    // Separate owner: only the bridge's complete state + module key can match
+    // a live request. Never install a shader or draw record from history.
+    replay.Pending = {mNextPicaPipelineId++};
+    ++replay.Requested;
+    finish(mNriPicaPipelineBridge.RequestOwnedPipeline(replay.Pending, item.Descriptor,
+        Extension::NriPicaPipelineFactory::Default, *mPreparationQueue));
 }
 
 void GfxRenderingAPIVulkan::PrewarmNativePicaPipelines() {

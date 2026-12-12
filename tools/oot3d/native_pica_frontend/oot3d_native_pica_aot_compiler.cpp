@@ -1,3 +1,5 @@
+#include "fast/renderer/cache_file.h"
+#include <optional>
 #include "fast/extension/pica_aot_shader_pack.h"
 #include "fast/extension/pica_scanout_effects.h"
 #include "fast/extension/builtin_pass_shaders.h"
@@ -121,26 +123,11 @@ std::vector<uint32_t> CompileShader(
 
 void WriteJsonAtomically(const std::filesystem::path& path,
                          const nlohmann::json& value) {
-    std::error_code error;
-    if (!path.parent_path().empty())
-        std::filesystem::create_directories(path.parent_path(), error);
-    if (error)
-        throw std::runtime_error("could not create manifest directory: " +
-                                 error.message());
-    const auto temporary = path.string() + ".tmp";
-    {
-        std::ofstream output(temporary,
-                             std::ios::binary | std::ios::trunc);
-        output << value.dump(2) << '\n';
-        if (!output)
-            throw std::runtime_error("could not write AOT manifest");
-    }
-    std::filesystem::remove(path, error);
-    error.clear();
-    std::filesystem::rename(temporary, path, error);
-    if (error)
-        throw std::runtime_error("could not publish AOT manifest: " +
-                                 error.message());
+    const auto text = value.dump(2) + "\n";
+    std::string error;
+    if (!Fast::Renderer::WriteCacheFileAtomically(path, {},
+            {reinterpret_cast<const uint8_t*>(text.data()), text.size()}, &error))
+        throw std::runtime_error("could not publish AOT manifest: " + error);
 }
 
 } // namespace
@@ -167,6 +154,7 @@ int TriAevumPassCompilerMain(int argc, char** argv) {
                 {"modules", shaders.size()},
                 {"hits", stats.Hits + compiler.BuiltinArtifactHits()},
                 {"builtin_hits", compiler.BuiltinArtifactHits()}, {"compiled", stats.Compilations},
+                {"disk_hits", stats.Hits}, {"rejected", stats.Rejected},
                 {"compile_failed", stats.CompilationFailures}, {"writes", stats.Writes},
                 {"write_failed", stats.WriteFailures}, {"compile_ms", stats.CompileNanoseconds / 1e6},
                 {"cache_directory", std::filesystem::absolute(options.RendererCache).string()},
@@ -365,12 +353,9 @@ int TriAevumPassCompilerMain(int argc, char** argv) {
         const auto appendU64 = [](std::vector<uint8_t>& bytes, uint64_t value) {
             for (uint32_t shift = 0; shift < 64U; shift += 8U) bytes.push_back(static_cast<uint8_t>(value >> shift));
         };
-        if (!options.Pack.parent_path().empty()) {
-            std::error_code directoryError;
-            std::filesystem::create_directories(options.Pack.parent_path(), directoryError);
-        }
-        const auto packTemporary = options.Pack.string() + ".tmp";
-        std::ofstream packFile(packTemporary, std::ios::binary | std::ios::trunc);
+        Fast::Renderer::StagedCacheFile stagedPack(options.Pack);
+        std::ofstream packFile(stagedPack.Temporary(), std::ios::binary | std::ios::trunc);
+        if (!packFile) throw std::runtime_error("could not stage PICA AOT shader pack");
         std::vector<uint8_t> header{'O', '3', 'P', 'S', 'A', 'O', 'T', 0};
         appendU32(header, kPicaAotShaderPackVersion);
         appendU32(header, schema);
@@ -391,12 +376,14 @@ int TriAevumPassCompilerMain(int argc, char** argv) {
         std::vector<std::thread> threads;
         for (unsigned worker = 0; worker < workers; ++worker) {
             threads.emplace_back([&] {
-                shaderc::Compiler compiler;
+                // A fully cached batch never initializes glslang.
+                std::optional<shaderc::Compiler> compiler;
                 for (size_t position = next++; position < batchEnd && !failed; position = next++) {
                     auto& job = jobs[packOrder[position]];
                     try {
                         const auto compile = [&] {
-                            return CompileShader(compiler, job.Source, job.Stage, job.SourceName);
+                            if (!compiler) compiler.emplace();
+                            return CompileShader(*compiler, job.Source, job.Stage, job.SourceName);
                         };
                         job.Spirv = cache.Enabled()
                             ? cache.Resolve(job.Source,
@@ -451,14 +438,6 @@ int TriAevumPassCompilerMain(int argc, char** argv) {
         packFile.write(reinterpret_cast<const char*>(table.data()), static_cast<std::streamsize>(table.size()));
         packFile.close();
         if (!packFile) throw std::runtime_error("could not write PICA AOT shader pack");
-        {
-            std::error_code publishError;
-            std::filesystem::remove(options.Pack, publishError);
-            publishError.clear();
-            std::filesystem::rename(packTemporary, options.Pack, publishError);
-            if (publishError)
-                throw std::runtime_error("could not publish PICA AOT shader pack: " + publishError.message());
-        }
         const double compileSeconds = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - compileStart).count();
 
@@ -476,12 +455,14 @@ int TriAevumPassCompilerMain(int argc, char** argv) {
         std::string error;
         // Verify re-reads every binary against its table hash without keeping it.
         PicaAotShaderPack verification;
-        if (!verification.Load(options.Pack, &error) || !verification.Verify(&error) ||
+        if (!verification.Load(stagedPack.Temporary(), &error) || !verification.Verify(&error) ||
             verification.EntryCount() != jobs.size() ||
             verification.DescriptorSchemaVersion() != schema) {
             throw std::runtime_error(
-                "published AOT shader pack failed verification: " + error);
+                "staged AOT shader pack failed verification: " + error);
         }
+
+        stagedPack.Publish();
 
         nlohmann::json inventoryPaths = nlohmann::json::array();
         for (const auto& inventoryPath : options.Inventories)

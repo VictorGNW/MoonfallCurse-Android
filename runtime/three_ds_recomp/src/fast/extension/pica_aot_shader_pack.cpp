@@ -349,20 +349,22 @@ void PicaAotShaderPack::Clear() {
     mRejected.clear();
 }
 
-bool PicaAotShaderPack::ReadBinary(const Range& range,
-                                   std::vector<uint32_t>& words) const {
-    // Opened per read, so the pack is never held open (it can be replaced;
-    // a binary that changed since Load fails its hash and is a miss).
-    std::ifstream input(mPath, std::ios::binary);
-    std::vector<uint8_t> bytes(range.WordCount * 4U);
+bool PicaAotShaderPack::ReadBinary(std::istream& input, const Range& range,
+                                   std::vector<uint32_t>& words) {
+    if (!input || range.WordCount > words.max_size()) return false;
+    words.resize(range.WordCount);
+    auto bytes = std::span(reinterpret_cast<uint8_t*>(words.data()), words.size() * sizeof(uint32_t));
     input.seekg(static_cast<std::streamoff>(range.ByteOffset));
-    if (!input || !input.read(reinterpret_cast<char*>(bytes.data()),
-                              static_cast<std::streamsize>(bytes.size())) ||
+    if (!input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())) ||
         HashBytes(bytes, 1469598103934665603ULL) != range.Hash)
         return false;
-    words.resize(range.WordCount);
-    for (size_t index = 0; index < words.size(); ++index)
-        ReadU32(bytes, index * sizeof(uint32_t), words[index]);
+    if constexpr (std::endian::native != std::endian::little) {
+        for (size_t index = 0; index < words.size(); ++index) {
+            uint32_t word = 0;
+            ReadU32(bytes, index * sizeof(uint32_t), word);
+            words[index] = word;
+        }
+    }
     return words.front() == kSpirvMagic;
 }
 
@@ -373,8 +375,10 @@ bool PicaAotShaderPack::Verify(std::string* error) const {
         return false;
     }
     std::vector<uint32_t> words;
+    // Verification is one bounded pass over one file, even for a large corpus.
+    std::ifstream input(mPath, std::ios::binary);
     for (const auto& [key, range] : mEntries) {
-        if (!ReadBinary(range, words)) {
+        if (!ReadBinary(input, range, words)) {
             SetError(error, "PICA AOT shader binary checksum is invalid: " +
                                 std::string(PicaAotShaderStageName(key.Stage)) + " " +
                                 FormatPicaAotShaderId(key.Source.Id));
@@ -402,7 +406,8 @@ std::span<const uint32_t> PicaAotShaderPack::Find(
     try {
         std::vector<uint32_t> words;
         // A damaged binary is a miss: the module is generated at runtime.
-        if (!ReadBinary(found->second, words)) {
+        std::ifstream input(mPath, std::ios::binary);
+        if (!ReadBinary(input, found->second, words)) {
             mRejected.insert(key);
             return {};
         }

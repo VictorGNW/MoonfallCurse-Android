@@ -684,11 +684,12 @@ void GfxRenderingAPIVulkan::StorePipelineCache() {
     // No flush may race the final store below.
     mNriPipelineCacheFlusher.Stop();
     const auto flushes = mNriPipelineCacheFlusher.Stats();
-    if (flushes.Flushes != 0 || flushes.Failures != 0)
-        std::fprintf(stderr, "TRIAEVUM_NRI_PIPELINE_CACHE_FLUSH summary flushes=%llu bytes=%llu failures=%llu\n",
+    if (flushes.Flushes != 0 || flushes.Failures != 0 || flushes.Skipped != 0)
+        std::fprintf(stderr, "TRIAEVUM_NRI_PIPELINE_CACHE_FLUSH summary flushes=%llu bytes=%llu failures=%llu skipped=%llu\n",
                      static_cast<unsigned long long>(flushes.Flushes),
                      static_cast<unsigned long long>(flushes.FlushedBytes),
-                     static_cast<unsigned long long>(flushes.Failures));
+                     static_cast<unsigned long long>(flushes.Failures),
+                     static_cast<unsigned long long>(flushes.Skipped));
     const auto statistics = mNriPicaPipelineBridge.PipelineStatistics();
     mDiagnostics.SetNriPipelineStatistics(statistics.InitialCacheBytes,
         statistics.CreationAttempts, statistics.Created, statistics.CreationNanoseconds);
@@ -780,7 +781,9 @@ void GfxRenderingAPIVulkan::StorePipelineCache() {
                  static_cast<unsigned long long>(copyTiming.Materializations),
                  static_cast<unsigned long long>(copyTiming.PrefixWaits),
                  static_cast<unsigned long long>(copyTiming.PeakLiveProducers));
-    const auto nriData = mNriPicaPipelineBridge.GetPipelineCacheData();
+    // Keep the last compatible snapshot if this session outgrows the budget.
+    // Asking the driver for the size first avoids a potentially huge allocation.
+    const auto nriData = mNriPicaPipelineBridge.GetPipelineCacheData(kMaximumNriPipelineCacheBytes);
     if (!nriData.empty()) {
         VkPhysicalDeviceProperties properties{};
         vkGetPhysicalDeviceProperties(mPhysicalDevice, &properties);
@@ -788,15 +791,7 @@ void GfxRenderingAPIVulkan::StorePipelineCache() {
         std::string error;
         // stderr as well: the logger may already be quiet at shutdown, and a
         // cache that silently stops being stored costs every later session.
-        if (nriData.size() > kMaximumNriPipelineCacheBytes) {
-            // Too large to keep growing: drop it, so the next session rebuilds
-            // a cache of what it actually uses instead of loading a stale one.
-            std::error_code removed;
-            std::filesystem::remove(nriPath, removed);
-            std::fprintf(stderr, "TRIAEVUM_NRI_PIPELINE_CACHE_STORE result=dropped bytes=%zu limit=%llu\n",
-                         nriData.size(), static_cast<unsigned long long>(kMaximumNriPipelineCacheBytes));
-            SPDLOG_WARN("NRI PICA pipeline cache: {} bytes over the limit, dropped", nriData.size());
-        } else if (StorePipelineCacheData(nriPath, MakePipelineCacheHeader(properties), nriData, &error,
+        if (StorePipelineCacheData(nriPath, MakePipelineCacheHeader(properties), nriData, &error,
                                           kMaximumNriPipelineCacheBytes)) {
             std::fprintf(stderr, "TRIAEVUM_NRI_PIPELINE_CACHE_STORE result=stored bytes=%zu\n", nriData.size());
             SPDLOG_INFO("NRI PICA pipeline cache: stored {} bytes", nriData.size());
@@ -805,6 +800,9 @@ void GfxRenderingAPIVulkan::StorePipelineCache() {
                          nriData.size(), error.c_str());
             SPDLOG_WARN("NRI PICA pipeline cache: {}", error);
         }
+    } else if (mNriPicaPipelineBridge.Available()) {
+        std::fprintf(stderr, "TRIAEVUM_NRI_PIPELINE_CACHE_STORE result=skipped reason=snapshot_unavailable_or_over_limit limit=%llu\n",
+                     static_cast<unsigned long long>(kMaximumNriPipelineCacheBytes));
     }
     if (mPipelineCache == VK_NULL_HANDLE) {
         return;

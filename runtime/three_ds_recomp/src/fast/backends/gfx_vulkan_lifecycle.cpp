@@ -299,9 +299,13 @@ void GfxRenderingAPIVulkan::Init() {
         // The title's own cache file (VulkanPipelineCachePath): another
         // title's pipelines are never loaded, nor replaced by this title's.
         const auto nriCachePath = VulkanPipelineCachePath(true);
-        LoadPipelineCacheData(nriCachePath, MakePipelineCacheHeader(properties), data,
-                              kMaximumNriPipelineCacheBytes);
+        const bool loaded = LoadPipelineCacheData(nriCachePath, MakePipelineCacheHeader(properties), data,
+                                                  kMaximumNriPipelineCacheBytes);
         const bool initialized = mNriPicaPipelineBridge.InitializePipelineCache(data);
+        std::fprintf(stderr,
+                     "TRIAEVUM_NRI_CACHE_LOAD loaded=%d initialized=%d input_bytes=%zu accepted_bytes=%llu\n",
+                     int(loaded), int(initialized), data.size(),
+                     static_cast<unsigned long long>(mNriPicaPipelineBridge.PipelineStatistics().InitialCacheBytes));
         SPDLOG_INFO("NRI PICA pipeline cache: initialized={}, accepted {} bytes", initialized,
                     mNriPicaPipelineBridge.PipelineStatistics().InitialCacheBytes);
         // Pipelines compiled this session reach the disk while it runs, not
@@ -338,6 +342,7 @@ void GfxRenderingAPIVulkan::Init() {
         mPreparationQueue = std::make_unique<Renderer3ds::PicaPreparationQueue>(
             std::clamp(hardware / 4U, 1U, 3U));
     }
+    OpenNativePicaHistory();
     std::fprintf(stderr, "TRIAEVUM_SHADER_PREPARATION mode=%s threads=%u libraries=%u all_libraries=%u\n",
         mNativePicaPreparationMode == NativePicaPreparationMode::Synchronous ? "sync"
         : mNativePicaPreparationMode == NativePicaPreparationMode::Complete ? "complete"
@@ -708,7 +713,7 @@ void GfxRenderingAPIVulkan::Init() {
 }
 
 void GfxRenderingAPIVulkan::Shutdown() {
-    FinishNativePicaAotShaders();
+    if (mDevice == VK_NULL_HANDLE) FinishNativePicaAotShaders();
     if (mInstance == VK_NULL_HANDLE) {
         return;
     }
@@ -720,6 +725,8 @@ void GfxRenderingAPIVulkan::Shutdown() {
         // in the persisted pipeline caches.
         JoinStartupPreparation();
         if (mPreparationQueue) mPreparationQueue->Drain();
+        // Finish diagnostics only once preparation workers have stopped updating them.
+        FinishNativePicaAotShaders();
         StorePipelineCache();
         mScreenSpaceGi.Shutdown();
         mBrixelizerGiPass.Shutdown();

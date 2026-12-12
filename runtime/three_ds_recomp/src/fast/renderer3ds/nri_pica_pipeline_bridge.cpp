@@ -449,8 +449,7 @@ std::vector<uint8_t> NriPicaPipelineBridge::GetPipelineCacheData(uint64_t maximu
     if (!Available() || mImpl->PipelineCache == nullptr) return {};
     auto* core = mImpl->Interop->Core();
     uint64_t size = 0;
-    // Periodic snapshots can skip data too large to store. Final stores
-    // still inspect the snapshot to decide whether to remove the old file.
+    // Enforce the snapshot budget before allocating the driver payload.
     constexpr uint64_t kImplausibleBytes = 4ULL * kMaximumNriPipelineCacheBytes;
     if (core->GetPipelineCacheData(*mImpl->PipelineCache, nullptr, size) != nri::Result::SUCCESS ||
         size == 0 || size > kImplausibleBytes || size > maximumBytes) return {};
@@ -913,6 +912,14 @@ bool NriPicaPipelineBridge::CreateOwnedPipeline(
         !ValidOwnedDesc(desc))
         return false;
     auto key = mImpl->OwnedPipelineIdentity.Build(desc);
+    // A blocking first use can arrive while a different owner is preparing
+    // this exact pipeline. Join it instead of compiling the same state twice.
+    if (const auto pending = mImpl->PendingCreations.find(key);
+        pending != mImpl->PendingCreations.end() && pending->second->Factory == factory) {
+        pending->second->Ids.push_back(pipelineId);
+        mImpl->PendingOwned.emplace(pipelineId, pending->second);
+        return CompleteOwnedPipeline(pipelineId) == NriPicaPipelineRequest::Ready;
+    }
     auto owned = mImpl->OwnedPipelineObjects.Find(key);
     if (owned) {
         std::lock_guard statistics(mImpl->StatisticsMutex);

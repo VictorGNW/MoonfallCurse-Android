@@ -9,6 +9,23 @@ PicaPipelinePreparationItem ResolvePicaPipelinePreparationItem(
     if (!entry.Valid() || !entry.NriFragmentAvailable ||
         entry.DescriptorSchemaVersion != pack.DescriptorSchemaVersion())
         throw std::runtime_error("incompatible NRI pipeline recipe");
+    const auto vertex = pack.Find(PicaAotShaderStage::Vertex, entry.VertexSource);
+    std::span<const uint32_t> fragment;
+    const auto& source = entry.NriFragmentSource;
+    if (builtIn != nullptr)
+        fragment = builtIn({source.Id, source.SecondaryHash, source.Size}, true);
+    if (fragment.empty())
+        fragment = pack.Find(PicaAotShaderStage::NriFragment, source);
+    if (vertex.empty() || fragment.empty())
+        throw std::runtime_error("pipeline recipe shader is absent from the portable pack");
+    return BuildPicaPipelinePreparationItem(entry, depthFormat, vertex, fragment);
+}
+
+PicaPipelinePreparationItem BuildPicaPipelinePreparationItem(
+    const PicaGraphicsPipelineManifestEntry& entry, VkFormat depthFormat,
+    std::span<const uint32_t> vertex, std::span<const uint32_t> fragment) {
+    if (!entry.Valid() || !entry.NriFragmentAvailable || vertex.empty() || fragment.empty())
+        throw std::runtime_error("incomplete NRI pipeline recipe");
     Renderer3ds::PicaDrawView draw;
     draw.Topology = entry.Topology;
     draw.CullMode = entry.CullMode;
@@ -43,14 +60,8 @@ PicaPipelinePreparationItem ResolvePicaPipelinePreparationItem(
         entry.WritesReactiveMask, entry.OutlineOcclusionOnly, false, entry.RequestedFeatures,
         // The inventory records specialized programs only.
         false);
-    item.Descriptor.VertexSpirv = pack.Find(PicaAotShaderStage::Vertex, entry.VertexSource);
-    const auto& source = entry.NriFragmentSource;
-    if (builtIn != nullptr)
-        item.Descriptor.FragmentSpirv = builtIn({source.Id, source.SecondaryHash, source.Size}, true);
-    if (item.Descriptor.FragmentSpirv.empty())
-        item.Descriptor.FragmentSpirv = pack.Find(PicaAotShaderStage::NriFragment, source);
-    if (item.Descriptor.VertexSpirv.empty() || item.Descriptor.FragmentSpirv.empty())
-        throw std::runtime_error("pipeline recipe shader is absent from the portable pack");
+    item.Descriptor.VertexSpirv = vertex;
+    item.Descriptor.FragmentSpirv = fragment;
     std::vector<PicaNriSourceVertexBinding> bindings;
     std::vector<PicaNriSourceVertexAttribute> attributes;
     for (const auto& b : entry.VertexBindings)

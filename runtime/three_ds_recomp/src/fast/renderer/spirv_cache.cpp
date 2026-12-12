@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cstring>
 #include <chrono>
 #include <fstream>
 #include <span>
@@ -43,12 +45,15 @@ bool ValidWords(std::span<const uint32_t> words) {
 }
 }
 
-void SpirvCache::Configure(std::filesystem::path directory, std::string compilerContract) {
+void SpirvCache::Configure(std::filesystem::path directory, std::string compilerContract, size_t residentBudget) {
     mDirectory = directory.empty() ? directory : directory / "spirv-v2";
     mCompilerContract = std::move(compilerContract);
     std::lock_guard lock(mStatsMutex);
     mLastWriteError.clear();
     mStats = {};
+    mResident.clear();
+    mResidentBudget = residentBudget;
+    mResidentBytes = 0;
 }
 
 std::filesystem::path SpirvCache::EntryPath(std::string_view source, SpirvStage stage) const {
@@ -89,9 +94,16 @@ bool SpirvCache::Load(const std::filesystem::path& path, std::string_view source
     if (!std::equal(data.begin(), contractEnd, Bytes(mCompilerContract).begin()) ||
         !std::equal(contractEnd, sourceEnd, Bytes(source).begin())) return reject();
     std::vector<uint32_t> candidate;
-    candidate.reserve(static_cast<size_t>(count));
-    for (size_t offset = mCompilerContract.size() + source.size(); offset < data.size(); offset += 4)
-        candidate.push_back(static_cast<uint32_t>(Read(data, offset, 4)));
+    const auto offset = mCompilerContract.size() + source.size();
+    if constexpr (std::endian::native == std::endian::little) {
+        // The bytecode can be unaligned after the variable-size key.
+        candidate.resize(static_cast<size_t>(count));
+        std::memcpy(candidate.data(), data.data() + offset, data.size() - offset);
+    } else {
+        candidate.reserve(static_cast<size_t>(count));
+        for (size_t pos = offset; pos < data.size(); pos += 4)
+            candidate.push_back(static_cast<uint32_t>(Read(data, pos, 4)));
+    }
     if (!ValidWords(candidate)) return reject();
     words = std::move(candidate);
     return true;
@@ -111,7 +123,12 @@ bool SpirvCache::Store(const std::filesystem::path& path, std::string_view sourc
     payload.insert(payload.end(), contract.begin(), contract.end());
     const auto text = Bytes(source);
     payload.insert(payload.end(), text.begin(), text.end());
-    for (auto word : words) Append(payload, word, 4);
+    if constexpr (std::endian::native == std::endian::little) {
+        const auto* first = reinterpret_cast<const uint8_t*>(words.data());
+        payload.insert(payload.end(), first, first + words.size() * sizeof(uint32_t));
+    } else {
+        for (auto word : words) Append(payload, word, 4);
+    }
     std::vector<uint8_t> header;
     Append(header, kMagic, 4); Append(header, kVersion, 4);
     Append(header, static_cast<uint32_t>(stage), 4);
@@ -125,11 +142,69 @@ bool SpirvCache::Store(const std::filesystem::path& path, std::string_view sourc
 }
 
 std::vector<uint32_t> SpirvCache::Resolve(std::string_view source, SpirvStage stage, const Compile& compile) {
+    // The preparation workers can discover the same shader in different
+    // pipeline variants. Publish the result even when disk writes are disabled.
+    // Never hold the registry lock during file I/O, shaderc or a wait.
+    const Key key{stage, source};
+    std::unique_lock lock(mStatsMutex);
+    ++mStats.Requests;
+    for (auto it = mResident.begin(); it != mResident.end(); ++it) {
+        if (it->Stage == stage && it->Source == source) {
+            ++mStats.MemoryHits;
+            mResident.splice(mResident.begin(), mResident, it);
+            return it->Words;
+        }
+    }
+    const auto [entry, producer] = mPending.try_emplace(key);
+    if (!producer) {
+        ++mStats.Coalesced;
+        if (!entry->second) entry->second.emplace();
+        auto pending = entry->second->Future;
+        lock.unlock();
+        return pending.get();
+    }
+    lock.unlock();
+    // Allocate the optional resident entry outside the registry lock.
+    std::list<Resident> fresh;
+    std::vector<uint32_t> words;
+    std::exception_ptr failure;
+    try {
+        words = ResolveOnce(source, stage, compile);
+    } catch (...) {
+        failure = std::current_exception();
+    }
+    if (!failure && mResidentBudget && source.size() <= mResidentBudget &&
+        words.size() <= (mResidentBudget - source.size()) / sizeof(uint32_t)) {
+        try {
+            fresh.push_back({stage, std::string(source), words});
+        } catch (const std::bad_alloc&) {
+            // Cache pressure must not lose a valid result or strand waiters.
+        }
+    }
+    lock.lock();
+    if (!fresh.empty()) {
+        while (mResident.size() >= 32 || mResidentBytes > mResidentBudget - fresh.front().Bytes()) {
+            mResidentBytes -= mResident.back().Bytes();
+            mResident.pop_back();
+        }
+        mResidentBytes += fresh.front().Bytes();
+        mResident.splice(mResident.begin(), fresh);
+    }
+    auto done = mPending.extract(entry);
+    lock.unlock();
+    if (auto& waiters = done.mapped()) {
+        if (failure) waiters->Result.set_exception(failure);
+        else waiters->Result.set_value(words);
+    }
+    if (failure) std::rethrow_exception(failure);
+    return words;
+}
+
+std::vector<uint32_t> SpirvCache::ResolveOnce(std::string_view source, SpirvStage stage, const Compile& compile) {
     const auto count = [this](uint64_t SpirvCacheStats::*field, uint64_t value = 1) {
         std::lock_guard lock(mStatsMutex);
         mStats.*field += value;
     };
-    count(&SpirvCacheStats::Requests);
     const auto path = Enabled() ? EntryPath(source, stage) : std::filesystem::path{};
     std::vector<uint32_t> words;
     const auto readStart = Clock::now();

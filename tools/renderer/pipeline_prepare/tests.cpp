@@ -7,6 +7,7 @@
 #include "fast/renderer3ds/title_shader_preparation.h"
 #include "fast/extension/pica_nri_pipeline_state.h"
 #include "fast/extension/pica_pipeline_preparation.h"
+#include "fast/extension/pica_pipeline_history.h"
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -167,6 +168,20 @@ int main() {
             Check(Renderer3ds::LoadPipelineCacheData(path, identity, read) && read == bytes);
             flusher.Stop();
             Check(!flusher.Running() && snapshots == 1);
+            // Reusing the worker starts a fresh creation count. A transient
+            // snapshot failure must not require a second creation to recover.
+            snapshots = 0;
+            flusher.Start(path, identity, bytes.size(), [&] {
+                if (++snapshots == 1) return std::vector<uint8_t>{};
+                return bytes;
+            }, immediate);
+            flusher.Notice(1);
+            const auto retryDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+            while (!flusher.Stats().Flushes && std::chrono::steady_clock::now() < retryDeadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            flusher.Stop();
+            Check(flusher.Stats().Skipped == 1 && flusher.Stats().Flushes == 1 && snapshots == 2);
+            Check(Renderer3ds::LoadPipelineCacheData(path, identity, read) && read == bytes);
         }
         std::filesystem::remove(path);
 
@@ -219,6 +234,67 @@ int main() {
         auto prepared = Fast::Extension::ResolvePicaPipelinePreparationItem(recipe, pack, VK_FORMAT_D32_SFLOAT);
         Check(prepared.Descriptor.DepthTest && prepared.Descriptor.DepthWrite &&
               prepared.Descriptor.Colors[0].colorWriteMask == 15);
+        // The live replay and Forge must agree on the lowered descriptor.
+        auto resident = Extension::BuildPicaPipelinePreparationItem(recipe, VK_FORMAT_D32_SFLOAT, spirv, spirv);
+        Check(resident.Descriptor.DepthCompare == prepared.Descriptor.DepthCompare &&
+              resident.Descriptor.VertexBindings[0].stride == prepared.Descriptor.VertexBindings[0].stride &&
+              resident.Descriptor.VertexAttributes[0].format == prepared.Descriptor.VertexAttributes[0].format);
+        bool missingRejected = false;
+        try { (void)Extension::BuildPicaPipelinePreparationItem(recipe, VK_FORMAT_D32_SFLOAT, spirv, {}); }
+        catch (const std::runtime_error&) { missingRejected = true; }
+        Check(missingRejected && !recipe.MatchesPrewarmProfile({}, true) &&
+              !recipe.MatchesPrewarmProfile({}, false) &&
+              recipe.MatchesPrewarmProfile(recipe.RequestedFeatures, false));
+        Extension::PicaPipelineWaitStats waits;
+        waits.Record(7, 4, 96);
+        waits.Record(7, 100, 800);
+        waits.Record(7, 5, 1);
+        waits.Record(8, 1, 99);
+        Check(waits.FrameMs == 100 && waits.WorstFrame == 7 && waits.MaxFrameMs == 1006 &&
+              waits.FramesOver1000 == 1 && waits.FramesOver100 == 2 && waits.Freezes == 0 &&
+              waits.Hitches == 3 && waits.SlowDraws == 3 && waits.MaximumCompleteMilliseconds == 900 &&
+              waits.ShaderWaitMs == 110 && waits.PipelineWaitMs == 996);
+        Extension::PicaPipelineHistory history;
+        const auto historyPath = path.string() + ".slow.json";
+        history.Open(historyPath);
+        history.Observe(recipe, 15.99);
+        auto invalid = recipe;
+        invalid.NriFragmentAvailable = false;
+        history.Observe(invalid, 1500);
+        Check(history.Observed() == 0);
+        history.Observe(recipe, 16);
+        history.Observe(recipe, 2000);
+        Check(history.Observed() == 1);
+        for (size_t i = 1; i <= history.Capacity; ++i) {
+            auto other = recipe;
+            other.FragmentShaderKey += i;
+            history.Observe(other, 20 + i);
+        }
+        Check(history.Observed() == history.Capacity && history.Save());
+        history.Open(historyPath);
+        Check(history.Prior().size() == history.Capacity && history.Observed() == 0);
+        bool retained = false;
+        for (const auto& e : history.Prior()) {
+            Check(e.FragmentShaderKey != recipe.FragmentShaderKey + 1);
+            if (e.StructurallyEquivalent(recipe)) retained = e.ObservationCount == 2;
+        }
+        Check(retained && history.Save());
+        auto nextSchema = recipe;
+        ++nextSchema.DescriptorSchemaVersion;
+        history.Observe(nextSchema, 35);
+        Check(history.Save());
+        history.Open(historyPath);
+        Check(history.Prior().size() == 1 && history.Prior()[0].StructurallyEquivalent(nextSchema));
+        { std::ofstream corrupt(historyPath); corrupt << "{broken"; }
+        history.Open(historyPath);
+        Check(history.Prior().empty());
+        std::filesystem::resize_file(historyPath, history.MaxBytes + 1);
+        history.Open(historyPath);
+        Check(history.Prior().empty());
+        std::filesystem::remove(historyPath);
+        history.Open({});
+        history.Observe(recipe, 2000);
+        Check(!history.Enabled() && history.Observed() == 0);
         recipe.OutlineOcclusionOnly = true;
         prepared = Fast::Extension::ResolvePicaPipelinePreparationItem(recipe, pack, VK_FORMAT_D32_SFLOAT);
         Check(!prepared.Descriptor.DepthTest && !prepared.Descriptor.DepthWrite &&

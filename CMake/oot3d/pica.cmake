@@ -590,6 +590,11 @@ add_library(oot3d_native_pica_vulkan_bridge STATIC EXCLUDE_FROM_ALL
     tools/oot3d/native_game_runtime/oot3d_native_pica_visual_savestate.cpp
     tools/oot3d/native_game_runtime/oot3d_native_pica_vulkan_bridge.cpp
 )
+option(TRIAEVUM_HNR_SHADOW "Audit published draws against Vulkan submissions (diagnostic only)" OFF)
+if(TRIAEVUM_HNR_SHADOW)
+    target_compile_definitions(oot3d_native_pica_vulkan_bridge PRIVATE TRIAEVUM_HNR_SHADOW=1)
+endif()
+
 # The translated title vertex family (title-derived, not title-neutral).
 include(runtime/three_ds_recomp/cmake/spirv_pack.cmake)
 triaevum_add_spirv_pack(oot3d_native_pica_vulkan_bridge
