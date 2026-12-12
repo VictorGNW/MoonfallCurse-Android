@@ -10,6 +10,7 @@
 // --negative asserts the beta.1.2 expectation (library parts on AMD) and must
 // fail: it shows the test tells the two policies apart.
 #include "fast/renderer3ds/vulkan_device_path_report.h"
+#include "fast/renderer3ds/pica_vrs.h"
 
 #include <cstdio>
 #include <cstring>
@@ -38,7 +39,7 @@ VulkanDevicePath Negotiate(const char* name, VkDriverId driver, bool robustSuppo
     supported.fragmentStoresAndAtomics = VK_TRUE;
     const auto enabled = PicaVulkanCoreFeatures(supported, driver);
     // Every reported device offers the library extensions (api 1.4.315/1.4.329).
-    const auto policy = ResolvePicaPipelineLibraryPolicy(environment, true, true, true, driver);
+    const auto policy = ResolvePicaPipelineLibraryPolicy(environment, true, true, true, driver, name);
     return VulkanDevicePath{name, driver, policy, true, robustSupported, enabled.robustBufferAccess == VK_TRUE, true};
 }
 } // namespace
@@ -77,6 +78,43 @@ int main(int argc, char** argv) {
         const auto optIn = Negotiate("AMD Radeon RX 6600", VK_DRIVER_ID_AMD_PROPRIETARY, true, "1");
         Check(optIn.Libraries.Enabled && std::strcmp(optIn.Libraries.Reason, "explicit_opt_in") == 0,
               "explicit opt-in is reported");
+        Check(std::strcmp(VulkanDriverLabel(VK_DRIVER_ID_ARM_PROPRIETARY), "arm_proprietary") == 0 &&
+                  std::strcmp(VulkanDriverLabel(VK_DRIVER_ID_QUALCOMM_PROPRIETARY), "qualcomm_proprietary") == 0 &&
+                  std::strcmp(VulkanDriverLabel(VK_DRIVER_ID_SAMSUNG_PROPRIETARY), "samsung_proprietary") == 0 &&
+                  std::strcmp(VulkanDriverLabel(VK_DRIVER_ID_MESA_PANVK), "mesa_panvk") == 0 &&
+                  std::strcmp(VulkanDriverLabel(VK_DRIVER_ID_MESA_TURNIP), "mesa_turnip") == 0,
+              "Android driver families are identified in diagnostics");
+
+        const auto xclipse = Negotiate("Samsung Xclipse 960", VK_DRIVER_ID_SAMSUNG_PROPRIETARY, true, nullptr);
+        Check(!xclipse.Libraries.Enabled && std::strcmp(xclipse.Libraries.Reason, "driver_policy") == 0,
+              "Xclipse 960 uses monolithic pipelines by default");
+        const auto xclipseOptIn = Negotiate("Samsung Xclipse 960", VK_DRIVER_ID_SAMSUNG_PROPRIETARY, true, "1");
+        Check(xclipseOptIn.Libraries.AllPipelines, "Xclipse 960 still allows explicit diagnostic opt-in");
+        const auto xclipseOther = Negotiate("Samsung Xclipse 540", VK_DRIVER_ID_SAMSUNG_PROPRIETARY, true, nullptr);
+        Check(xclipseOther.Libraries.Enabled, "Xclipse 960 policy leaves other Samsung GPUs unchanged");
+#if defined(__ANDROID__)
+        Check(PicaPreferFastPipelineCompilation(VK_DRIVER_ID_SAMSUNG_PROPRIETARY,
+                                                "Samsung Xclipse 960", false, nullptr),
+              "Xclipse 960 requests fast monolithic compilation by default");
+#endif
+        Check(!PicaPreferFastPipelineCompilation(VK_DRIVER_ID_SAMSUNG_PROPRIETARY,
+                                                 "Samsung Xclipse 960", true, nullptr) &&
+              !PicaPreferFastPipelineCompilation(VK_DRIVER_ID_SAMSUNG_PROPRIETARY,
+                                                 "Samsung Xclipse 960", false, "0") &&
+              !PicaPreferFastPipelineCompilation(VK_DRIVER_ID_SAMSUNG_PROPRIETARY,
+                                                 "Samsung Xclipse 540", false, nullptr),
+              "fast compilation is scoped to Xclipse 960 monolithic pipelines and permits opt-out");
+
+        using namespace PicaVrs;
+        constexpr VkSampleCountFlags twoByTwo = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
+        constexpr VkSampleCountFlags fourByFour = VK_SAMPLE_COUNT_1_BIT;
+        Check(ResolveSkyRate(kRate4x4, VK_SAMPLE_COUNT_1_BIT, twoByTwo, fourByFour) == kRate4x4,
+              "4x4 is retained when supported");
+        Check(ResolveSkyRate(kRate4x4, VK_SAMPLE_COUNT_4_BIT, twoByTwo, fourByFour) == kRate2x2,
+              "4x4 falls back to 2x2 for a sample count that only supports 2x2");
+        Check(ResolveSkyRate(kRate4x4, VK_SAMPLE_COUNT_8_BIT, twoByTwo, fourByFour) == kRate1x1 &&
+                  ResolveSkyRate(kRate2x2, VK_SAMPLE_COUNT_1_BIT, 0, fourByFour) == kRate1x1,
+              "unsupported sample counts and unrequested coarse rates fall back to 1x1");
         // Other drivers keep their own defaults: RADV (Linux, Steam Deck) links library parts
         // without robust buffer access; NVIDIA likewise.
         for (const auto driver : {VK_DRIVER_ID_MESA_RADV, VK_DRIVER_ID_NVIDIA_PROPRIETARY}) {

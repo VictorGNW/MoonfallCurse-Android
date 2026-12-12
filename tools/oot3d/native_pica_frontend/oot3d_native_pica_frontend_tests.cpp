@@ -857,6 +857,54 @@ int main(int argc, char** argv) {
     Require(Oot3dNativeGame::GenerateOot3dPicaFragmentShader(
                 fragmentPacket, fragmentState, generatedFragment, &error),
             error);
+    {
+        auto opaquePacket = fragmentPacket;
+        opaquePacket.Composition.Layer = Oot3dNativeGame::Oot3dPicaCompositionLayer::OpaqueWorld;
+        opaquePacket.Indexed = true;
+        opaquePacket.Registers[0x227U] = 0x80000000U;
+        opaquePacket.Registers[0x228U] = 3U;
+        opaquePacket.NativeIndexInput = Oot3dNativeGame::Oot3dPicaNativeIndexInput{0, 3, 2};
+        auto opaqueState = fragmentState;
+        opaqueState.OutputMerger.Depth.TestEnabled = true;
+        opaqueState.OutputMerger.Depth.WriteEnabled = true;
+        opaqueState.OutputMerger.LogicOperation = Oot3dNativeGame::Oot3dPicaLogicOperation::Copy;
+        opaqueState.Textures[0].Enabled = true;
+        opaqueState.Textures[0].Type = 0U;
+        Oot3dNativeGame::Oot3dPicaGeneratedFragmentShader opaque, reference;
+        Require(Oot3dNativeGame::GenerateOot3dPicaFragmentShader(opaquePacket, opaqueState, opaque, &error), error);
+        Require(opaque.Source.find("// Native opaque material") != std::string::npos &&
+                    opaque.Source.find("rounded_primary_color * pica_sample_texture0") != std::string::npos &&
+                    opaque.Hooks.ValidFor(opaque.Source) && opaque.Hooks.SamplesTexture(0),
+                "proven opaque textured material did not use the direct fragment path");
+        opaqueState.OutputMerger.Blend.Enabled = true;
+        Require(Oot3dNativeGame::GenerateOot3dPicaFragmentShader(opaquePacket, opaqueState, reference, &error), error);
+        Require(reference.Source.find("// Native opaque material") == std::string::npos &&
+                    reference.StateKey != opaque.StateKey, "blended material reused the opaque fragment");
+        opaqueState.OutputMerger.Blend.Enabled = false;
+        opaquePacket.NativeIndexInput->IndexCount = 4;
+        Require(Oot3dNativeGame::GenerateOot3dPicaFragmentShader(opaquePacket, opaqueState, reference, &error), error);
+        Require(reference.Source.find("// Native opaque material") == std::string::npos,
+                "mismatched CMB indices routed the draw to the direct fragment");
+        opaquePacket.NativeIndexInput->IndexCount = 3;
+        opaquePacket.Registers[0xC0U] = 0;
+        opaquePacket.Registers[0xC2U] = 0;
+        Require(Oot3dNativeGame::GenerateOot3dPicaFragmentShader(opaquePacket, opaqueState, opaque, &error), error);
+        Require(opaque.Source.find("native_material = rounded_primary_color;") != std::string::npos &&
+                    !opaque.Hooks.SamplesTexture(0), "untextured opaque material requested a sampler");
+
+        opaquePacket.NativeIndexInput.reset();
+        opaquePacket.NativeVertexLayout = std::make_shared<const Oot3dNativeGame::Oot3dPicaNativeVertexLayout>();
+        opaquePacket.Registers[0xC0U] = 0x0FE30FE3U;
+        Require(Oot3dNativeGame::GenerateOot3dPicaFragmentShader(opaquePacket, opaqueState, opaque, &error) &&
+                    opaque.Source.find("native_material = pica_sample_texture0") != std::string::npos &&
+                    opaque.Hooks.SamplesTexture(0) &&
+                    !opaque.Hooks.Has(Oot3d::Renderer::PicaShaderSemantic::PrimaryColorConsumed),
+                "texture replacement required native indices, vertex color or unused operands");
+        opaquePacket.Registers[0xC0U] = 0x000E000EU;
+        Require(Oot3dNativeGame::GenerateOot3dPicaFragmentShader(opaquePacket, opaqueState, opaque, &error) &&
+                    opaque.Source.find("native_material = fragment_uniforms.tev_constants[0]") != std::string::npos &&
+                    !opaque.Hooks.SamplesTexture(0), "constant opaque material requested a sampler");
+    }
     Require(generatedFragment.StateKey != 0U &&
                 generatedFragment.Hooks.ValidFor(
                     generatedFragment.Source) &&
@@ -896,6 +944,9 @@ int main(int argc, char** argv) {
                 generatedFragment.Source.find("pica_color = vec4") !=
                     std::string::npos,
             "native PICA TEV fragment GLSL was not generated");
+    Require(generatedFragment.Source.find("textureGrad(pica_texture0, coord") != std::string::npos &&
+                generatedFragment.Source.find("textureLod(pica_texture0, coord, lod + bias)") != std::string::npos,
+            "PICA fragment GLSL is missing enhanced or guest sampling");
     auto secondaryColorPacket = fragmentPacket;
     secondaryColorPacket.Registers[0x0C0U] = 0x00020002U;
     Require(Oot3dNativeGame::GenerateOot3dPicaFragmentShader(
@@ -1288,6 +1339,251 @@ int main(int argc, char** argv) {
                 primitiveSpans, &error) && frontend.SubmitGspCommand(callSubmit, callerList, &error), error);
     Require(!frontend.PendingDrawPackets()[inheritedFirst].Composition.TemporalIdentity.Available(),
             "source-relative primitive contract was inherited without its own range");
+
+    {
+        using namespace Oot3dNativeGame;
+        constexpr std::array<uint32_t, 14> indexedCommands{
+            0x04000000U, 0x000F0200U,
+            0x80001220U, 0x000F0227U,
+            12U, 0x000F0228U,
+            0x1F11U, 0x000F0107U,
+            0x0FU, 0x000F0113U,
+            0x03U, 0x000F0115U,
+            1U, 0x000F022FU,
+        };
+        constexpr uint32_t listAddress = 0x14004000U;
+        Oot3dGspCommandPacket indexedSubmit{1U, {listAddress, sizeof(indexedCommands)}};
+        Oot3dPicaCommandListCompositionSpan indexedSpan{
+            listAddress, listAddress + sizeof(indexedCommands), primitive};
+        indexedSpan.Attribution.TemporalPacketBeginAddress = listAddress;
+        indexedSpan.NativeIndexInput = Oot3dPicaNativeIndexInput{0x1220U, 12U, 2U};
+        indexedSpan.NativeOpaqueDepthColorMask = 0x1F11U;
+        const auto submit = [&] {
+            Require(frontend.SetNextCommandListCompositionSpans(listAddress, sizeof(indexedCommands),
+                        {&indexedSpan, 1U}, &error) &&
+                        frontend.SubmitGspCommand(indexedSubmit, indexedCommands, &error), error);
+        };
+        submit();
+        const auto& draw = frontend.PendingDrawPackets().back();
+        Oot3dPicaDecodedDrawState decoded;
+        Require(draw.NativeIndexInput == indexedSpan.NativeIndexInput &&
+                    DecodeOot3dPicaDrawState(draw, decoded, &error) &&
+                    decoded.VertexInput.IndexPhysicalAddress == 0x20001220U &&
+                    decoded.VertexInput.VertexCount == 12U &&
+                    decoded.VertexInput.IndicesAre16Bit,
+                "proved native descriptor did not resolve to the equivalent indexed draw");
+        Require(draw.NativeOpaqueDepthColorMask == 0x1F11U && decoded.NativeOpaqueDepthColorMask == 0x1F11U,
+                "matched native opaque raster state did not reach the decoded draw");
+
+        indexedSpan.NativeIndexInput->IndexElementBytes = 1U;
+        indexedSpan.NativeOpaqueDepthColorMask = 0x1F31U;
+        submit();
+        const auto& fallback = frontend.PendingDrawPackets().back();
+        const auto stats = frontend.NativeIndexStats();
+        Require(!fallback.NativeIndexInput && stats.Matches == 1U && stats.Mismatches == 1U &&
+                    DecodeOot3dPicaDrawState(fallback, decoded, &error) &&
+                    decoded.VertexInput.IndexPhysicalAddress == 0x20001220U &&
+                    decoded.VertexInput.VertexCount == 12U && decoded.VertexInput.IndicesAre16Bit,
+                "unproved native index width altered the PICA fallback");
+        Require(!fallback.NativeOpaqueDepthColorMask && !decoded.NativeOpaqueDepthColorMask &&
+                    stats.OpaqueRasterMatches == 1U && stats.OpaqueRasterMismatches == 1U,
+                "mismatched native opaque raster state changed the fallback");
+        indexedSpan.NativeOpaqueDepthColorMask.reset();
+
+        indexedSpan.NativeIndexInput->IndexElementBytes = 2U;
+        Oot3dPicaNativeVertexLayout layout{};
+        for (size_t i = 0; i < layout.size(); ++i)
+            layout[i] = fallback.Registers[kOot3dPicaNativeVertexLayoutBase + i];
+        indexedSpan.NativeVertexLayout = std::make_shared<const Oot3dPicaNativeVertexLayout>(layout);
+        submit();
+        const auto& nativeGeometry = frontend.PendingDrawPackets().back();
+        Require(nativeGeometry.NativeIndexInput && nativeGeometry.NativeVertexLayout &&
+                    frontend.NativeIndexStats().VertexLayoutMatches == 1U &&
+                    DecodeOot3dPicaDrawState(nativeGeometry, decoded, &error) &&
+                    decoded.VertexInput.PhysicalBaseAddress == 0x20000000U,
+                "matching CMB vertex layout did not reach geometry decoding");
+        indexedSpan.NativeIndexInput->IndexCount = 11U;
+        submit();
+        const auto& mixedGeometry = frontend.PendingDrawPackets().back();
+        Require(!mixedGeometry.NativeIndexInput && mixedGeometry.NativeVertexLayout &&
+                    frontend.NativeIndexStats().VertexLayoutMatches == 2U &&
+                    DecodeOot3dPicaDrawState(mixedGeometry, decoded, &error) &&
+                    decoded.VertexInput.IndexPhysicalAddress == 0x20001220U &&
+                    decoded.VertexInput.VertexCount == 12U,
+                "an index mismatch discarded equivalent CMB vertex inputs");
+        indexedSpan.NativeIndexInput.reset();
+        submit();
+        const auto& layoutOnly = frontend.PendingDrawPackets().back();
+        Require(!layoutOnly.NativeIndexInput && layoutOnly.NativeVertexLayout &&
+                    frontend.NativeIndexStats().VertexLayoutMatches == 3U,
+                "CMB vertex layouts required a native index capture");
+        indexedSpan.NativeIndexInput = Oot3dPicaNativeIndexInput{0x1220U, 12U, 2U};
+        layout.back() ^= 1U;
+        indexedSpan.NativeVertexLayout = std::make_shared<const Oot3dPicaNativeVertexLayout>(layout);
+        submit();
+        const auto& picaGeometry = frontend.PendingDrawPackets().back();
+        Require(picaGeometry.NativeIndexInput && !picaGeometry.NativeVertexLayout &&
+                    frontend.NativeIndexStats().VertexLayoutMismatches == 1U,
+                "mismatched vertex layout replaced validated PICA geometry");
+        const auto stateBeforeRestore = frontend.CaptureState();
+        Require(frontend.SetNextCommandListCompositionSpans(listAddress, sizeof(indexedCommands),
+                    {&indexedSpan, 1U}, &error) &&
+                    frontend.RestoreState(stateBeforeRestore, &error) &&
+                    frontend.SubmitGspCommand(indexedSubmit, indexedCommands, &error) &&
+                    !frontend.PendingDrawPackets().back().NativeIndexInput &&
+                    !frontend.PendingDrawPackets().back().NativeVertexLayout &&
+                    frontend.NativeIndexStats().Matches == 0U,
+                "restored frontend accepted indexed input from the previous timeline");
+    }
+
+    {
+        using namespace Oot3dNativeGame;
+        constexpr uint32_t listAddress = 0x14004100U;
+        constexpr Oot3dPicaNativeModelMatrix matrix{{
+            {1.0F, 0.0F, 0.0F, 4.0F}, {0.0F, 1.0F, 0.0F, 5.0F}, {0.0F, 0.0F, 1.0F, 6.0F},
+        }};
+        std::vector<uint32_t> commands{0U, 0x000F02B0U, 0x80000014U, 0x000F02C0U};
+        for (const auto& row : matrix) {
+            for (auto component = row.rbegin(); component != row.rend(); ++component) {
+                commands.push_back(std::bit_cast<uint32_t>(*component));
+                commands.push_back(0x000F02C1U);
+            }
+        }
+        commands.insert(commands.end(), {1U, 0x000F022FU});
+        const auto size = static_cast<uint32_t>(commands.size() * sizeof(uint32_t));
+        Oot3dGspCommandPacket draw{1U, {listAddress, size}};
+        Oot3dPicaCommandListCompositionSpan span{listAddress, listAddress + size, primitive};
+        span.Attribution.TemporalPacketBeginAddress = listAddress;
+        span.NativeModelMatrix = std::make_shared<const Oot3dPicaNativeModelMatrix>(matrix);
+        const auto submit = [&] {
+            Require(frontend.SetNextCommandListCompositionSpans(listAddress, size, {&span, 1U}, &error) &&
+                        frontend.SubmitGspCommand(draw, commands, &error), error);
+            const auto uniforms = BuildOot3dPicaVertexUniformState(frontend.PendingDrawPackets().back());
+            Require(std::equal(matrix.begin(), matrix.end(),
+                        uniforms.Floats.begin() + kOot3dPicaCmbModelFirstUniform),
+                    "CMB candidate changed the matrix passed to the shader");
+        };
+        submit();
+        Require(frontend.NativeIndexStats().ModelMatrixMatches == 1U,
+                "native matrix did not reach the shader's draw packet");
+        span.Attribution.TemporalIdentity = {};
+        submit();
+        Require(frontend.NativeIndexStats().ModelMatrixMatches == 2U &&
+                    !frontend.PendingDrawPackets().back().Composition.TemporalIdentity.Available(),
+                "an exact native matrix depended on temporal identity");
+        auto wrong = matrix;
+        wrong[2][3] += 1.0F;
+        span.NativeModelMatrix = std::make_shared<const Oot3dPicaNativeModelMatrix>(wrong);
+        submit();
+        Require(frontend.NativeIndexStats().ModelMatrixMismatches == 1U,
+                "a mismatched matrix bypassed the PICA fallback");
+        commands[0] = 4U;
+        span.NativeModelMatrix = std::make_shared<const Oot3dPicaNativeModelMatrix>(matrix);
+        submit();
+        Require(frontend.NativeIndexStats().ModelMatrixMatches == 2U,
+                "a deformed draw accepted a rigid matrix");
+
+        auto baseline = std::make_unique<Oot3dNativePicaFrontend>();
+        auto native = std::make_unique<Oot3dNativePicaFrontend>();
+        baseline->SetDiagnosticHistoryEnabled(true);
+        native->SetDiagnosticHistoryEnabled(false);
+        constexpr std::array<std::pair<uint8_t, size_t>, 5> batches{{
+            {20U, 3U}, {20U, 6U}, {20U, 30U}, {50U, 30U}, {80U, 15U}}};
+        for (const auto [firstUniform, rows] : batches) {
+            std::vector<uint32_t> stream{0x80000000U | firstUniform, 0x000F02C0U};
+            auto tail = std::make_shared<std::vector<Oot3dPicaNativeModelRow>>(rows - matrix.size());
+            for (size_t i = 0; i < rows * 4U; ++i) {
+                const float value = i < 12U ? matrix[i / 4U][3U - i % 4U] : float(i);
+                if (i >= 12U) (*tail)[i / 4U - matrix.size()][3U - i % 4U] = value;
+                stream.push_back(std::bit_cast<uint32_t>(value));
+                if (i == 0U) stream.push_back(0x000F02C1U | (uint32_t(rows * 4U - 1U) << 20U));
+            }
+            stream.insert(stream.end(), {0U, 1U, 0x000F022FU});
+            Oot3dGspCommandPacket upload{1U, {listAddress, uint32_t(stream.size() * sizeof(uint32_t))}};
+            const Oot3dPicaNativeModelUpload modelUpload{
+                listAddress, matrix, tail->empty() ? nullptr : tail, firstUniform};
+            const auto originalMatches = native->NativeIndexStats().ModelUploadsMatched;
+            const auto originalPalettes = native->NativeIndexStats().ModelPaletteUploadsMatched;
+            const auto originalContinuations = native->NativeIndexStats().ModelContinuationUploadsMatched;
+            const auto originalBulkWrites = native->NativeIndexStats().VertexUniformBulkWrites;
+            size_t submissions = 0;
+            // Stale CMB data must use the live words of the entire command.
+            for (const size_t staleOffset : {size_t{0}, size_t{4}, rows * 4U + 2U}) {
+                if (staleOffset) stream[staleOffset] ^= 1U;
+                Require(baseline->SubmitGspCommand(upload, stream, &error) &&
+                            native->SetNextCommandListCompositionSpans(
+                                listAddress, upload.Parameters[1], {}, &error, {&modelUpload, 1U}) &&
+                            native->SubmitGspCommand(upload, stream, &error), error);
+                auto baselineState = baseline->CaptureState();
+                baselineState["diagnostic_history_enabled"] = false;
+                Require(baselineState == native->CaptureState(),
+                        "native upload changed the emulated shader or register state");
+                ++submissions;
+                Require(native->NativeIndexStats().VertexUniformBulkWrites == originalBulkWrites + submissions &&
+                            baseline->NativeIndexStats().VertexUniformBulkWrites == 0U,
+                        "complete vertex uniform data did not choose the batch and trace paths respectively");
+                Require(native->NativeIndexStats().ModelUploadsMatched == originalMatches + 1U,
+                        "native upload was not used or accepted stale command data");
+                Require(native->NativeIndexStats().ModelPaletteUploadsMatched ==
+                            originalPalettes + !tail->empty(),
+                        "native upload did not distinguish a full palette from a rigid matrix");
+                Require(native->NativeIndexStats().ModelContinuationUploadsMatched ==
+                            originalContinuations + (firstUniform != kOot3dPicaCmbModelFirstUniform),
+                        "native upload did not preserve the continuation's uniform offset");
+                if (staleOffset) stream[staleOffset] ^= 1U;
+            }
+        }
+    }
+
+    {
+        using namespace Oot3dNativeGame;
+        constexpr uint32_t listAddress = 0x11000000U;
+        auto layout = std::make_shared<Oot3dPicaNativeVertexLayout>();
+        for (size_t i = 0; i < layout->size(); ++i) (*layout)[i] = uint32_t(i + 1U);
+        std::vector<uint32_t> stream{layout->front(), 0x826F0200U};
+        stream.insert(stream.end(), layout->begin() + 1, layout->end());
+        // An indexed draw after the upload can use the descriptor. A
+        // different write to the last layout register revokes it.
+        stream.insert(stream.end(), {1U, 0x000F022FU, 0xFFU, 0x00010226U, 1U, 0x000F022FU});
+        const uint32_t size = uint32_t(stream.size() * sizeof(uint32_t));
+        const Oot3dGspCommandPacket submit{1U, {listAddress, size}};
+        const Oot3dPicaNativeVertexUpload upload{listAddress, layout};
+        auto baseline = std::make_unique<Oot3dNativePicaFrontend>();
+        auto native = std::make_unique<Oot3dNativePicaFrontend>();
+        baseline->SetDiagnosticHistoryEnabled(false);
+        native->SetDiagnosticHistoryEnabled(false);
+        native->SetCommandListCompositionDomain(Oot3dPicaCompositionDomain::Scene);
+        const auto run = [&](const Oot3dPicaNativeVertexUpload& candidate) {
+            Require(baseline->SubmitGspCommand(submit, stream, &error) &&
+                        native->SetNextCommandListCompositionSpans(listAddress, size, {}, &error, {}, {&candidate, 1U}) &&
+                        native->SubmitGspCommand(submit, stream, &error), error);
+            Require(baseline->CaptureState() == native->CaptureState(),
+                    "bulk vertex upload changed the PICA register state");
+        };
+        run(upload);
+        Require(native->NativeIndexStats().VertexLayoutUploadsMatched == 1U &&
+                    native->NativeIndexStats().VertexLayoutUploadDraws == 1U,
+                "a validated layout must reach the draw before any intervening change");
+        stream[layout->size()] ^= 1U;
+        run(upload);
+        Require(native->NativeIndexStats().VertexLayoutUploadsMatched == 1U &&
+                    native->NativeIndexStats().VertexLayoutUploadDraws == 1U,
+                "a stale vertex upload was accepted with different words");
+        stream[layout->size()] ^= 1U;
+        run({listAddress + 8U, layout});
+        Require(native->NativeIndexStats().VertexLayoutBulkWrites == 3U &&
+                    native->NativeIndexStats().VertexLayoutUploadsMatched == 2U &&
+                    native->NativeIndexStats().VertexLayoutUploadDraws == 2U,
+                "a copied vertex upload did not reuse the matching descriptor");
+
+        native->SetDiagnosticHistoryEnabled(true);
+        Require(native->SetNextCommandListCompositionSpans(listAddress, size, {}, &error, {}, {&upload, 1U}) &&
+                    native->SubmitGspCommand(submit, stream, &error) &&
+                    native->PendingRegisterWrites().size() == layout->size() + 3U &&
+                    native->NativeIndexStats().VertexLayoutBulkWrites == 3U &&
+                    native->NativeIndexStats().VertexLayoutUploadsMatched == 2U,
+                "native vertex upload suppressed the register trace");
+    }
 
     frontend.SetCommandBufferReader({});
     Require(!frontend.SubmitGspCommand(jumpSubmit, jumpCommandList, &error),

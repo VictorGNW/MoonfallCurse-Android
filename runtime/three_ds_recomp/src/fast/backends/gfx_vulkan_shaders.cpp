@@ -89,7 +89,16 @@ std::vector<uint32_t> GfxRenderingAPIVulkan::CompileShaderSpirv(
         if (mPicaEffectiveShaderInventory.Enabled())
             std::fprintf(stderr, "TRIAEVUM_RUNTIME_SHADER_COMPILE stage=%s name=%s\n",
                          vertexShader ? "vertex" : "fragment", sourceName);
-        auto words = Renderer::CompileShadercSpirv(source, stage, sourceName);
+#if defined(__ANDROID__)
+        const auto started = std::chrono::steady_clock::now();
+#endif
+        auto compiled = Renderer::CompileShadercSpirv(source, stage, sourceName);
+#if defined(__ANDROID__)
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        if (elapsed >= std::chrono::milliseconds(50))
+            std::fprintf(stderr, "TRIAEVUM_SHADER_COMPILE_SLOW ms=%.1f shader=%s\n",
+                         std::chrono::duration<double, std::milli>(elapsed).count(), sourceName);
+#endif
         // Distinguish actual shaderc work from catalogue misses even when
         // Android kills the process before the shutdown summary.
         const auto total = mRuntimeSpirvCompiles.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -99,7 +108,7 @@ std::vector<uint32_t> GfxRenderingAPIVulkan::CompileShaderSpirv(
                          static_cast<unsigned long long>(total), vertexShader ? "vertex" : "fragment",
                          static_cast<unsigned long long>(id.Id), source.size());
         }
-        return words;
+        return compiled;
     });
     if (failures == 0 && mCompiledShaderCache.Stats().WriteFailures != 0)
         SPDLOG_WARN("Shader cache persistence unavailable; rendering continues: {}",
@@ -155,12 +164,13 @@ void GfxRenderingAPIVulkan::ConfigureNativePicaAotShaders() {
     mNriInterop.Shaders().SetTitleArtifacts(
         [this](std::string_view source, Renderer::SpirvStage stage) -> std::span<const uint32_t> {
             if (stage != Renderer::SpirvStage::Fragment || !mPicaAotShaderPack.Loaded()) return {};
-            const auto binary = mPicaAotShaderPack.Find(Extension::PicaAotShaderStage::NriFragment, source);
+            const auto identity = Extension::IdentifyPicaAotShaderSource(source);
+            const auto binary = mPicaAotShaderPack.Find(Extension::PicaAotShaderStage::NriFragment, identity);
             if (!binary.empty()) {
                 ++mPicaAotShaderHits;
                 std::lock_guard lock(mPicaAotShaderLogMutex);
                 mPicaAotShaderHitIdentities.insert(
-                    {Extension::PicaAotShaderStage::NriFragment, Extension::IdentifyPicaAotShaderSource(source).Id});
+                    {Extension::PicaAotShaderStage::NriFragment, identity.Id});
             }
             return binary;
         });
@@ -175,12 +185,12 @@ void GfxRenderingAPIVulkan::ConfigureNativePicaAotShaders() {
     JoinStartupPreparation();
     if (mPreparationQueue) mPreparationQueue->Drain();
     mPicaAotShaderMissesLogged.clear();
-    mNativeFragmentArtifactMissesLogged.clear();
     mPicaAotShaderHitIdentities.clear();
     mPicaAotShaderHits = 0;
     mNativeFragmentArtifactHits = 0;
     mNativeVertexArtifactHits = 0;
     mPicaAotShaderMisses = 0;
+    mNativeFragmentArtifactMisses = 0;
     mPicaAotShaderSummaryLogged = false;
     mPicaPipelinePrewarmSummaryLogged = false;
     mPicaPipelinePrewarmCreated = 0U;
@@ -357,7 +367,7 @@ void GfxRenderingAPIVulkan::FinishNativePicaAotShaders() {
     }
     if (!mPicaAotShaderSummaryLogged &&
         (mNativeVertexArtifactHits != 0U || mNativeFragmentArtifactHits != 0U || mPicaAotShaderPack.Loaded() || mPicaAotShaderHits != 0U ||
-         mPicaAotShaderMisses != 0U)) {
+         mPicaAotShaderMisses != 0U || mNativeFragmentArtifactMisses != 0U)) {
         SPDLOG_INFO("Native PICA AOT shader resolution: {} hits, {} misses",
                     mPicaAotShaderHits.load(), mPicaAotShaderMisses.load());
         size_t uniqueHits = 0, uniqueMisses = 0;
@@ -374,8 +384,9 @@ void GfxRenderingAPIVulkan::FinishNativePicaAotShaders() {
                      mPicaAotShaderStrict ? 1U : 0U,
                      mPicaAotShaderPack.EntryCount(), uniqueHits, uniqueMisses);
         mPicaAotShaderSummaryLogged = true;
-        std::fprintf(stderr, "TRIAEVUM_NATIVE_FRAGMENT_ARTIFACTS hits=%llu modules=%zu\n",
+        std::fprintf(stderr, "TRIAEVUM_NATIVE_FRAGMENT_ARTIFACTS hits=%llu misses=%llu modules=%zu\n",
                      static_cast<unsigned long long>(mNativeFragmentArtifactHits),
+                     static_cast<unsigned long long>(mNativeFragmentArtifactMisses),
                      Renderer3ds::NativeFragmentArtifacts().size() +
                          Extension::TemporalFragmentArtifacts().size() +
                          Extension::ToonFragmentArtifacts().size());
@@ -446,45 +457,39 @@ std::vector<uint32_t>
 GfxRenderingAPIVulkan::ResolveNativePicaShaderSpirv(
     std::string_view source, Extension::PicaAotShaderStage stage,
     bool vertexShader, const char* sourceName) {
-    if (!vertexShader && (stage == Extension::PicaAotShaderStage::Fragment ||
-                          stage == Extension::PicaAotShaderStage::NriFragment)) {
+    const bool fragmentArtifact = !vertexShader && (stage == Extension::PicaAotShaderStage::Fragment ||
+                                                    stage == Extension::PicaAotShaderStage::NriFragment);
+    Renderer3ds::PicaShaderSourceIdentity sourceIdentity{};
+    if (fragmentArtifact) {
+        sourceIdentity = Renderer3ds::IdentifyPicaShaderSource(source);
         // The same order device preparation resolves (Forge's prepared pipelines).
-        const auto identity = Renderer3ds::IdentifyPicaShaderSource(source);
         const auto artifact = Extension::FindPicaBuiltInFragmentSpirv(
-            identity, stage == Extension::PicaAotShaderStage::NriFragment);
+            sourceIdentity, stage == Extension::PicaAotShaderStage::NriFragment);
         if (!artifact.empty()) {
             ++mNativeFragmentArtifactHits;
             return {artifact.begin(), artifact.end()};
         }
-        bool firstMiss = false;
-        {
-            std::lock_guard lock(mPicaAotShaderLogMutex);
-            firstMiss = mNativeFragmentArtifactMissesLogged
-                            .emplace(stage, identity.Id, identity.SecondaryHash, source.size()).second;
-        }
-        if (firstMiss) {
-            const auto stageName = Extension::PicaAotShaderStageName(stage);
-            std::fprintf(stderr, "TRIAEVUM_FRAGMENT_ARTIFACT_MISS stage=%.*s source=%llu bytes=%zu\n",
-                         static_cast<int>(stageName.size()), stageName.data(),
-                         static_cast<unsigned long long>(identity.Id), source.size());
-        }
+        // The title pack or the disk cache may still satisfy this request.
+        // Count it without synchronously logging each lookup on the render path.
+        ++mNativeFragmentArtifactMisses;
     }
     if (!mPicaAotShaderPack.Loaded()) {
-        return CompileShaderSpirv(source, vertexShader,
-                                  sourceName);
+        return CompileShaderSpirv(source, vertexShader, sourceName);
     }
-    const auto binary = mPicaAotShaderPack.Find(stage, source);
+    if (!fragmentArtifact) sourceIdentity = Renderer3ds::IdentifyPicaShaderSource(source);
+    const Extension::PicaAotShaderSourceIdentity identity{
+        sourceIdentity.Id, sourceIdentity.SecondaryHash, sourceIdentity.Size};
+    const auto binary = mPicaAotShaderPack.Find(stage, identity);
     if (!binary.empty()) {
         ++mPicaAotShaderHits;
         {
             std::lock_guard lock(mPicaAotShaderLogMutex);
-            mPicaAotShaderHitIdentities.insert({stage, Extension::IdentifyPicaAotShaderSource(source).Id});
+            mPicaAotShaderHitIdentities.insert({stage, identity.Id});
         }
         return {binary.begin(), binary.end()};
     }
 
     ++mPicaAotShaderMisses;
-    const auto identity = Extension::IdentifyPicaAotShaderSource(source);
     bool firstMiss = false;
     {
         std::lock_guard lock(mPicaAotShaderLogMutex);

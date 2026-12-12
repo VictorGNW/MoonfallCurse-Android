@@ -43,6 +43,8 @@ class TriAevumOot3dPicaRenderer final : public TriAevumOot3dPicaBatchSink {
     bool SubmitDraw(Oot3dPicaDrawSubmission& draw, std::string* error) override;
     bool SubmitDisplayTransfer(const Oot3dPicaDisplayTransferSubmission& transfer, std::string* error) override;
     bool SubmitMemoryFill(const Oot3dPicaMemoryFillSubmission& fill, std::string* error) override;
+    bool SubmitMemoryFillPair(const Oot3dPicaMemoryFillSubmission& first,
+                              const Oot3dPicaMemoryFillSubmission& second, std::string* error) override;
     bool QueueCompletion(std::uint64_t completionId, Oot3dPicaInterruptId interrupt, std::string* error) override;
     bool PresentConfiguredScanout(std::string* error);
 

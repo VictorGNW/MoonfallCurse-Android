@@ -95,6 +95,13 @@ constexpr EnumNames<AntiAliasingMode> kAaNames{
     {AntiAliasingMode::Taa, "TAA"},
     {AntiAliasingMode::Upscaler, "Upscaler"},
 };
+#if defined(__ANDROID__)
+constexpr EnumNames<PerformanceHudMode> kPerformanceHudNames{
+    {PerformanceHudMode::Off, "Off"},
+    {PerformanceHudMode::Simple, "Simple"},
+    {PerformanceHudMode::Complete, "Complete"},
+};
+#endif
 constexpr EnumNames<FrameRateMode> kFrameRateNames{
     {FrameRateMode::Original30, "Original30"},
     {FrameRateMode::Interpolated2x, "Interpolated2x"},
@@ -1578,6 +1585,7 @@ SerializeGraphicsSettings(const GraphicsSettings& settings) {
              {"Provenance", EnumName(settings.OutputProvenance, kOutputProvenanceNames)},
          }},
         {"RenderScale", settings.InternalResolutionScale},
+        {"SgsrEdgeDir", settings.SgsrEdgeDir},
         {"AA",
          {
              {"Mode",
@@ -1602,13 +1610,19 @@ SerializeGraphicsSettings(const GraphicsSettings& settings) {
               }},
          }},
         {"FrameRate",
-         {{"Mode", EnumName(settings.FrameRate,
+         {{"Mode", EnumName(PlatformFrameRateMode(settings.FrameRate),
                             kFrameRateNames)}}},
-        {"Presentation", {{"VSync", settings.VSync}}},
+        {"Presentation",
+         {
+             {"VSync", settings.VSync},
+#if defined(__ANDROID__)
+             {"PerformanceHud", EnumName(settings.PerformanceHud, kPerformanceHudNames)},
+#endif
+         }},
         {"Camera",
          {{"FovMultiplier", settings.FovMultiplier},
           {"ExtendedDrawDistance", settings.ExtendedDrawDistance}}},
-        {"Textures", {{"Anisotropy", settings.Anisotropy}}},
+        {"Textures", {{"Anisotropy", settings.Anisotropy}, {"MipLimit", settings.TextureMipLimit}}},
         {"TexturePacks",
          {
              {"Azahar",
@@ -1878,6 +1892,10 @@ GraphicsSettingsLoadResult DecodeGraphicsSettings(
     ReadScalar(document, "RenderScale",
                result.Value.InternalResolutionScale,
                "Graphics.RenderScale", result);
+    if (FindMember(document, "SgsrEdgeDir") != nullptr)
+        ReadScalar(document, "SgsrEdgeDir", result.Value.SgsrEdgeDir, "Graphics.SgsrEdgeDir", result);
+    else
+        result.Value.SgsrEdgeDir = false;
     if (const Json* aa =
             RequireObject(document, "AA", "Graphics.AA",
                           result)) {
@@ -1927,12 +1945,29 @@ GraphicsSettingsLoadResult DecodeGraphicsSettings(
         ReadEnum(*frameRate, "Mode", result.Value.FrameRate,
                  kFrameRateNames, "Graphics.FrameRate.Mode",
                  result);
+        const auto supportedRate = PlatformFrameRateMode(result.Value.FrameRate);
+        if (supportedRate != result.Value.FrameRate) {
+            result.Value.FrameRate = supportedRate;
+            result.NeedsRewrite = true;
+        }
     }
     if (const Json* presentation =
             RequireObject(document, "Presentation",
                           "Graphics.Presentation", result)) {
         ReadScalar(*presentation, "VSync", result.Value.VSync,
                    "Graphics.Presentation.VSync", result);
+#if defined(__ANDROID__)
+        if (const auto* hud = FindMember(*presentation, "PerformanceHud")) {
+            if (hud->is_boolean()) {
+                result.Value.PerformanceHud = hud->get<bool>()
+                    ? PerformanceHudMode::Simple : PerformanceHudMode::Off;
+                result.NeedsRewrite = true;
+            } else {
+                ReadEnum(*presentation, "PerformanceHud", result.Value.PerformanceHud,
+                         kPerformanceHudNames, "Graphics.Presentation.PerformanceHud", result);
+            }
+        }
+#endif
     }
     if (const Json* camera =
             RequireObject(document, "Camera", "Graphics.Camera",
@@ -1948,8 +1983,13 @@ GraphicsSettingsLoadResult DecodeGraphicsSettings(
     }
     // Optional: a document from before anisotropic filtering takes its
     // preset's value (Enhanced and Enhanced for Mobile 4x, otherwise off).
+    result.Value.TextureMipLimit = 0;
     if (const Json* textures = FindMember(document, "Textures"); textures != nullptr && textures->is_object()) {
         ReadScalar(*textures, "Anisotropy", result.Value.Anisotropy, "Graphics.Textures.Anisotropy", result);
+        if (FindMember(*textures, "MipLimit") != nullptr) {
+            ReadScalar(*textures, "MipLimit", result.Value.TextureMipLimit, "Graphics.Textures.MipLimit", result);
+            result.Value.TextureMipLimit = std::min<uint8_t>(result.Value.TextureMipLimit, 16U);
+        }
     } else {
         const bool enhanced = result.Value.Preset == GraphicsPreset::Enhanced ||
                               result.Value.Preset == GraphicsPreset::EnhancedForMobile;

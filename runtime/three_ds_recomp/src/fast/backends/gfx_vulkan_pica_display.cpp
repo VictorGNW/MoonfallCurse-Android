@@ -5,6 +5,7 @@
 #include "fast/extension/pica_attachment_formats.h"
 #include "fast/extension/presentation_freeze.h"
 #include "fast/renderer3ds/pica_surface_debug.h"
+#include "fast/renderer3ds/pica_texture_copy_plan.h"
 #include "fast/extension/native_ui_overlay.h"
 
 namespace Fast {
@@ -87,17 +88,24 @@ bool GfxRenderingAPIVulkan::SubmitPicaDisplayTransfer(
                 "native PICA display transfer mode is unsupported");
         }
         if (!transfer.Present) {
-            NativePicaRenderTarget* source = nullptr;
-            for (auto& [key, target] : mNativePicaRenderTargets) {
-                if (key.RenderTargetNamespace ==
-                        transfer.RenderTargetNamespace &&
-                    key.ColorPhysicalAddress ==
-                    transfer.InputPhysicalAddress) {
-                    source = &target;
-                    break;
-                }
+#if defined(__ANDROID__)
+            // The recomp replays native-memory work before drawing the
+            // presentation in a separate namespace. A linear LCD transfer
+            // here has no texture producer and is never presented. Leave the
+            // render pass open and let the presentation replay make its own
+            // snapshot. Raw copies and tile-producing transfers still run.
+            if (!transfer.MaterializeGuest &&
+                mCanonicalRenderTargetNamespace == transfer.RenderTargetNamespace &&
+                mNativePicaCompositionSchedule.Purpose() == Renderer3ds::PicaCompositionPurpose::NativeMemory &&
+                !Renderer3ds::PicaDisplayTransferOutputIsTiled(transfer.Flags)) {
+                return true;
             }
-            if (source == nullptr) {
+#endif
+            const auto candidate = mNativePicaRenderTargets.lower_bound(
+                NativePicaRenderTargetKey{transfer.RenderTargetNamespace, transfer.InputPhysicalAddress});
+            if (candidate == mNativePicaRenderTargets.end() ||
+                candidate->first.RenderTargetNamespace != transfer.RenderTargetNamespace ||
+                candidate->first.ColorPhysicalAddress != transfer.InputPhysicalAddress) {
                 // No draw reached this framebuffer since its target was
                 // created or reset: after a state load, after a target-extent
                 // reset at frame start, or for a screen whose draws the UI
@@ -117,7 +125,7 @@ bool GfxRenderingAPIVulkan::SubmitPicaDisplayTransfer(
                 }
                 return true;
             }
-            source = &ResolveNativePicaUiTarget(*source);
+            auto* source = &ResolveNativePicaUiTarget(candidate->second);
             if (transfer.InputWidth > source->Key.Width ||
                 transfer.InputHeight > source->Key.Height) {
                 throw std::runtime_error(
@@ -242,14 +250,14 @@ bool GfxRenderingAPIVulkan::SubmitPicaDisplayTransfer(
             const VkImage displayCopySource = source->ColorImage;
             const bool nriDisplayCopy =
                 mNriPicaDisplayCopyPass.Execute({
-                    mCurrentFrame,
-                    mFrameCounter,
-                    displayCopySource,
-                    display.Image,
-                    VK_FORMAT_R8G8B8A8_UNORM,
-                    *transferPlan,
-                    false,
-                    display.Initialized,
+                    .FrameIndex = mCurrentFrame,
+                    .FrameId = mFrameCounter,
+                    .SourceImage = displayCopySource,
+                    .DestinationImage = display.Image,
+                    .Format = VK_FORMAT_R8G8B8A8_UNORM,
+                    .Plan = *transferPlan,
+                    .DestinationInitialized = display.Initialized,
+                    .AllowExactTransfer = true,
                 });
             if (nriDisplayCopy) {
                 mDiagnostics.RecordNriPicaDisplayCopy(
@@ -3375,7 +3383,7 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
             // native target already is the composed scene.
             const bool applyBoundaryFxaa = fxaaBeforeUi && beforeNativeUi && worldSurface &&
                 !display.PresentationFxaaExcluded && mSpatialAaMode == 1U;
-            const bool composedScene = applyBoundaryFxaa ||
+            const bool composedScene = applyBoundaryFxaa || outputResolutionUi || smaaForDisplay ||
                 effectPlan.SceneOutput != Extension::EffectResource::SceneColor;
             const auto compositionPass = effectPlan.FindPass(
                 Extension::DisplayEffectPass::SceneComposition);
@@ -3447,16 +3455,6 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
             auto& canvasHeight = outputResolutionUi ? mNativePicaUiCopyCanvasHeight : mNativePicaSceneCopyCanvasHeight;
             if (compositionCanvas.Image == VK_NULL_HANDLE ||
                 canvasWidth != compositionWidth || canvasHeight != compositionHeight) {
-                if (compositionCanvas.Image != VK_NULL_HANDLE) {
-                    CheckNativeVk(
-                        vkDeviceWaitIdle(mDevice),
-                        "vkDeviceWaitIdle(native scene composition canvas)");
-                    // The canvas is an NRI-owned texture, so the owned path
-                    // releases its views and image together.
-                    mNriInterop.DestroyOwnedTexture(
-                        compositionCanvas.Image);
-                    compositionCanvas = {};
-                }
                 Extension::NriOwnedTexture2DDesc canvas{};
                 canvas.Width = compositionWidth;
                 canvas.Height = compositionHeight;
@@ -3464,11 +3462,19 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
                 canvas.Usage =
                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                     VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+                Extension::NriOwnedTexture2D replacement{};
                 if (!mNriInterop.CreateOwnedTexture2D(
-                        canvas, compositionCanvas)) {
+                        canvas, replacement)) {
                     throw std::runtime_error(
                         "native scene composition canvas is unavailable");
                 }
+                // The current submission can still sample the old canvas.
+                // Keep it alive until the slot's graphics fence has completed.
+                if (compositionCanvas.Image != VK_NULL_HANDLE) {
+                    mFrameResources[mCurrentFrame].RetiredPicaCompositionCanvases.push_back(
+                        compositionCanvas.Image);
+                }
+                compositionCanvas = replacement;
                 canvasWidth = compositionWidth;
                 canvasHeight = compositionHeight;
             }
@@ -3492,8 +3498,19 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
             Extension::PicaScanoutPolicyInput compositionPolicy{};
             compositionPolicy.TransferFlags = 0U;
             compositionPolicy.AaMode = applyBoundaryFxaa ? 1U : 0U;
-            compositionPolicy.Width = compositionWidth;
-            compositionPolicy.Height = compositionHeight;
+            compositionPolicy.Width = compositionSource->Width;
+            compositionPolicy.Height = compositionSource->Height;
+            const bool sgsrSourceSupported = composedFormat == VK_FORMAT_R8G8B8A8_UNORM ||
+                (composedFormat == VK_FORMAT_R16G16B16A16_SFLOAT && mSgsrFloatSourceSupported);
+            const bool upscale =
+                compositionWidth >= compositionSource->Width && compositionHeight >= compositionSource->Height &&
+                (compositionWidth > compositionSource->Width || compositionHeight > compositionSource->Height);
+            const bool sgsr = outputResolutionUi && mPresentationSgsrEdgeDir && sgsrSourceSupported && upscale &&
+                mNriPicaScanoutPass.ConfigureOffscreen(VK_FORMAT_R8G8B8A8_UNORM, true);
+            if (sgsr) {
+                compositionPolicy.AaMode = applyBoundaryFxaa ? Extension::kPicaScanoutFxaaSgsrEdgeDir
+                                                            : Extension::kPicaScanoutSgsrEdgeDir;
+            }
             compositionPolicy.EffectsComposited = true;
             compositionPolicy.InputEncoding =
                 compositionSource->ColorEncoding;
@@ -3511,9 +3528,10 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
             mGpuProfiler.BeginScope(
                 mCurrentFrame, Extension::GpuProfileScope::SceneComposite,
                 command);
+            if (sgsr)
+                mGpuProfiler.BeginScope(mCurrentFrame, Extension::GpuProfileScope::Upscaler, command);
             const bool nriComposition =
-                mNriPicaScanoutPass.ConfigureOffscreen(
-                    VK_FORMAT_R8G8B8A8_UNORM) &&
+                (sgsr || mNriPicaScanoutPass.ConfigureOffscreen(VK_FORMAT_R8G8B8A8_UNORM)) &&
                 mNriPicaScanoutPass.Execute(
                     {
                         .FrameSlot = mCurrentFrame,
@@ -3542,6 +3560,8 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
                         .OffscreenTarget = true,
                     },
                     sceneCompositionBarrierPlan);
+            if (sgsr)
+                mGpuProfiler.EndScope(mCurrentFrame, Extension::GpuProfileScope::Upscaler, command);
             mGpuProfiler.EndScope(
                 mCurrentFrame, Extension::GpuProfileScope::SceneComposite,
                 command);
@@ -3570,6 +3590,15 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
             copyOutput->SceneEffectsResolved = true;
             if (applyBoundaryFxaa)
                 mDiagnostics.RecordBeforeUiAntiAliasing(true, false);
+            const char* reason = !mPresentationSgsrEdgeDir ? "disabled" :
+                !sgsrSourceSupported ? "source_format" : !upscale ? "scale" :
+                !sgsr ? "pipeline" : "ready";
+            if (outputResolutionUi && mPromoteNativeUiResolution && mLastSgsrComposition != reason) {
+                std::fprintf(stderr, "TRIAEVUM_SGSR_EDGEDIR result=%s source=%ux%u output=%ux%u reason=%s\n",
+                             sgsr ? "active" : "bilinear",
+                             compositionSource->Width, compositionSource->Height, compositionWidth, compositionHeight, reason);
+                mLastSgsrComposition = reason;
+            }
             mDiagnostics.RecordDisplayEffectGraphExecution(
                 effectExecution.Summary());
             restoreEffectPassGuides();
@@ -3949,6 +3978,12 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
         mGpuProfiler.BeginScope(
             mCurrentFrame, Extension::GpuProfileScope::Scanout,
             command);
+        std::optional<VkRect2D> menuBackdropPicture;
+        if (mMenuBackdropVisible && !alphaOverlay &&
+            (scissor.extent.width < mSwapchainExtent.width ||
+             scissor.extent.height < mSwapchainExtent.height)) {
+            menuBackdropPicture = scissor;
+        }
         const bool nriScanout = mNriPicaScanoutPass.Execute({
             mCurrentFrame,
             mFrameCounter,
@@ -3971,7 +4006,7 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
             scissor.extent.height,
             {mClearColor[0], mClearColor[1],
              mClearColor[2], mClearColor[3]},
-            alphaOverlay}, scanoutBarrierPlan);
+            alphaOverlay, false, menuBackdropPicture}, scanoutBarrierPlan);
         if (nriScanout) {
             recordEffectPassTransitions(
                 mNriPicaScanoutPass.LastBarrierExecution());
@@ -3993,8 +4028,6 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
             } else {
                 BeginRenderPassIfNeeded();
             }
-            vkCmdSetViewport(command, 0, 1, &viewport);
-            vkCmdSetScissor(command, 0, 1, &scissor);
             vkCmdBindPipeline(
                 command, VK_PIPELINE_BIND_POINT_GRAPHICS,
                 alphaOverlay ? mNativePicaScanoutOverlayPipeline
@@ -4003,6 +4036,24 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
                 command, VK_PIPELINE_BIND_POINT_GRAPHICS,
                 mNativePicaScanoutPipelineLayout, 0, 1,
                 &descriptor, 0, nullptr);
+            if (menuBackdropPicture) {
+                const auto& rect = *menuBackdropPicture;
+                const auto left = static_cast<float>(rect.offset.x);
+                const auto top = static_cast<float>(rect.offset.y);
+                const auto push = Extension::PicaMenuBackdropConstants(scanout, left, top,
+                    left + rect.extent.width, top + rect.extent.height);
+                const VkViewport backdropViewport{0.0F, 0.0F,
+                    static_cast<float>(mSwapchainExtent.width),
+                    static_cast<float>(mSwapchainExtent.height), 0.0F, 1.0F};
+                const VkRect2D backdropScissor{{0, 0}, mSwapchainExtent};
+                vkCmdSetViewport(command, 0, 1, &backdropViewport);
+                vkCmdSetScissor(command, 0, 1, &backdropScissor);
+                vkCmdPushConstants(command, mNativePicaScanoutPipelineLayout,
+                    VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
+                vkCmdDraw(command, 3, 1, 0, 0);
+            }
+            vkCmdSetViewport(command, 0, 1, &viewport);
+            vkCmdSetScissor(command, 0, 1, &scissor);
             vkCmdPushConstants(
                 command, mNativePicaScanoutPipelineLayout,
                 VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(scanout),

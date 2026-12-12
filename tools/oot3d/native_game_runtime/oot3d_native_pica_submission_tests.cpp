@@ -293,9 +293,55 @@ void TestTiledDisplayAndRasterFeedback() {
             "savestate lost tiled transfer-result ownership");
 }
 
+void TestIndexBoundsReuse() {
+    using namespace Oot3dNativeGame;
+    NativeA32Memory memory;
+    std::string error;
+    Require(memory.MapRegion({"indices", 0x14000000U, 0x400U, true, false, {}}, &error), error);
+    constexpr uint32_t buffer = 0x14000080U;
+    const std::array<uint8_t, 6> indices{2U, 0U, 5U, 0U, 3U, 0U};
+    Require(memory.WriteBytes(buffer, indices), "cannot write synthetic indices");
+    Oot3dNativePicaSubmissionQueue queue(
+        Oot3dPicaPhysicalMemoryView(memory, {{0x20000000U, 0x14000000U, 0x400U}}), true);
+    queue.SetRuntimeProfilingEnabled(true);
+    Oot3dPicaDrawPacket packet{};
+    packet.Indexed = true;
+    packet.Registers[0x200] = 0x04000000U;
+    const auto submit = [&](bool use16Bit) {
+        packet.Registers[0x227] = use16Bit ? 0x80000080U : 0x00000080U;
+        packet.Registers[0x228] = use16Bit ? 3U : 6U;
+        if (use16Bit) packet.NativeIndexInput = Oot3dPicaNativeIndexInput{0x80U, 3U, 2U};
+        else packet.NativeIndexInput.reset();
+        Require(queue.SubmitDrawPacket(packet, &error), error);
+        auto draws = queue.TakePendingDraws();
+        Require(draws.size() == 1U, "expected one indexed draw");
+        return std::move(draws.front());
+    };
+
+    const auto first = submit(true);
+    const auto repeat = submit(true);
+    const auto narrow = submit(false);
+    Require(first.MinimumVertexIndex == 2U && first.MaximumVertexIndex == 5U &&
+                repeat.MinimumVertexIndex == 2U && repeat.MaximumVertexIndex == 5U &&
+                narrow.MinimumVertexIndex == 0U && narrow.MaximumVertexIndex == 5U &&
+                first.Resources[0].SharedBytes == narrow.Resources[0].SharedBytes &&
+                queue.RuntimeProfile().IndexBoundsCacheHits == 1U,
+            "index bounds were not reused by content and width");
+
+    constexpr std::array<uint8_t, 1> changed{7U};
+    Require(memory.WriteBytes(buffer + 2U, changed), "cannot change an index");
+    const auto changedDraw = submit(true);
+    const auto changedRepeat = submit(true);
+    Require(changedDraw.MinimumVertexIndex == 2U && changedDraw.MaximumVertexIndex == 7U &&
+                changedRepeat.MaximumVertexIndex == 7U &&
+                queue.RuntimeProfile().IndexBoundsCacheHits == 2U,
+            "index bounds survived a buffer content change");
+}
+
 } // namespace
 
 int main() {
+    TestIndexBoundsReuse();
     Oot3dNativeGame::NativeA32Memory memory;
     std::string error;
     Require(memory.MapRegion({"linear", 0x14000000U, 0x2000U, true, false, {}},

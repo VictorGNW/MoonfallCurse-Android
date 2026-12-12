@@ -86,11 +86,16 @@ struct VulkanAdapterCandidate {
     bool HasSwapchainExtension = false;
     bool HasSurfaceFormats = false;
     bool HasPresentModes = false;
-    // The device's Vulkan version: the renderer needs 1.2 (render pass 2,
-    // the 1.2 features NRI relies on).
+    // Effective API version available to the renderer on this adapter.
     uint32_t ApiMajor = 1;
     uint32_t ApiMinor = 2;
 };
+
+#ifdef __ANDROID__
+inline constexpr uint32_t kMinimumVulkanMinorVersion = 1;
+#else
+inline constexpr uint32_t kMinimumVulkanMinorVersion = 2;
+#endif
 
 [[nodiscard]] bool IsVulkanAdapterSuitable(
     const VulkanAdapterCandidate& candidate);

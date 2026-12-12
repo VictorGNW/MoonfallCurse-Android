@@ -1,8 +1,10 @@
 #include "oot3d_native_pica_frontend.h"
+#include "oot3d_native_pica_draw_state.h"
 
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <utility>
 
@@ -35,6 +37,10 @@ constexpr size_t kMaximumCommandBufferJumps = 4096U;
 constexpr size_t kMaximumCommandBufferCallDepth = 64U;
 constexpr uint16_t kPicaGeometryShaderBase = 0x280U;
 constexpr uint16_t kPicaVertexShaderBase = 0x2B0U;
+constexpr uint16_t kPicaVertexFloatSetup = 0x2C0U;
+constexpr uint16_t kPicaVertexFloatData = 0x2C1U;
+constexpr uint16_t kPicaVertexFloatDataLast = 0x2C8U;
+constexpr uint32_t kPicaFloat32Flag = 0x80000000U;
 constexpr uint16_t kPicaPipelineUseGeometryShader = 0x229U;
 constexpr uint16_t kPicaDefaultAttributeIndex = 0x232U;
 constexpr uint16_t kPicaDefaultAttributeDataBegin = 0x233U;
@@ -55,6 +61,14 @@ constexpr std::array<uint32_t, 16> kExpandedParameterMasks{
     0xFF000000U, 0xFF0000FFU, 0xFF00FF00U, 0xFF00FFFFU,
     0xFFFF0000U, 0xFFFF00FFU, 0xFFFFFF00U, 0xFFFFFFFFU,
 };
+
+uint64_t VertexLayoutKey(uint32_t base, uint32_t formatHigh) {
+    return (uint64_t{base} << 32U) | formatHigh;
+}
+
+uint64_t VertexUploadKey(const Oot3dPicaNativeVertexUpload& upload) {
+    return VertexLayoutKey((*upload.Layout)[0], (*upload.Layout)[2]);
+}
 
 void SetError(std::string* error, const char* message) {
     if (error != nullptr) {
@@ -178,7 +192,8 @@ void Oot3dNativePicaFrontend::SetCommandListCompositionDomain(
 bool Oot3dNativePicaFrontend::SetNextCommandListCompositionSpans(
     uint32_t commandListAddress, uint32_t commandListSize,
     std::span<const Oot3dPicaCommandListCompositionSpan> spans,
-    std::string* error) {
+    std::string* error, std::span<const Oot3dPicaNativeModelUpload> uploads,
+    std::span<const Oot3dPicaNativeVertexUpload> vertexUploads) {
     const uint64_t commandListEnd =
         static_cast<uint64_t>(commandListAddress) + commandListSize;
     if ((commandListAddress & 3U) != 0U || (commandListSize & 3U) != 0U ||
@@ -214,6 +229,12 @@ bool Oot3dNativePicaFrontend::SetNextCommandListCompositionSpans(
     mCompositionSpanCommandListAddress = commandListAddress;
     mCompositionSpanCommandListSize = commandListSize;
     mNextCommandListCompositionSpans = std::move(validated);
+    mNextNativeModelUploads.assign(uploads.begin(), uploads.end());
+    std::sort(mNextNativeModelUploads.begin(), mNextNativeModelUploads.end(),
+        [](const auto& a, const auto& b) { return a.CommandAddress < b.CommandAddress; });
+    mNextNativeVertexUploads.assign(vertexUploads.begin(), vertexUploads.end());
+    std::erase_if(mNextNativeVertexUploads, [](const auto& upload) { return !upload.Layout; });
+    std::ranges::sort(mNextNativeVertexUploads, {}, VertexUploadKey);
     return true;
 }
 
@@ -319,6 +340,65 @@ void Oot3dNativePicaFrontend::ApplyShaderStageRegisterSideEffects(
                 static_cast<uint32_t>(index + 1U);
         }
     }
+}
+
+bool Oot3dNativePicaFrontend::TryApplyVertexUniformBatch(
+    uint16_t dataRegister, uint32_t firstWord, std::span<const uint32_t> remainingWords,
+    const Oot3dPicaNativeModelUpload* candidate) {
+    constexpr size_t wordsPerRow = 4U;
+    const uint32_t setup = mPicaRegisters[kPicaVertexFloatSetup];
+    const size_t firstUniform = setup & 0x7FU;
+    const size_t wordCount = remainingWords.size() + 1U;
+    const size_t rowCount = wordCount / wordsPerRow;
+    if ((setup & kPicaFloat32Flag) == 0U || mVertexUniformQueue.Count != 0U ||
+        wordCount % wordsPerRow != 0U || firstUniform + rowCount > mVertexShader.FloatUniforms.size())
+        return false;
+
+    const auto wordAt = [&](size_t index) {
+        return index == 0U ? firstWord : remainingWords[index - 1U];
+    };
+    const auto upload = mVertexShader.FloatUniforms.begin() + firstUniform;
+    std::span<const Oot3dPicaNativeModelRow> tail;
+    bool matches = false;
+    if (candidate && setup == (kPicaFloat32Flag | candidate->FirstUniform) &&
+        rowCount <= kOot3dPicaCmbModelBatchRows) {
+        if (candidate->AdditionalRows) tail = *candidate->AdditionalRows;
+        const auto& matrix = candidate->Matrix;
+        matches = rowCount == matrix.size() + tail.size();
+        for (size_t i = 0; matches && i < wordCount; ++i) {
+            const size_t rowIndex = i / wordsPerRow;
+            const auto& row = rowIndex < matrix.size() ? matrix[rowIndex] : tail[rowIndex - matrix.size()];
+            matches = wordAt(i) == std::bit_cast<uint32_t>(row[wordsPerRow - 1U - i % wordsPerRow]);
+        }
+        if (matches) {
+            const auto destination = std::copy(matrix.begin(), matrix.end(), upload);
+            if (!tail.empty()) std::copy(tail.begin(), tail.end(), destination);
+            const bool firstUpload = ++mNativeIndexStats.ModelUploadsMatched == 1U;
+            const bool firstPalette = !tail.empty() && ++mNativeIndexStats.ModelPaletteUploadsMatched == 1U;
+            const bool firstContinuation = firstUniform != kOot3dPicaCmbModelFirstUniform &&
+                ++mNativeIndexStats.ModelContinuationUploadsMatched == 1U;
+            if (firstUpload || firstPalette || firstContinuation)
+                std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_MODEL_MATRIX upload matched rows=%zu first_uniform=%zu\n",
+                             rowCount, firstUniform);
+        }
+    }
+    if (!matches) {
+        for (size_t row = 0; row < rowCount; ++row) {
+            const size_t i = row * wordsPerRow;
+            const std::array packed{wordAt(i), wordAt(i + 1U), wordAt(i + 2U), wordAt(i + 3U)};
+            upload[row] = DecodePackedFloat32(packed);
+        }
+    }
+    if ((mPicaRegisters[kPicaGeometryShaderExclusiveConfiguration] & 1U) == 0U &&
+        (mPicaRegisters[kPicaPipelineUseGeometryShader] & 3U) == 0U) {
+        std::copy_n(upload, rowCount, mGeometryShader.FloatUniforms.begin() + firstUniform);
+    }
+    for (size_t i = 0; i < wordsPerRow; ++i)
+        mVertexUniformQueue.Words[i] = wordAt(wordCount - wordsPerRow + i);
+    mPicaRegisters[dataRegister] = wordAt(wordCount - 1U);
+    mPicaRegisters[kPicaVertexFloatSetup] = kPicaFloat32Flag | static_cast<uint32_t>(firstUniform + rowCount);
+    ++mNativeIndexStats.VertexUniformBulkWrites;
+    return true;
 }
 
 void Oot3dNativePicaFrontend::ApplyShaderRegisterSideEffects(
@@ -562,13 +642,19 @@ bool Oot3dNativePicaFrontend::SubmitGspCommand(
     }
 
     std::vector<Oot3dPicaCommandListCompositionSpan> compositionSpans;
+    std::vector<Oot3dPicaNativeModelUpload> nativeModelUploads;
+    std::vector<Oot3dPicaNativeVertexUpload> nativeVertexUploads;
     if (mCompositionSpanCommandListAddress == commandListAddress &&
         mCompositionSpanCommandListSize == commandListSize) {
         compositionSpans = std::move(mNextCommandListCompositionSpans);
+        nativeModelUploads = std::move(mNextNativeModelUploads);
+        nativeVertexUploads = std::move(mNextNativeVertexUploads);
     }
     mCompositionSpanCommandListAddress = 0U;
     mCompositionSpanCommandListSize = 0U;
     mNextCommandListCompositionSpans.clear();
+    mNextNativeModelUploads.clear();
+    mNextNativeVertexUploads.clear();
 
     // The buffer being executed: the submitted list, then each buffer a
     // GPUREG_CMDBUF_JUMP write continues in.
@@ -616,6 +702,10 @@ bool Oot3dNativePicaFrontend::SubmitGspCommand(
     size_t cursor = 0;
     bool stopRequested = false;
     bool drawSubmitted = false;
+    std::shared_ptr<const Oot3dPicaNativeVertexLayout> activeNativeVertexLayout;
+    constexpr uint32_t vertexLayoutExtras = std::tuple_size_v<Oot3dPicaNativeVertexLayout> - 1U;
+    constexpr uint32_t vertexLayoutHeader =
+        0x800F0000U | (vertexLayoutExtras << 20U) | kOot3dPicaNativeVertexLayoutBase;
     while (cursor < words.size()) {
         if (stopRequested) {
             break;
@@ -639,6 +729,60 @@ bool Oot3dNativePicaFrontend::SubmitGspCommand(
         const uint32_t extraDataLength = (header >> 20U) & 0xFFU;
         const bool grouped = (header >> 31U) != 0;
 
+        // This full-mask grouped command writes plain vertex input state.
+        // Use the title's immutable descriptor when every word agrees,
+        // including when the guest copied the command to another buffer.
+        if (header == vertexLayoutHeader && !mDiagnosticHistoryEnabled &&
+            vertexLayoutExtras <= words.size() - cursor) {
+            const auto payload = words.subspan(cursor, vertexLayoutExtras);
+            const auto candidates = std::ranges::equal_range(
+                nativeVertexUploads, VertexLayoutKey(value, payload[1]), {}, VertexUploadKey);
+            const auto found = std::find_if(candidates.begin(), candidates.end(), [&](const auto& upload) {
+                return std::equal(payload.begin(), payload.end(), upload.Layout->begin() + 1);
+            });
+            auto destination = mPicaRegisters.begin() + kOot3dPicaNativeVertexLayoutBase;
+            *destination = value;
+            if (found != candidates.end()) {
+                activeNativeVertexLayout = found->Layout;
+                std::copy(found->Layout->begin() + 1, found->Layout->end(), destination + 1);
+                if (++mNativeIndexStats.VertexLayoutUploadsMatched == 1U) {
+                    const uint64_t address = uint64_t{bufferAddress} + 4ULL * valueOffset;
+                    std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_VERTEX_LAYOUT upload matched relocated=%u\n",
+                                 unsigned(address != found->CommandAddress));
+                }
+            } else {
+                activeNativeVertexLayout.reset();
+                std::copy(payload.begin(), payload.end(), destination + 1);
+            }
+            if (++mNativeIndexStats.VertexLayoutBulkWrites == 1U)
+                std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_VERTEX_LAYOUT grouped write applied\n");
+            cursor += vertexLayoutExtras;
+            continue;
+        }
+
+        // Full float32 rows can go straight to shader state. Keep masked,
+        // grouped, partial and float24 writes on the register path.
+        if (registerId >= kPicaVertexFloatData && registerId <= kPicaVertexFloatDataLast &&
+            parameterMask == 0xFU && !grouped && !mDiagnosticHistoryEnabled &&
+            extraDataLength <= words.size() - cursor) {
+            constexpr uint32_t setupHeader = 0x000F02C0U;
+            const uint32_t setup = mPicaRegisters[kPicaVertexFloatSetup];
+            const Oot3dPicaNativeModelUpload* candidate = nullptr;
+            if (!nativeModelUploads.empty() && registerId == kPicaVertexFloatData &&
+                (setup & kPicaFloat32Flag) != 0U && valueOffset >= 2U &&
+                words[valueOffset - 2U] == setup && words[valueOffset - 1U] == setupHeader) {
+                const uint64_t setupAddress = uint64_t{bufferAddress} + 4ULL * (valueOffset - 2U);
+                const auto found = std::lower_bound(nativeModelUploads.begin(), nativeModelUploads.end(), setupAddress,
+                    [](const auto& upload, uint64_t key) { return upload.CommandAddress < key; });
+                if (found != nativeModelUploads.end() && found->CommandAddress == setupAddress)
+                    candidate = &*found;
+            }
+            if (TryApplyVertexUniformBatch(registerId, value, words.subspan(cursor, extraDataLength), candidate)) {
+                cursor += extraDataLength;
+                continue;
+            }
+        }
+
         const auto applyWrite = [&](uint16_t id, uint32_t writeValue,
                                     uint32_t offsetWords) -> bool {
             const bool supported = id < kPicaRegisterCount;
@@ -648,6 +792,10 @@ bool Oot3dNativePicaFrontend::SubmitGspCommand(
                     kExpandedParameterMasks[parameterMask];
                 finalValue = (mPicaRegisters[id] & ~mask) |
                              (writeValue & mask);
+                if (activeNativeVertexLayout && id >= kOot3dPicaNativeVertexLayoutBase &&
+                    id <= kOot3dPicaNativeVertexLayoutBase + vertexLayoutExtras &&
+                    finalValue != mPicaRegisters[id])
+                    activeNativeVertexLayout.reset();
                 mPicaRegisters[id] = finalValue;
                 ApplyShaderRegisterSideEffects(id, finalValue);
             }
@@ -726,8 +874,70 @@ bool Oot3dNativePicaFrontend::SubmitGspCommand(
                     mLightingLuts, mDefaultAttributes);
                 draw.CommandListCallerAddress =
                     jumpCallers.empty() ? 0U : jumpCallers.back();
-                if (metadata != nullptr && domain == Oot3dPicaCompositionDomain::Scene)
+                if (draw.Indexed && domain == Oot3dPicaCompositionDomain::Scene && activeNativeVertexLayout) {
+                    draw.NativeVertexLayout = activeNativeVertexLayout;
+                    if (++mNativeIndexStats.VertexLayoutUploadDraws == 1U)
+                        std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_VERTEX_LAYOUT upload used by indexed draw\n");
+                }
+                if (metadata != nullptr && domain == Oot3dPicaCompositionDomain::Scene) {
                     draw.LightBinding = metadata->LightBinding;
+                    if (const auto mask = metadata->NativeOpaqueDepthColorMask;
+                        mask && draw.Indexed && composition.TemporalIdentity.Available() &&
+                        spanAt(uint64_t{bufferAddress} + 4ULL * offsetWords) == metadata) {
+                        const bool match = (draw.Registers[0x107U] & 0x1F71U) == *mask;
+                        if (match) draw.NativeOpaqueDepthColorMask = mask;
+                        auto& count = match ? mNativeIndexStats.OpaqueRasterMatches : mNativeIndexStats.OpaqueRasterMismatches;
+                        if (++count == 1U) {
+                            std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_RASTER match=%u native=%04x pica=%04x\n",
+                                         unsigned(match), *mask, draw.Registers[0x107U] & 0x1F71U);
+                        }
+                    }
+                    if ((metadata->NativeIndexInput || metadata->NativeVertexLayout || metadata->NativeModelMatrix) &&
+                        spanAt(uint64_t{bufferAddress} + 4ULL * offsetWords) == metadata) {
+                        if (metadata->NativeIndexInput && composition.TemporalIdentity.Available()) {
+                            const auto& input = *metadata->NativeIndexInput;
+                            if (MatchesOot3dPicaNativeIndexInput(draw, input)) {
+                                draw.NativeIndexInput = input;
+                                ++mNativeIndexStats.Matches;
+                            } else {
+                                ++mNativeIndexStats.Mismatches;
+                                if (metadata->NativeVertexLayout && ++mNativeIndexStats.IndexMismatchesWithVertexLayout == 1U) {
+                                    std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_INDEX mismatch indexed=%u "
+                                        "native_offset=0x%X native_count=%u native_bytes=%u pica_config=0x%X pica_count=%u\n",
+                                        unsigned(draw.Indexed), input.ByteOffset, input.IndexCount,
+                                        unsigned(input.IndexElementBytes), draw.Registers[0x227U], draw.Registers[0x228U]);
+                                }
+                            }
+                        }
+                        if (const auto& layout = metadata->NativeVertexLayout; layout && !draw.NativeVertexLayout) {
+                            if (MatchesOot3dPicaNativeVertexLayout(draw, *layout)) {
+                                draw.NativeVertexLayout = layout;
+                                if (++mNativeIndexStats.VertexLayoutMatches == 1U)
+                                    std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_VERTEX_LAYOUT matched index=%s\n",
+                                        draw.NativeIndexInput ? "native" : "pica");
+                            } else if (++mNativeIndexStats.VertexLayoutMismatches == 1U) {
+                                std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_VERTEX_LAYOUT mismatch; using PICA\n");
+                            }
+                        }
+                        if (const auto& matrix = metadata->NativeModelMatrix;
+                            matrix && !draw.VertexShader.BooleanUniforms[2]) {
+                            auto first = draw.VertexShader.FloatUniforms.begin() + kOot3dPicaCmbModelFirstUniform;
+                            const bool matches = std::equal(matrix->begin(), matrix->end(), first,
+                                [](const auto& nativeRow, const auto& picaRow) {
+                                    using Bits = std::array<uint32_t, 4>;
+                                    return std::bit_cast<Bits>(nativeRow) == std::bit_cast<Bits>(picaRow);
+                                });
+                            if (matches) {
+                                // Both the cached and generated Vulkan vertex programs read these rows.
+                                std::copy(matrix->begin(), matrix->end(), first);
+                                if (++mNativeIndexStats.ModelMatrixMatches == 1U)
+                                    std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_MODEL_MATRIX matched\n");
+                            } else if (++mNativeIndexStats.ModelMatrixMismatches == 1U) {
+                                std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_MODEL_MATRIX mismatch; using PICA\n");
+                            }
+                        }
+                    }
+                }
                 if (mPacketSink != nullptr &&
                     !mPacketSink->SubmitDrawPacket(draw, error)) {
                     return false;
@@ -1022,6 +1232,12 @@ bool Oot3dNativePicaFrontend::RestoreState(const nlohmann::json& state,
         mPendingGspCommands.clear();
         mPendingRegisterWrites.clear();
         mPendingDrawPackets.clear();
+        mCompositionSpanCommandListAddress = 0U;
+        mCompositionSpanCommandListSize = 0U;
+        mNextCommandListCompositionSpans.clear();
+        mNextNativeModelUploads.clear();
+        mNextNativeVertexUploads.clear();
+        mNativeIndexStats = {};
         return true;
     } catch (const std::exception& exception) {
         if (error != nullptr) {

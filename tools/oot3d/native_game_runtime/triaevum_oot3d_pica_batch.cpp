@@ -60,12 +60,18 @@ bool ValidateBatch(const Oot3dPicaSubmissionBatch& batch, std::uint64_t lastSubm
             return Fail(error, "PICA transfer completion ID is zero or duplicated");
         }
     }
-    for (const auto& fill : batch.MemoryFills) {
+    for (std::size_t index = 0; index < batch.MemoryFills.size(); ++index) {
+        const auto& fill = batch.MemoryFills[index];
         if ((fill.CompletionId == 0U) != !fill.Interrupt.has_value()) {
             return Fail(error, "PICA memory-fill completion contract is inconsistent");
         }
         if (fill.CompletionId != 0U && !rememberCompletion(fill.CompletionId)) {
             return Fail(error, "PICA fill completion ID is duplicated");
+        }
+        if (fill.FollowedBySameCommandFill &&
+            (index + 1U == batch.MemoryFills.size() ||
+             !IsOot3dPicaMemoryFillPair(fill, batch.MemoryFills[index + 1U]))) {
+            return Fail(error, "PICA memory-fill pair is incomplete or out of order");
         }
     }
     return true;
@@ -103,17 +109,18 @@ bool TriAevumOot3dPicaBatchDispatcher::Dispatch(Oot3dPicaSubmissionBatch batch, 
         ++mStats.DisplayTransfers;
         return !transfer.SignalInterrupt || queueCompletion(transfer.CompletionId, Oot3dPicaInterruptId::Ppf);
     };
-    const auto submitFill = [&](const auto& fill) {
-        if (!sink.SubmitMemoryFill(fill, error)) {
-            return false;
-        }
-        ++mStats.MemoryFills;
-        return fill.CompletionId == 0U || queueCompletion(fill.CompletionId, *fill.Interrupt);
-    };
-
     std::size_t completionIndex = 0U;
     std::size_t transferIndex = 0U;
     std::size_t fillIndex = 0U;
+    const auto submitFill = [&] {
+        const auto& first = batch.MemoryFills[fillIndex++];
+        const auto& last = first.FollowedBySameCommandFill ? batch.MemoryFills[fillIndex++] : first;
+        const bool submitted = first.FollowedBySameCommandFill ? sink.SubmitMemoryFillPair(first, last, error)
+                                                             : sink.SubmitMemoryFill(first, error);
+        if (!submitted) return false;
+        mStats.MemoryFills += first.FollowedBySameCommandFill ? 2U : 1U;
+        return last.CompletionId == 0U || queueCompletion(last.CompletionId, *last.Interrupt);
+    };
     while (transferIndex < batch.DisplayTransfers.size() &&
            batch.DisplayTransfers[transferIndex].AfterDrawSubmissionId <= mLastSubmittedDrawId) {
         if (!submitTransfer(batch.DisplayTransfers[transferIndex++])) {
@@ -124,7 +131,7 @@ bool TriAevumOot3dPicaBatchDispatcher::Dispatch(Oot3dPicaSubmissionBatch batch, 
 
     for (auto& draw : batch.Draws) {
         while (fillIndex < batch.MemoryFills.size() && batch.MemoryFills[fillIndex].BeforeDrawSubmissionId <= draw.Id) {
-            if (!submitFill(batch.MemoryFills[fillIndex++])) {
+            if (!submitFill()) {
                 mFaulted = true;
                 return false;
             }
@@ -153,7 +160,7 @@ bool TriAevumOot3dPicaBatchDispatcher::Dispatch(Oot3dPicaSubmissionBatch batch, 
     }
 
     while (fillIndex < batch.MemoryFills.size()) {
-        if (!submitFill(batch.MemoryFills[fillIndex++])) {
+        if (!submitFill()) {
             mFaulted = true;
             return false;
         }

@@ -11,6 +11,10 @@
 #include "three_ds_touch_overlay_settings.h"
 #if defined(__ANDROID__)
 #include "android_host.h"
+
+#include <unistd.h>
+#include <sched.h>
+#include <time.h>
 #endif
 
 namespace Oot3dA32Window {
@@ -144,6 +148,105 @@ void AppendTopScreenDpadPickerHoldRings(
 
 } // namespace
 
+#if defined(__ANDROID__)
+void NativeA32WindowSession::DrawPerformanceHud(bool complete) {
+  constexpr auto slate = IM_COL32(15, 19, 28, 204);
+  constexpr auto lavender = IM_COL32(218, 190, 255, 255);
+  constexpr auto white = IM_COL32(239, 239, 245, 255);
+  const auto now = std::chrono::steady_clock::now();
+  if (!complete) performanceHudCpuSample = {};
+  if (now >= performanceHudNextUpdate || (complete && performanceHudCpuSample == std::chrono::steady_clock::time_point{})) {
+    performanceHudNextUpdate = now + std::chrono::milliseconds(500);
+    const auto sample = titleRenderBackend == nullptr ? Fast::Extension::PerformanceHudSample{}
+                                                     : titleRenderBackend->ReadPerformanceHud();
+    const auto formatRate = [](auto& text, float fps) {
+      if (fps > 0.0F) std::snprintf(text.data(), text.size(), "%.0f", fps);
+      else std::snprintf(text.data(), text.size(), "--");
+    };
+    std::array<char, 16> fps{}, average{}, minimum{}, gpu{}, ram{};
+    formatRate(fps, sample.Fps);
+    formatRate(average, sample.AverageFps);
+    formatRate(minimum, sample.MinimumFps);
+    if (sample.GpuMilliseconds >= 0.0F)
+      std::snprintf(gpu.data(), gpu.size(), "%.1f ms", sample.GpuMilliseconds);
+    else
+      std::snprintf(gpu.data(), gpu.size(), "--");
+
+    std::ifstream statm("/proc/self/statm");
+    uint64_t virtualPages = 0, residentPages = 0;
+    const long pageSize = sysconf(_SC_PAGESIZE);
+    if (pageSize > 0 && (statm >> virtualPages >> residentPages))
+      std::snprintf(ram.data(), ram.size(), "%.1f GB", residentPages * double(pageSize) / 1e9);
+    else
+      std::snprintf(ram.data(), ram.size(), "--");
+
+    std::snprintf(performanceHudFps.data(), performanceHudFps.size(), "%s FPS", fps.data());
+    std::snprintf(performanceHudDetails.data(), performanceHudDetails.size(),
+                  "  |  AVG %s  |  MIN %s  |  GPU %s  |  RAM %s",
+                  average.data(), minimum.data(), gpu.data(), ram.data());
+    if (complete) {
+      const auto info = titleRenderBackend != nullptr ? titleRenderBackend->PerformanceHudGpuInfo()
+                                                       : std::string_view{};
+      std::snprintf(performanceHudGpu.data(), performanceHudGpu.size(), "%.*s",
+                    static_cast<int>(info.size()), info.empty() ? "" : info.data());
+      cpu_set_t affinity{};
+      const int available = sched_getaffinity(0, sizeof(affinity), &affinity) == 0
+          ? CPU_COUNT(&affinity) : 0;
+      const int core = sched_getcpu();
+      timespec processTime{};
+      const bool haveClock = clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &processTime) == 0;
+      const double processSeconds = processTime.tv_sec + processTime.tv_nsec * 1e-9;
+      const double elapsed = std::chrono::duration<double>(now - performanceHudCpuSample).count();
+      std::array<char, 24> cores{};
+      if (haveClock && performanceHudCpuSample != std::chrono::steady_clock::time_point{} && elapsed > 0.0)
+        std::snprintf(cores.data(), cores.size(), "%.2f cores", (processSeconds - performanceHudProcessCpuSeconds) / elapsed);
+      else
+        std::snprintf(cores.data(), cores.size(), "--");
+      performanceHudCpuSample = now;
+      performanceHudProcessCpuSeconds = processSeconds;
+      std::array<char, 12> currentCore{}, availableCores{};
+      if (core >= 0) std::snprintf(currentCore.data(), currentCore.size(), "%d", core);
+      else std::snprintf(currentCore.data(), currentCore.size(), "--");
+      if (available > 0) std::snprintf(availableCores.data(), availableCores.size(), "%d", available);
+      else std::snprintf(availableCores.data(), availableCores.size(), "--");
+      std::snprintf(performanceHudCpu.data(), performanceHudCpu.size(),
+                    "CPU %s avg  |  allowed %s  |  game thread CPU %s",
+                    cores.data(), availableCores.data(), currentCore.data());
+    }
+  }
+  const auto* viewport = ImGui::GetMainViewport();
+  auto* font = ImGui::GetFont();
+  const float maxWidth = viewport->Size.x;
+  float fontSize = std::clamp(viewport->Size.y * 0.024F, 13.0F, 32.0F);
+  const auto textWidth = [&](const char* text) {
+    return font->CalcTextSizeA(fontSize, std::numeric_limits<float>::max(), 0.0F, text).x;
+  };
+  float fpsWidth = textWidth(performanceHudFps.data());
+  const auto hudWidth = [&] {
+    const auto counters = fpsWidth + textWidth(performanceHudDetails.data());
+    return complete ? std::max({counters, textWidth(performanceHudGpu.data()), textWidth(performanceHudCpu.data())})
+                    : counters;
+  };
+  float totalWidth = hudWidth();
+  if (totalWidth + fontSize * 2.5F > maxWidth) {
+    fontSize *= maxWidth / (totalWidth + fontSize * 2.5F);
+    fpsWidth = textWidth(performanceHudFps.data());
+    totalWidth = hudWidth();
+  }
+  const ImVec2 bar{viewport->Pos.x + fontSize * 0.6F, viewport->Pos.y + fontSize * 0.6F};
+  const ImVec2 text{bar.x + fontSize * 0.5F, bar.y + fontSize * 0.27F};
+  auto* draw = ImGui::GetForegroundDrawList();
+  draw->AddRectFilled(bar, {bar.x + totalWidth + fontSize, bar.y + fontSize * (complete ? 3.95F : 1.55F)},
+                      slate, fontSize * 0.34F);
+  draw->AddText(font, fontSize, text, lavender, performanceHudFps.data());
+  draw->AddText(font, fontSize, {text.x + fpsWidth, text.y}, white, performanceHudDetails.data());
+  if (complete) {
+    draw->AddText(font, fontSize, {text.x, text.y + fontSize * 1.2F}, white, performanceHudGpu.data());
+    draw->AddText(font, fontSize, {text.x, text.y + fontSize * 2.4F}, white, performanceHudCpu.data());
+  }
+}
+#endif
+
 bool NativeA32WindowSession::RunFrame() {
 #if defined(TRIAEVUM_DEVELOPER_TOOLS)
   if(controlConfigRuntime) Oot3dNativeGame::DriveOverlayAcceptance(presentationFrameCount,*controlConfigRuntime);
@@ -173,6 +276,24 @@ bool NativeA32WindowSession::RunFrame() {
   widescreenProjection.CurrentHostFrame =
       static_cast<uint32_t>(presentationFrameCount);
   WindowDemoFrameTiming frameTiming;
+  const auto frameGraphicsSettings = Fast::Extension::GraphicsSettingsRuntime::Instance().Snapshot();
+  const auto requestedPresentationPolicy =
+      Fast::Extension::ResolvePresentationPacingPolicy(frameGraphicsSettings.FrameRate);
+#if defined(__ANDROID__)
+  if (inputAdmissionFollowsFrameGeneration) {
+    // Only fixed-rate Frame Gen supplies presentation deadlines for adaptive
+    // admission. Uncapped presentation also interpolates, but has no deadline.
+    const bool frameGenerationEnabled = requestedPresentationPolicy.Composition.FixedMultiplier() &&
+        frameRateContract.VisualInterpolationAllowed;
+    using Oot3dNativeGame::NativeInputAdmissionMode;
+    const auto mode = frameGenerationEnabled ? NativeInputAdmissionMode::Auto
+                                            : NativeInputAdmissionMode::Off;
+    if (mode != inputAdmission.Mode()) {
+      inputAdmission.SetMode(mode);
+      inputSampleDelay.Reset();
+    }
+  }
+#endif
   // Input sampling waits come first. With parallel presentation the next
   // frame starts only once the previous one has ended (presented); then it
   // begins its renderer frame (frame slot fence and swapchain image
@@ -215,17 +336,11 @@ bool NativeA32WindowSession::RunFrame() {
   if (!windowFrameReady) {
     return true;
   }
-  // Main-thread work of this presentation, reported to the performance hint
-  // session without the admission wait and any input sample delay.
+  // Report elapsed work without the waits explicitly inserted by the port.
   const auto mainWorkStart = std::chrono::steady_clock::now();
   std::chrono::steady_clock::duration mainWorkIdle{};
   // The SDL events just pumped are the physical input this frame polls.
   auto inputPumpTime = std::chrono::steady_clock::now();
-  const auto requestedPresentationPolicy =
-      Fast::Extension::ResolvePresentationPacingPolicy(
-          Fast::Extension::GraphicsSettingsRuntime::Instance()
-              .Snapshot()
-              .FrameRate);
   if (Fast::Extension::PresentationPacingPolicyChanged(
           presentationPacingPolicy, requestedPresentationPolicy)) {
     const auto requestedCompositionPolicy =
@@ -275,6 +390,18 @@ bool NativeA32WindowSession::RunFrame() {
               !hostArgs.ThroughputBenchmark
           ? 1000000U / presentationPacingPolicy.TargetRateHz
           : 0U;
+#if defined(__ANDROID__)
+  static const bool frameRateHintEnabled = [] {
+    const char* value = std::getenv("TRIAEVUM_ANDROID_FRAME_RATE_HINT");
+    return value == nullptr || std::string_view(value) != "0";
+  }();
+  const uint32_t surfaceRate = frameRateHintEnabled && presentationPeriodMicroseconds != 0U
+      ? presentationPacingPolicy.TargetRateHz : 0U;
+  if (androidPresentationRate != surfaceRate) {
+    androidPresentationRate = surfaceRate;
+    SetAndroidPresentationRate(surfaceRate);
+  }
+#endif
   inputSampleDelay.Configure(presentationPeriodMicroseconds);
   if (presentationPeriodMicroseconds != 0U) {
     const std::chrono::nanoseconds period(
@@ -287,9 +414,11 @@ bool NativeA32WindowSession::RunFrame() {
     mainPerformanceHint.UpdateTarget(period);
   }
   const auto presentationTime = std::chrono::steady_clock::now();
+#if !defined(__ANDROID__)
   renderStream.Submit([&, presentationTime] {
     realtimePacer.ObservePresentation(presentationTime);
   });
+#endif
   const double presentationElapsedSeconds =
       hostArgs.FixedDeltaSeconds > 0.0
           ? hostArgs.FixedDeltaSeconds
@@ -470,6 +599,9 @@ bool NativeA32WindowSession::RunFrame() {
       const auto beginStart = std::chrono::steady_clock::now();
       api.StartFrame();
       workerFrameAcquireEnd = std::chrono::steady_clock::now();
+#if defined(__ANDROID__)
+      renderFrameBeganOnWorker = !renderStream.InSynchronousCommand();
+#endif
       rendererStartFrameNanoseconds.fetch_add(
           static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
               workerFrameAcquireEnd - beginStart).count()),
@@ -524,8 +656,9 @@ bool NativeA32WindowSession::RunFrame() {
     if (synchronousFrameBegin) {
       const uint64_t drainBefore = renderStream.Waits().DrainNanoseconds;
       renderStream.Run(beginRendererFrame);
-      frameStartDrainSeconds +=
-          static_cast<double>(renderStream.Waits().DrainNanoseconds - drainBefore) * 1.0e-9;
+      const auto drained = renderStream.Waits().DrainNanoseconds - drainBefore;
+      frameStartDrainSeconds += static_cast<double>(drained) * 1.0e-9;
+      mainWorkIdle += std::chrono::nanoseconds(drained);
       ++synchronousFrameStarts;
       // The renderer is idle after Run: its frame state is readable.
       rendererFrameActive = !rendererFrameSkipped;
@@ -598,13 +731,28 @@ bool NativeA32WindowSession::RunFrame() {
   if (!frameAdmitted && guestRefreshesDue != 0U &&
       inputAdmission.Mode() == Oot3dNativeGame::NativeInputAdmissionMode::Auto) {
     const uint32_t delayMicroseconds = inputSampleDelay.DelayMicroseconds();
+#if defined(__ANDROID__)
+    // Count frame preparation against the delay budget. Sleeping for the full
+    // delay here would add it after work already done since the event pump.
+    const auto sampleAt = inputPumpTime + std::chrono::microseconds(delayMicroseconds);
+    const auto sleepStart = std::chrono::steady_clock::now();
+    if (sleepStart < sampleAt) {
+      std::this_thread::sleep_until(sampleAt);
+      mainWorkIdle += std::chrono::steady_clock::now() - sleepStart;
+    }
+    // Even when frame preparation used all the slack, read events that arrived
+    // during that work before the next guest refresh consumes input.
+    window.HandleEvents();
+    inputPumpTime = std::chrono::steady_clock::now();
+#else
     if (delayMicroseconds != 0U) {
       const auto sleepStart = std::chrono::steady_clock::now();
       std::this_thread::sleep_for(std::chrono::microseconds(delayMicroseconds));
+      mainWorkIdle += std::chrono::steady_clock::now() - sleepStart;
       window.HandleEvents();
       inputPumpTime = std::chrono::steady_clock::now();
-      mainWorkIdle += inputPumpTime - sleepStart;
     }
+#endif
   }
   const auto inputPhaseStart = std::chrono::steady_clock::now();
   // F5 saves the game moment and F8 loads the last state; with Shift, the
@@ -707,6 +855,9 @@ bool NativeA32WindowSession::RunFrame() {
     inGameMenu.Update(menuInput, imGuiOwnsInput, presentationElapsedSeconds);
   }
 #endif
+#if defined(__ANDROID__)
+  ThreeDsRecomp::Input::OverlayTouchSettings().SetMenuOpen(inGameMenu.IsOpen());
+#endif
   if (nativeControlPollingState.ScriptedMenu.PressesApplied != 0U && inGameMenu.IsOpen()) ++nativeControlPollingState.ScriptedMenu.OpenFrames;
   // The first-play help card, once per installation, when the game is first
   // shown (after the preparation screen) and no other host surface is up.
@@ -781,7 +932,16 @@ bool NativeA32WindowSession::RunFrame() {
       RunGuestRefresh();
     }
     if (presentHostFrame) {
-      PresentVisualFrame(presentationElapsedSeconds, visualInterpolationAlpha);
+#if defined(__ANDROID__)
+      const bool menuBackdrop = inGameMenu.IsOpen() || widescreenProjection.TopScreenPausePageRedrawActive;
+      if (titleRenderBackend != nullptr && menuBackdrop != androidMenuBackdropVisible) {
+        androidMenuBackdropVisible = menuBackdrop;
+        renderStream.Submit([backend = titleRenderBackend, menuBackdrop] {
+          backend->SetMenuBackdropVisible(menuBackdrop);
+        });
+      }
+#endif
+      PresentVisualFrame(presentationElapsedSeconds, visualInterpolationAlpha, guestHeld);
     }
     frameCount += advanceGuest ? 1U : 0U;
   }
@@ -803,6 +963,10 @@ bool NativeA32WindowSession::RunFrame() {
   const float touchCanvasWidth =
       240.0F * static_cast<float>(windowRegion.Width) / static_cast<float>(windowRegion.Height);
   const auto touchAnchors = ThreeDsRecomp::Input::OverlayTouchAnchors().Snapshot();
+#if defined(__ANDROID__)
+  ThreeDsRecomp::Input::OverlayTouchAnchors().SetZoraTouchArt(
+      titleSession && titleSession->UsesZoraTouchArt(process.Memory()));
+#endif
   const bool drawsTouchControls = launch.UiProfile == Oot3dNativeGame::Oot3dUiProfile::TopScreen &&
                                   activeTopScreenConfig.TouchLayout &&
                                   ThreeDsRecomp::Input::AnyTouchAnchored(touchAnchors);
@@ -996,12 +1160,28 @@ bool NativeA32WindowSession::RunFrame() {
   Fast::Renderer3ds::SlowStepTrace presentSteps("present");
   // The first frames render under the preparation screen.
   preparationScreen.Draw(preparationStatus);
+#if defined(__ANDROID__)
+  if (frameGraphicsSettings.PerformanceHud != Fast::Extension::PerformanceHudMode::Off && !inGameMenu.IsOpen())
+    DrawPerformanceHud(frameGraphicsSettings.PerformanceHud == Fast::Extension::PerformanceHudMode::Complete);
+  else {
+    performanceHudCpuSample = {};
+    performanceHudNextUpdate = {};
+  }
+#endif
   gui->EndDraw();
   presentSteps.Mark("gui_end_draw");
-  renderStream.Submit([&, width, height,
+  const bool measureMainWork = mainPerformanceHint.Active() && presentationPeriodMicroseconds != 0U;
+  const auto backPressureBefore = measureMainWork ? renderStream.Waits().FrameEndBackPressureNanoseconds : 0U;
+  auto* inlinePacingWait = measureMainWork &&
+          renderStream.CurrentMode() == Oot3dNativeGame::NativeRenderCommandStream::Mode::Inline
+      ? &mainWorkIdle : nullptr;
+  renderStream.Submit([&, width, height, inlinePacingWait,
                        presentationSerial = presentationFrameCount,
                        admittedRefreshFrame = frameAdmitted && guestRefreshesDue != 0U,
                        overlappedRefreshFrame = !frameAdmitted && guestRefreshesDue != 0U,
+#if defined(__ANDROID__)
+                         guestHeld,
+#endif
                        forcedScreenshot = std::exchange(pendingForcedScreenshot, {})] {
     if (!forcedScreenshot.empty()) screenshotState.ForcedPath = forcedScreenshot;
     if (rendererFrameSkipped) {
@@ -1016,51 +1196,80 @@ bool NativeA32WindowSession::RunFrame() {
         static_cast<uint32_t>(presentationSerial), screenshotState,
         capturedTemporalSample ? &*capturedTemporalSample : nullptr);
     capturedTemporalSample.reset();
-    const auto waitStart = std::chrono::steady_clock::now();
-    if (realtimePacer.Enabled() && realtimePacer.TargetRateHz() != 0U) {
-      // The render thread's work of this presentation: from the acquired
-      // image to the pacing wait.
-      const std::chrono::nanoseconds period(1000000000LL / realtimePacer.TargetRateHz());
-      if (!workerPerformanceHintTried) {
-        workerPerformanceHintTried = true;
-        (void)workerPerformanceHint.Open(
-            {Oot3dNativeGame::NativePerformanceHintSession::CurrentThreadId()}, period);
+    std::chrono::steady_clock::time_point waitStart, waitEnd;
+    const auto paceFrame = [&] {
+      waitStart = std::chrono::steady_clock::now();
+#if defined(__ANDROID__)
+      // Skip frames acquired synchronously by the main thread.
+      if (renderFrameBeganOnWorker && realtimePacer.Enabled() && realtimePacer.TargetRateHz() != 0U) {
+        const std::chrono::nanoseconds period(1000000000LL / realtimePacer.TargetRateHz());
+        if (!workerPerformanceHintTried) {
+          workerPerformanceHintTried = true;
+          (void)workerPerformanceHint.Open(
+              {Oot3dNativeGame::NativePerformanceHintSession::CurrentThreadId()}, period);
+        }
+        workerPerformanceHint.UpdateTarget(period);
+        workerPerformanceHint.ReportActual(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            waitStart - workerFrameAcquireEnd));
       }
-      workerPerformanceHint.UpdateTarget(period);
-      if (waitStart > workerFrameAcquireEnd) {
-        workerPerformanceHint.ReportActual(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(waitStart - workerFrameAcquireEnd));
+#endif
+      CpuProbe::Scope cpuPacing(CpuProbe::Phase::Pacing);
+      const uint64_t missesBeforeWait = realtimePacer.Stats().DeadlineMisses;
+      realtimePacer.WaitForNextRefresh();
+      if ((admittedRefreshFrame || overlappedRefreshFrame) && realtimePacer.Enabled()) {
+        const bool late = realtimePacer.Stats().DeadlineMisses != missesBeforeWait;
+        auto &lateCounter = admittedRefreshFrame ? admittedRefreshFramesLate
+                                                 : overlappedRefreshFramesLate;
+        auto &pacedCounter = admittedRefreshFrame ? admittedRefreshFramesPaced
+                                                  : overlappedRefreshFramesPaced;
+        if (late) lateCounter.fetch_add(1U, std::memory_order_relaxed);
+        pacedCounter.fetch_add(1U, std::memory_order_release);
       }
+      cpuPacing.Stop();
+      waitEnd = std::chrono::steady_clock::now();
+      rendererTiming->PacingWaitSeconds +=
+          std::chrono::duration<double>(waitEnd - waitStart).count();
+      if (inlinePacingWait != nullptr) *inlinePacingWait += waitEnd - waitStart;
+    };
+#if defined(__ANDROID__)
+    // Queue GPU work before waiting for the presentation deadline.
+    // The driver can render during the pacing wait.
+    window.EndFrame(paceFrame);
+    const auto presentedAt = std::chrono::steady_clock::now();
+    realtimePacer.ObservePresentation(presentedAt);
+    static const bool adaptiveInterpolation = [] {
+      const auto* value = std::getenv("TRIAEVUM_ANDROID_ADAPTIVE_INTERPOLATION");
+      return value == nullptr || std::string_view(value) != "0";
+    }();
+    const bool pacedInterpolation = adaptiveInterpolation && !guestHeld &&
+        hostArgs.FixedDeltaSeconds <= 0.0 && realtimePacer.Enabled() &&
+        visualInterpolationEnabled && frameCompositionPolicy.FixedMultiplier();
+    const bool wasInterpolating = visualInterpolationBudget.ShouldInterpolate();
+    visualInterpolationBudget.Observe(presentedAt, pacedInterpolation ? realtimePacer.TargetRateHz() : 0U);
+    if (wasInterpolating != visualInterpolationBudget.ShouldInterpolate()) {
+      std::fprintf(stderr, "TRIAEVUM_INTERPOLATION_BUDGET mode=%s target_hz=%u\n",
+                   visualInterpolationBudget.ShouldInterpolate() ? "interpolated" : "latest_frame",
+                   realtimePacer.TargetRateHz());
     }
-    CpuProbe::Scope cpuPacing(CpuProbe::Phase::Pacing);
-    const uint64_t missesBeforeWait = realtimePacer.Stats().DeadlineMisses;
-    realtimePacer.WaitForNextRefresh();
-    if ((admittedRefreshFrame || overlappedRefreshFrame) && realtimePacer.Enabled()) {
-      const bool late = realtimePacer.Stats().DeadlineMisses != missesBeforeWait;
-      auto &lateCounter = admittedRefreshFrame ? admittedRefreshFramesLate
-                                               : overlappedRefreshFramesLate;
-      auto &pacedCounter = admittedRefreshFrame ? admittedRefreshFramesPaced
-                                                : overlappedRefreshFramesPaced;
-      if (late) lateCounter.fetch_add(1U, std::memory_order_relaxed);
-      pacedCounter.fetch_add(1U, std::memory_order_release);
-    }
-    cpuPacing.Stop();
-    const auto waitEnd = std::chrono::steady_clock::now();
-    rendererTiming->PacingWaitSeconds +=
-        std::chrono::duration<double>(waitEnd - waitStart).count();
+#else
+    paceFrame();
     window.EndFrame();
+#endif
     inputLatencyTrace.ObserveFrameEnd(presentationSerial, waitStart, waitEnd,
                                       std::chrono::steady_clock::now());
   }, true);
+  if (measureMainWork) {
+    mainWorkIdle += std::chrono::nanoseconds(
+        renderStream.Waits().FrameEndBackPressureNanoseconds - backPressureBefore);
+  }
   presentSteps.Mark("render_end_frame");
   picaSemanticTrace.RecordFrameBoundary(
       presentationFrameCount, frameCount, guestRefreshesDue != 0U);
   phaseTiming.PresentSeconds += SecondsSince(phaseStart);
   cpuPresent.Stop();
-  if (mainPerformanceHint.Active()) {
-    const auto mainWork = std::chrono::steady_clock::now() - mainWorkStart - mainWorkIdle;
-    mainPerformanceHint.ReportActual(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(mainWork));
+  if (measureMainWork) {
+    mainPerformanceHint.ReportActual(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - mainWorkStart - mainWorkIdle));
   }
   ++presentationFrameCount;
   ++runFrameCount;
@@ -2360,7 +2569,7 @@ void NativeA32WindowSession::RecordNativeButtonLabels() {
 // Presents the host frame: selects the top-screen transfer and replays the visual frame or its samples.
 void NativeA32WindowSession::PresentVisualFrame(
     const double &presentationElapsedSeconds,
-    const float &visualInterpolationAlpha) {
+    const float &visualInterpolationAlpha, [[maybe_unused]] bool guestHeld) {
   auto &hostServices = *hostServicesStorage;
   auto &process = *processStorage;
   auto &uiLifecycleBridge = *uiLifecycleBridgeStorage;
@@ -2489,12 +2698,23 @@ void NativeA32WindowSession::PresentVisualFrame(
                              frameActors, suppressTopScreenBackdrop,
                              presentationElapsedSeconds,
                              visualInterpolationAlpha, frameCount = frameCount,
+#if defined(__ANDROID__)
+                             guestHeld,
+#endif
                              guestReferences =
                                  CollectGuestCopyReferences()] {
         if (rendererFrameSkipped) return;
         guestCopyReferences = guestReferences;
         bool presentedVisualSample = false;
         bool selectedNewVisualFrame = false;
+        const bool interpolate = visualInterpolationEnabled
+#if defined(__ANDROID__)
+            && visualInterpolationBudget.ShouldInterpolate()
+#endif
+            ;
+#if defined(__ANDROID__)
+        if (completedFrame != nullptr) lastFixedVisualSampleAlpha = -1.0F;
+#endif
         {
           if (completedFrame != nullptr && supersededFrames != nullptr) {
             for (auto &superseded : *supersededFrames) {
@@ -2515,7 +2735,7 @@ void NativeA32WindowSession::PresentVisualFrame(
                       NativeFrame,
                   false, nativeTemporalSample,
                   kNativeDependencyRenderTargetNamespace);
-              if (visualInterpolationEnabled) {
+              if (interpolate) {
                 Oot3dNativeGame::ComposeTopScreenFrontendFrame(
                     superseded, suppressTopScreenBackdrop);
                 preparedVisualTransition.Reset();
@@ -2553,7 +2773,7 @@ void NativeA32WindowSession::PresentVisualFrame(
                 kNativeDependencyRenderTargetNamespace);
             Oot3dNativeGame::ComposeTopScreenFrontendFrame(
                 *currentVisualFrame, suppressTopScreenBackdrop);
-            if (!visualInterpolationEnabled) {
+            if (!interpolate) {
               if (Oot3dNativeGame::ViewOot3dPicaVisualFrame(
                       *currentVisualFrame, sample)) {
                 const auto temporalSample =
@@ -2700,6 +2920,9 @@ void NativeA32WindowSession::PresentVisualFrame(
                       sample.InterpolatedPerInstanceVertexDraws;
                   visualStats.InterpolatedPerVertexDrawCount +=
                       sample.InterpolatedPerVertexDraws;
+#if defined(__ANDROID__)
+                  lastFixedVisualSampleAlpha = sampleAlpha;
+#endif
                   presentedVisualSample = true;
                 } else {
                   resynchronizeVisualNamespace = true;
@@ -2740,7 +2963,7 @@ void NativeA32WindowSession::PresentVisualFrame(
           }
         }
         if (!selectedNewVisualFrame && !presentedVisualSample &&
-            visualInterpolationEnabled &&
+            interpolate &&
             latestVisualTransitionContinuous &&
             previousVisualFrame.has_value() &&
             latestVisualFrame.has_value() &&
@@ -2749,7 +2972,14 @@ void NativeA32WindowSession::PresentVisualFrame(
           const float sampleAlpha =
               visualSampleCadence.Resolve(
                   false, visualInterpolationAlpha);
-          if (preparedVisualTransition.Sample(
+          bool replay = true;
+#if defined(__ANDROID__)
+          // Once the fixed cadence is at its endpoint, another identical
+          // sample can use the already rendered display snapshot.
+          replay = guestHeld || !frameCompositionPolicy.FixedMultiplier() || sampleAlpha != lastFixedVisualSampleAlpha ||
+              !picaPresentationScheduler.HasSnapshot(topSelection, presentationRenderTargetNamespace);
+#endif
+          if (replay && preparedVisualTransition.Sample(
                   *previousVisualFrame, *latestVisualFrame, sampleAlpha,
                   sample, &visualInterpolationTiming)) {
             const auto temporalSample =
@@ -2773,6 +3003,9 @@ void NativeA32WindowSession::PresentVisualFrame(
                 sample.InterpolatedPerInstanceVertexDraws;
             visualStats.InterpolatedPerVertexDrawCount +=
                 sample.InterpolatedPerVertexDraws;
+#if defined(__ANDROID__)
+            lastFixedVisualSampleAlpha = sampleAlpha;
+#endif
             presentedVisualSample = true;
           }
         }

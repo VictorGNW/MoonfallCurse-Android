@@ -339,7 +339,7 @@ pub fn import_textures(
     let import = user_textures::ImportRequest { destination: &destination, title_id: &title_id, flat_confirmed };
     let summary = user_textures::import(&mut opened, &import, cancel).map_err(import_error)?;
     let config = settings_service::runtime_config(&data, android(&inventory));
-    let change = TextureChange { load_custom_textures: Some(true), use_managed_folder: false };
+    let change = TextureChange { load_custom_textures: Some(true), use_managed_folder: android(&inventory) };
     let settings_error = if config.is_file() {
         settings_service::apply_texture_change(&config, change).err().map(|error| error.message)
     } else {
@@ -355,6 +355,19 @@ pub fn import_textures(
         "settings_error": settings_error,
         "custom_textures": textures,
     }))
+}
+
+/// Imports a RomFS replacement archive and enables it for the next apply.
+pub fn import_romfs(request: &InventoryRequest, source: &Path, cancel: &CancelToken) -> Result<Value> {
+    let inventory = inventory_of(&InventoryRequest { sizes: false, ..request.clone() }).map_err(import_error)?;
+    let data = &inventory.roots.data;
+    let os = os_of(inventory.roots.platform);
+    let _quiet = crate::session::quiesce(&inventory.roots.activation, os, Operation::OptionalImport)?;
+    let paths = applied(data).prepared.as_ref().and_then(romfs_paths).ok_or_else(|| {
+        import_error(ForgeError::invalid("The installed game's RomFS is unavailable"))
+    })?;
+    let files = custom_romfs::import_zip(source, data, &|path| paths.contains(path), cancel).map_err(import_error)?;
+    Ok(json!({"status": "imported", "files": files}))
 }
 
 /// The page's switches (`enhancement_settings`). Custom textures belong to

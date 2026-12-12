@@ -3,6 +3,7 @@
 #ifdef ENABLE_OOT3D_VULKAN
 #include "gfx_vulkan_internal.h"
 #include "gfx_vulkan_raster_stats.h"
+#include "fast/backends/startup_checkpoints.h"
 #include "fast/renderer3ds/vulkan_commands.h"
 #include "fast/renderer3ds/vulkan_memory_budget.h"
 #include "fast/renderer3ds/vulkan_device_path_report.h"
@@ -94,7 +95,20 @@ void GfxRenderingAPIVulkan::CreateInstance() {
     mVulkanValidation.ConfigureFromEnvironment(
         extensions, mValidationTelemetry);
 
-    const auto applicationInfo = Renderer3ds::PicaVulkanApplicationInfo();
+    auto applicationInfo = Renderer3ds::PicaVulkanApplicationInfo();
+#ifdef __ANDROID__
+    uint32_t loaderVersion = VK_API_VERSION_1_0;
+    const auto enumerateVersion = Renderer3ds::VulkanInstanceCommand<PFN_vkEnumerateInstanceVersion>(
+        VK_NULL_HANDLE, "vkEnumerateInstanceVersion");
+    if (enumerateVersion != nullptr) {
+        CheckVk(enumerateVersion(&loaderVersion), "vkEnumerateInstanceVersion");
+    }
+    if (loaderVersion < VK_API_VERSION_1_1) {
+        throw std::runtime_error("TriAevum needs a Vulkan 1.1 or newer loader");
+    }
+    applicationInfo.apiVersion = std::min(applicationInfo.apiVersion, loaderVersion);
+#endif
+    mVulkanInstanceApiVersion = applicationInfo.apiVersion;
 
     VkInstanceCreateInfo createInfo{ VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
 #ifdef __APPLE__
@@ -165,6 +179,7 @@ void GfxRenderingAPIVulkan::PickPhysicalDevice() {
         }
         VkPhysicalDeviceProperties properties{};
         vkGetPhysicalDeviceProperties(device, &properties);
+        const uint32_t apiVersion = std::min(properties.apiVersion, mVulkanInstanceApiVersion);
         Extension::VulkanAdapterClass adapterClass =
             Extension::VulkanAdapterClass::Other;
         switch (properties.deviceType) {
@@ -196,8 +211,8 @@ void GfxRenderingAPIVulkan::PickPhysicalDevice() {
             hasSwapchain,
             hasFormats,
             hasPresentModes,
-            VK_VERSION_MAJOR(properties.apiVersion),
-            VK_VERSION_MINOR(properties.apiVersion),
+            VK_VERSION_MAJOR(apiVersion),
+            VK_VERSION_MINOR(apiVersion),
         });
         SPDLOG_INFO(
             "OOT3D Vulkan adapter [{}]: {} (suitable={}, score={})",
@@ -234,28 +249,32 @@ void GfxRenderingAPIVulkan::PickPhysicalDevice() {
     mPresentQueueFamily = *queues.Present;
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(mPhysicalDevice, &properties);
+    mVulkan11Compatibility =
+        std::min(properties.apiVersion, mVulkanInstanceApiVersion) < VK_API_VERSION_1_2;
     mVulkanAdapterVendorId = properties.vendorID;
     mVulkanAdapterDeviceId = properties.deviceID;
     mNativePicaSupportedSampleCounts =
         properties.limits.framebufferColorSampleCounts &
         properties.limits.framebufferDepthSampleCounts;
-    VkPhysicalDeviceDepthStencilResolveProperties resolveProperties{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES};
-    VkPhysicalDeviceProperties2 properties2{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-    properties2.pNext = &resolveProperties;
-    RequiredInstanceCommand<PFN_vkGetPhysicalDeviceProperties2>(mInstance, "vkGetPhysicalDeviceProperties2")(
-        mPhysicalDevice, &properties2);
+    mNativePicaDepthResolveMode = VK_RESOLVE_MODE_NONE;
+    if (mVulkan11Compatibility) {
+        mNativePicaSupportedSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+    } else {
+        VkPhysicalDeviceDepthStencilResolveProperties resolveProperties{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES};
+        VkPhysicalDeviceProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        properties2.pNext = &resolveProperties;
+        RequiredInstanceCommand<PFN_vkGetPhysicalDeviceProperties2>(mInstance, "vkGetPhysicalDeviceProperties2")(
+            mPhysicalDevice, &properties2);
+        if ((resolveProperties.supportedDepthResolveModes & VK_RESOLVE_MODE_MIN_BIT) != 0U) {
+            mNativePicaDepthResolveMode = VK_RESOLVE_MODE_MIN_BIT;
+        } else if ((resolveProperties.supportedDepthResolveModes & VK_RESOLVE_MODE_SAMPLE_ZERO_BIT) != 0U) {
+            mNativePicaDepthResolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+        }
+    }
     // The memory budget (VK_EXT_memory_budget) is read through the same loader
     // path; a loader without the command only withdraws the budget queries.
     Renderer3ds::BindVulkanMemoryBudgetInstance(mInstance);
-    if ((resolveProperties.supportedDepthResolveModes &
-         VK_RESOLVE_MODE_MIN_BIT) != 0U) {
-        mNativePicaDepthResolveMode = VK_RESOLVE_MODE_MIN_BIT;
-    } else if ((resolveProperties.supportedDepthResolveModes &
-                VK_RESOLVE_MODE_SAMPLE_ZERO_BIT) != 0U) {
-        mNativePicaDepthResolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
-    }
     mStorageBufferAlignment =
         std::max<VkDeviceSize>(16, properties.limits.minStorageBufferOffsetAlignment);
     mUniformBufferAlignment =
@@ -330,7 +349,7 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
         limits.maxPerStageDescriptorUniformBuffers, limits.maxPerStageDescriptorStorageImages,
         static_cast<unsigned long long>(limits.minUniformBufferOffsetAlignment),
         static_cast<unsigned long long>(limits.minStorageBufferOffsetAlignment));
-    const bool hasVulkan12 = deviceProperties.apiVersion >= VK_API_VERSION_1_2;
+    const bool hasVulkan12 = !mVulkan11Compatibility;
     const bool hasSynchronization2Extension =
         hasExtension(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
     const bool hasDynamicRenderingExtension =
@@ -348,14 +367,33 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
     VkPhysicalDeviceExtendedDynamicStateFeaturesEXT extendedDynamic{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT};
-    pipelineLibraries.pNext = &extendedDynamic;
-    dynamicRendering.pNext = &pipelineLibraries;
-    vulkan12.pNext = &synchronization2;
-    synchronization2.pNext = &dynamicRendering;
+    const bool hasPipelineLibraryExtensions =
+        hasVulkan12 && std::all_of(Renderer3ds::kPicaPipelineLibraryExtensions.begin(),
+                                  Renderer3ds::kPicaPipelineLibraryExtensions.end(), hasExtension);
+    const bool hasExtendedDynamicState =
+        hasVulkan12 && hasExtension(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
     VkPhysicalDeviceFeatures2 supportedFeatures{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2
     };
-    supportedFeatures.pNext = &vulkan12;
+    if (hasVulkan12) {
+        supportedFeatures.pNext = &vulkan12;
+        void** nextFeature = &vulkan12.pNext;
+        if (hasSynchronization2Extension) {
+            *nextFeature = &synchronization2;
+            nextFeature = &synchronization2.pNext;
+        }
+        if (hasDynamicRenderingExtension) {
+            *nextFeature = &dynamicRendering;
+            nextFeature = &dynamicRendering.pNext;
+        }
+        if (hasPipelineLibraryExtensions) {
+            *nextFeature = &pipelineLibraries;
+            nextFeature = &pipelineLibraries.pNext;
+        }
+        if (hasExtendedDynamicState) {
+            *nextFeature = &extendedDynamic;
+        }
+    }
     // Device-loss diagnostics: the fault report is enabled whenever offered;
     // breadcrumb extensions only on request (vulkan_breadcrumbs.h).
     const bool hasDeviceFaultExtension = hasExtension(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
@@ -380,28 +418,51 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
         hasVulkan12 && hasDynamicRenderingExtension &&
         dynamicRendering.dynamicRendering == VK_TRUE;
     const bool librarySupported = Renderer3ds::PicaPipelineLibrariesSupported(
-        std::all_of(Renderer3ds::kPicaPipelineLibraryExtensions.begin(),
-                    Renderer3ds::kPicaPipelineLibraryExtensions.end(), hasExtension),
-        pipelineLibraries, extendedDynamic, supportedFeatures.features);
+        hasPipelineLibraryExtensions, pipelineLibraries, extendedDynamic, supportedFeatures.features);
     VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT libraryProperties{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT};
     VkPhysicalDeviceProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
     VkPhysicalDeviceDriverProperties driverProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
-    driverProperties.pNext = &libraryProperties;
-    properties2.pNext = &driverProperties;
-    RequiredInstanceCommand<PFN_vkGetPhysicalDeviceProperties2>(mInstance, "vkGetPhysicalDeviceProperties2")(
-        mPhysicalDevice, &properties2);
+    if (hasPipelineLibraryExtensions) {
+        properties2.pNext = &libraryProperties;
+    }
+    if (hasVulkan12 || hasExtension(VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME)) {
+        driverProperties.pNext = properties2.pNext;
+        properties2.pNext = &driverProperties;
+    }
+    if (properties2.pNext != nullptr) {
+        RequiredInstanceCommand<PFN_vkGetPhysicalDeviceProperties2>(mInstance, "vkGetPhysicalDeviceProperties2")(
+            mPhysicalDevice, &properties2);
+    }
+#if defined(__ANDROID__)
+    const uint32_t effectiveApi = std::min(deviceProperties.apiVersion, mVulkanInstanceApiVersion);
+    mHudGpuInfo = fmt::format("{}  |  Vulkan {}.{}  |  {} 0x{:08X}", deviceProperties.deviceName,
+        VK_VERSION_MAJOR(effectiveApi), VK_VERSION_MINOR(effectiveApi),
+        driverProperties.driverName[0] ? driverProperties.driverName : "Driver",
+        deviceProperties.driverVersion);
+#endif
     const auto libraryPolicy = Renderer3ds::ResolvePicaPipelineLibraryPolicy(
         std::getenv("TRIAEVUM_NRI_PIPELINE_LIBRARIES"),
         librarySupported, mDynamicRenderingEnabled,
         mNativePicaPreparationMode == NativePicaPreparationMode::Hybrid ||
             mNativePicaPreparationMode == NativePicaPreparationMode::Uber,
-        driverProperties.driverID);
+        driverProperties.driverID, deviceProperties.deviceName);
+    if (!libraryPolicy.Enabled &&
+        Renderer3ds::PicaXclipse960ConservativeCompilation(driverProperties.driverID, deviceProperties.deviceName)) {
+        // Compile only pipelines needed by draws and avoid concurrent driver allocations.
+        mNativePicaPreparationMode = NativePicaPreparationMode::Synchronous;
+        StartupCheckpoint("vulkan_xclipse960_serial_pipeline_compilation");
+    }
+    mPreferFastPicaPipelineCompilation = Renderer3ds::PicaPreferFastPipelineCompilation(
+        driverProperties.driverID, deviceProperties.deviceName, libraryPolicy.Enabled,
+        std::getenv("TRIAEVUM_XCLIPSE_FAST_PIPELINES"));
+    if (mPreferFastPicaPipelineCompilation)
+        StartupCheckpoint("vulkan_xclipse960_fast_pica_pipelines");
     mGraphicsPipelineLibrariesEnabled = libraryPolicy.Enabled;
     mAllNativePipelinesUseLibraries = libraryPolicy.AllPipelines;
     mExtendedDynamicStateEnabled = mGraphicsPipelineLibrariesEnabled ||
         Renderer3ds::PicaExtendedDynamicStateSupported(
-            hasExtension(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME), extendedDynamic);
+            hasExtendedDynamicState, extendedDynamic);
     std::fprintf(stderr, "TRIAEVUM_NRI_GPL_CAPABILITY supported=%u requested=%u enabled=%u fast_link=%u independent_interpolation=%u driver_id=%u policy=%s extended_dynamic_state=%u\n",
         unsigned(librarySupported), unsigned(libraryPolicy.Requested), unsigned(libraryPolicy.Enabled),
         unsigned(libraryProperties.graphicsPipelineLibraryFastLinking),
@@ -417,7 +478,8 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
     bool shadingRateEnabled = false;
     {
-        const bool hasShadingRate = hasExtension(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
+        const bool hasShadingRate =
+            hasVulkan12 && hasExtension(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
         VkPhysicalDeviceFragmentShadingRatePropertiesKHR rateProperties{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_PROPERTIES_KHR};
         if (hasShadingRate) {
@@ -432,6 +494,8 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
                 mPhysicalDevice, &props);
         }
         std::string rates;
+        VkSampleCountFlags samples2x2 = 0;
+        VkSampleCountFlags samples4x4 = 0;
         if (hasShadingRate && shadingRateFeatures.pipelineFragmentShadingRate == VK_TRUE) {
             auto getRates = reinterpret_cast<PFN_vkGetPhysicalDeviceFragmentShadingRatesKHR>(
                 vkGetInstanceProcAddr(mInstance, "vkGetPhysicalDeviceFragmentShadingRatesKHR"));
@@ -441,6 +505,11 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
                     count, {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_KHR});
                 if (getRates(mPhysicalDevice, &count, list.data()) == VK_SUCCESS) {
                     for (uint32_t i = 0; i < count; ++i) {
+                        const auto& rate = list[i];
+                        if (rate.fragmentSize.width == 2 && rate.fragmentSize.height == 2)
+                            samples2x2 |= rate.sampleCounts;
+                        if (rate.fragmentSize.width == 4 && rate.fragmentSize.height == 4)
+                            samples4x4 |= rate.sampleCounts;
                         char entry[48];
                         std::snprintf(entry, sizeof(entry), "%s%ux%u:%x", rates.empty() ? "" : ",",
                                       list[i].fragmentSize.width, list[i].fragmentSize.height,
@@ -473,22 +542,33 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
             unsigned(p.fragmentShadingRateWithFragmentShaderInterlock),
             unsigned(p.fragmentShadingRateWithCustomSampleLocations),
             unsigned(p.fragmentShadingRateStrictMultiplyCombiner), rates.empty() ? "-" : rates.c_str());
-        const auto policy = Renderer3ds::PicaVrs::RequestedPolicy();
-        uint8_t skyRate = Renderer3ds::PicaVrs::RequestedSkyRate();
-        if (skyRate == Renderer3ds::PicaVrs::kRate4x4 &&
-            (p.maxFragmentSize.width < 4U || p.maxFragmentSize.height < 4U))
-            skyRate = Renderer3ds::PicaVrs::kRate2x2;
-        shadingRateEnabled = policy != Renderer3ds::PicaVrs::SkyPolicy::Off && hasShadingRate &&
-            shadingRateFeatures.pipelineFragmentShadingRate == VK_TRUE;
+        auto policy = Renderer3ds::PicaVrs::RequestedPolicy();
+#if defined(__ANDROID__)
+        // Some Android drivers can stop completing queued work during play.
+        // Keep optional variable-rate shading off by default as a conservative
+        // diagnostic workaround, while allowing explicit developer opt-in.
+        if (std::getenv("TRIAEVUM_VRS_SKY") == nullptr) {
+            policy = Renderer3ds::PicaVrs::SkyPolicy::Off;
+            std::fprintf(stderr, "TRIAEVUM_VRS enabled=0 reason=android_default\n");
+        }
+#endif
+        const auto requestedRate = Renderer3ds::PicaVrs::RequestedSkyRate();
+        const auto skyRate = Renderer3ds::PicaVrs::ResolveSkyRate(
+            requestedRate, VK_SAMPLE_COUNT_1_BIT, samples2x2, samples4x4);
+        shadingRateEnabled = policy != Renderer3ds::PicaVrs::SkyPolicy::Off &&
+            skyRate != Renderer3ds::PicaVrs::kRate1x1;
         if (shadingRateEnabled) {
             extensions.push_back(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
-            Renderer3ds::PicaVrs::gSkyRate.store(skyRate);
+            Renderer3ds::PicaVrs::gSkyRate.store(requestedRate);
+            Renderer3ds::PicaVrs::gSamples2x2.store(samples2x2);
+            Renderer3ds::PicaVrs::gSamples4x4.store(samples4x4);
             Renderer3ds::PicaVrs::gPolicy.store(static_cast<uint8_t>(policy));
         }
         if (policy != Renderer3ds::PicaVrs::SkyPolicy::Off)
             std::fprintf(stderr, "TRIAEVUM_VRS enabled=%u policy=%s sky_rate=%s\n", unsigned(shadingRateEnabled),
                          policy == Renderer3ds::PicaVrs::SkyPolicy::Atmosphere ? "atmosphere" : "clouds",
-                         skyRate == Renderer3ds::PicaVrs::kRate4x4 ? "4x4" : "2x2");
+                         skyRate == Renderer3ds::PicaVrs::kRate4x4 ? "4x4" :
+                         skyRate == Renderer3ds::PicaVrs::kRate2x2 ? "2x2" : "1x1");
     }
     if (mSynchronization2Enabled)
         extensions.push_back(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
@@ -561,7 +641,34 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
     // FP16 shader permutations and update-after-bind image descriptors.
     // Advertise to NRI only features that are also enabled on the wrapped
     // device; otherwise IsUpscalerSupported can return a false positive.
+#ifdef __ANDROID__
+    mBcnAstcPipelineAttempted = false;
+    mBcnAstcUploadFailureLogged = false;
+    const char* bcnOptOut = std::getenv("TRIAEVUM_DISABLE_BCN_TRANSCODING");
+    const bool bcnRequested = bcnOptOut == nullptr || std::string_view(bcnOptOut) != "1";
+    constexpr VkFormatFeatureFlags astcRequired = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    VkFormatProperties astcProperties{};
+    vkGetPhysicalDeviceFormatProperties(mPhysicalDevice, VK_FORMAT_ASTC_4x4_UNORM_BLOCK, &astcProperties);
+    mBcnAstcEnabled = bcnRequested && hasVulkan12 && graphicsQueueCount > 0U &&
+        (queueFamilyProperties[mGraphicsQueueFamily].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0U &&
+        supportedFeatures.features.textureCompressionASTC_LDR == VK_TRUE &&
+        vulkan12.shaderFloat16 == VK_TRUE && vulkan12.shaderInt8 == VK_TRUE &&
+        (astcProperties.optimalTilingFeatures & astcRequired) == astcRequired;
+    if (mBcnAstcEnabled) {
+        features.textureCompressionASTC_LDR = VK_TRUE;
+        vkGetPhysicalDeviceFormatProperties(mPhysicalDevice, VK_FORMAT_ASTC_4x4_SRGB_BLOCK, &astcProperties);
+        mBcnAstcSrgbSupported = (astcProperties.optimalTilingFeatures & astcRequired) == astcRequired;
+        mBcnAstcBufferAlignment = std::max<VkDeviceSize>(16U, limits.minStorageBufferOffsetAlignment);
+        mBcnAstcMaxBufferRange = limits.maxStorageBufferRange;
+    }
+    std::fprintf(stderr, "TRIAEVUM_BCN_ASTC mode=%s\n",
+                 mBcnAstcEnabled ? "available" : (bcnRequested ? "unsupported" : "disabled"));
+#endif
     vulkan12 = Renderer3ds::PicaVulkan12Features(vulkan12);
+#ifdef __ANDROID__
+    vulkan12.shaderInt8 = mBcnAstcEnabled ? VK_TRUE : VK_FALSE;
+#endif
     mNisVulkanFeaturesEnabled =
         features.shaderStorageImageWriteWithoutFormat == VK_TRUE &&
         vulkan12.timelineSemaphore == VK_TRUE &&
@@ -577,8 +684,9 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
     createInfo.ppEnabledExtensionNames = extensions.data();
     createInfo.pEnabledFeatures = &features;
     void* featureChain = nullptr;
-    vulkan12.pNext = featureChain;
-    featureChain = &vulkan12;
+    if (hasVulkan12) {
+        featureChain = &vulkan12;
+    }
     if (mSynchronization2Enabled) {
         synchronization2.synchronization2 = VK_TRUE;
         synchronization2.pNext = featureChain;
@@ -611,11 +719,15 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
     }
     createInfo.pNext = featureChain;
     CheckVk(vkCreateDevice(mPhysicalDevice, &createInfo, nullptr, &mDevice), "vkCreateDevice");
-    if (shadingRateEnabled) {
-        Renderer3ds::PicaVrs::gCmdSetRate = reinterpret_cast<PFN_vkCmdSetFragmentShadingRateKHR>(
-            vkGetDeviceProcAddr(mDevice, "vkCmdSetFragmentShadingRateKHR"));
-        Renderer3ds::PicaVrs::gDynamic.store(Renderer3ds::PicaVrs::gCmdSetRate != nullptr);
-    }
+#ifdef __ANDROID__
+    std::fprintf(stderr, "TRIAEVUM_VULKAN_PROFILE mode=%s\n",
+                 mVulkan11Compatibility ? "compatibility_1_1" : "modern");
+#endif
+    Renderer3ds::PicaVrs::gCmdSetRate = shadingRateEnabled
+        ? reinterpret_cast<PFN_vkCmdSetFragmentShadingRateKHR>(
+              vkGetDeviceProcAddr(mDevice, "vkCmdSetFragmentShadingRateKHR"))
+        : nullptr;
+    Renderer3ds::PicaVrs::gDynamic.store(Renderer3ds::PicaVrs::gCmdSetRate != nullptr);
     vkGetDeviceQueue(mDevice, mGraphicsQueueFamily, 0, &mGraphicsQueue);
     vkGetDeviceQueue(mDevice, mPresentQueueFamily,
                      queuePlan.PresentQueueIndex, &mPresentQueue);
@@ -631,6 +743,13 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
     mAsyncPresentSupported =
         queuePlan.AsynchronousPresent &&
         mPresentQueue != mGraphicsQueue;
+#if defined(__ANDROID__)
+    std::fprintf(stderr,
+        "TRIAEVUM_VULKAN_PRESENT_QUEUE graphics_family=%u present_family=%u "
+        "present_index=%u shared=%u async=%u\n",
+        mGraphicsQueueFamily, mPresentQueueFamily, queuePlan.PresentQueueIndex,
+        unsigned(mGraphicsQueue == mPresentQueue), unsigned(mAsyncPresentSupported));
+#endif
     mDiagnostics.SetVulkanAdapter({
         mVulkanAdapterCount, mVulkanAdapterIndex,
         mVulkanAdapterVendorId, mVulkanAdapterDeviceId,
@@ -648,15 +767,18 @@ void GfxRenderingAPIVulkan::CreatePipelineCache() {
     vkGetPhysicalDeviceProperties(mPhysicalDevice, &properties);
     const VulkanPipelineCacheHeader expected =
         MakePipelineCacheHeader(properties);
-    const std::filesystem::path path = VulkanPipelineCachePath();
     std::vector<uint8_t> cachedData;
-    bool loaded = LoadPipelineCacheData(path, expected, cachedData);
+    bool loaded = LoadTitlePipelineCache(false, expected, cachedData);
 
     VkPipelineCacheCreateInfo createInfo{
         VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO
     };
     createInfo.initialDataSize = cachedData.size();
     createInfo.pInitialData = cachedData.empty() ? nullptr : cachedData.data();
+#if defined(__ANDROID__)
+    const auto cacheImportStart = std::chrono::steady_clock::now();
+    const auto inputBytes = cachedData.size();
+#endif
     VkResult result = vkCreatePipelineCache(mDevice, &createInfo, nullptr,
                                             &mPipelineCache);
     if (result != VK_SUCCESS && !cachedData.empty()) {
@@ -672,6 +794,12 @@ void GfxRenderingAPIVulkan::CreatePipelineCache() {
         result = vkCreatePipelineCache(mDevice, &createInfo, nullptr,
                                        &mPipelineCache);
     }
+#if defined(__ANDROID__)
+    std::fprintf(stderr, "TRIAEVUM_PIPELINE_CACHE_IMPORT nri=0 input_bytes=%zu accepted=%u result=%d ms=%.1f\n",
+                 inputBytes, unsigned(loaded && result == VK_SUCCESS), static_cast<int>(result),
+                 std::chrono::duration<double, std::milli>(
+                     std::chrono::steady_clock::now() - cacheImportStart).count());
+#endif
     CheckVk(result, "vkCreatePipelineCache");
     SPDLOG_INFO("OOT3D Vulkan pipeline cache: {}{}",
                 loaded ? "loaded " : "new",
@@ -781,9 +909,11 @@ void GfxRenderingAPIVulkan::StorePipelineCache() {
                  static_cast<unsigned long long>(copyTiming.Materializations),
                  static_cast<unsigned long long>(copyTiming.PrefixWaits),
                  static_cast<unsigned long long>(copyTiming.PeakLiveProducers));
-    // Keep the last compatible snapshot if this session outgrows the budget.
-    // Asking the driver for the size first avoids a potentially huge allocation.
-    const auto nriData = mNriPicaPipelineBridge.GetPipelineCacheData(kMaximumNriPipelineCacheBytes);
+    if (mDeviceLossReported.load()) {
+        std::fprintf(stderr, "TRIAEVUM_NRI_PIPELINE_CACHE_STORE result=skipped reason=device_lost\n");
+        return;
+    }
+    const auto nriData = mNriPicaPipelineBridge.GetPipelineCacheData();
     if (!nriData.empty()) {
         VkPhysicalDeviceProperties properties{};
         vkGetPhysicalDeviceProperties(mPhysicalDevice, &properties);
@@ -792,7 +922,7 @@ void GfxRenderingAPIVulkan::StorePipelineCache() {
         // stderr as well: the logger may already be quiet at shutdown, and a
         // cache that silently stops being stored costs every later session.
         if (StorePipelineCacheData(nriPath, MakePipelineCacheHeader(properties), nriData, &error,
-                                          kMaximumNriPipelineCacheBytes)) {
+                                   kMaximumNriPipelineCacheBytes)) {
             std::fprintf(stderr, "TRIAEVUM_NRI_PIPELINE_CACHE_STORE result=stored bytes=%zu\n", nriData.size());
             SPDLOG_INFO("NRI PICA pipeline cache: stored {} bytes", nriData.size());
         } else {
@@ -1007,6 +1137,7 @@ void GfxRenderingAPIVulkan::ReportDeviceLoss(VkResult result, const char* operat
     // The next producer sweep releases every pooled GPU-copy image and turns
     // pooling off; nothing is reused on a lost device.
     mGpuCopyImagePoolDeviceLost.store(true);
+    StartupCheckpointf("vulkan_device_lost %s", operation);
     const auto report = [](const std::string& line) {
         SPDLOG_WARN("{}", line);
         std::fprintf(stderr, "%s\n", line.c_str());
@@ -1143,6 +1274,9 @@ void GfxRenderingAPIVulkan::CreateNoPresentTargets(VkFormat format,
 
 void GfxRenderingAPIVulkan::CreateSwapchainResources() {
     const auto support = QuerySwapchainSupport(mPhysicalDevice);
+    if (support.Formats.empty() || support.PresentModes.empty()) {
+        throw std::runtime_error("Vulkan surface offers no swapchain format or present mode");
+    }
     const VkSurfaceFormatKHR surfaceFormat = ChooseSurfaceFormat(support.Formats);
     const VkPresentModeKHR presentMode = ChoosePresentMode(support.PresentModes);
     const VkExtent2D extent = ChooseExtent(support.Capabilities);
@@ -1157,8 +1291,13 @@ void GfxRenderingAPIVulkan::CreateSwapchainResources() {
     }
     const char* noPresent = std::getenv("TRIAEVUM_BENCHMARK_NO_PRESENT");
     mBenchmarkNoPresent = noPresent != nullptr && std::string_view(noPresent) == "1";
+    // The pinned NRI swapchain requests both transfer usages unconditionally.
+    constexpr VkImageUsageFlags transferUsage =
+        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    const VkImageUsageFlags supportedUsage = support.Capabilities.supportedUsageFlags;
+    const bool nriUsageSupported = (supportedUsage & transferUsage) == transferUsage;
     const bool nriCreated =
-        !mBenchmarkNoPresent && mNriSwapchain.Supported() &&
+        !mBenchmarkNoPresent && nriUsageSupported && mNriSwapchain.Supported() &&
         mNriSwapchain.Create({
             ResolveNriNativeWindow(mWindowBackend),
             extent.width,
@@ -1169,6 +1308,7 @@ void GfxRenderingAPIVulkan::CreateSwapchainResources() {
             !mVsyncEnabled && mWindowBackend->CanDisableVsync(),
         });
     if (nriCreated) {
+        mSwapchainCanReadBack = true;
         mDiagnostics.SetVulkanPresentationFallback(
             Oot3dVulkanPresentationFallbackReason::None, {});
         for (VkSemaphore& semaphore : mImageAvailableSemaphores) {
@@ -1197,19 +1337,19 @@ void GfxRenderingAPIVulkan::CreateSwapchainResources() {
             mRenderFinishedSemaphores[index] =
                 mNriSwapchain.ReleaseSemaphore(index);
     } else if (mBenchmarkNoPresent) {
+        mSwapchainCanReadBack = true;
         SPDLOG_WARN("OOT3D Vulkan benchmark no-present mode: frames are rendered "
                     "but never presented");
         CreateNoPresentTargets(surfaceFormat.format, extent);
         imageCount = static_cast<uint32_t>(mSwapchainImages.size());
     } else {
         if (mNriSwapchain.Supported()) {
+            const std::string_view reason = nriUsageSupported
+                ? mNriSwapchain.UnavailableReason()
+                : "surface does not support both swapchain transfer usages";
             mDiagnostics.SetVulkanPresentationFallback(
-                Oot3dVulkanPresentationFallbackReason::
-                    NriCreationFailed,
-                mNriSwapchain.UnavailableReason());
-            SPDLOG_WARN(
-                "OOT3D NRI swapchain creation failed; using Vulkan: {}",
-                mNriSwapchain.UnavailableReason());
+                Oot3dVulkanPresentationFallbackReason::NriCreationFailed, std::string(reason));
+            SPDLOG_WARN("OOT3D using the Vulkan swapchain: {}", reason);
         }
         VkSemaphoreCreateInfo semaphoreInfo{
             VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
@@ -1229,9 +1369,10 @@ void GfxRenderingAPIVulkan::CreateSwapchainResources() {
         createInfo.imageColorSpace = surfaceFormat.colorSpace;
         createInfo.imageExtent = extent;
         createInfo.imageArrayLayers = 1;
-        createInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                                VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                                VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        // Scanout draws into a color attachment. Only diagnostic readbacks
+        // require swapchain transfer usage, which is not universal.
+        createInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (supportedUsage & transferUsage);
+        mSwapchainCanReadBack = (createInfo.imageUsage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0U;
         const uint32_t queueFamilies[] = {
             mGraphicsQueueFamily, mPresentQueueFamily};
         if (mGraphicsQueueFamily != mPresentQueueFamily) {
@@ -1335,6 +1476,10 @@ void GfxRenderingAPIVulkan::CreateSwapchainResources() {
                               VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                               VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
     dependency.dstStageMask = dependency.srcStageMask;
+#if defined(__ANDROID__)
+    // Presentation and its overlay access the same attachment pixels.
+    dependency.dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+#endif
     // Discarding depth contents does not discard prior depth writes. Both the
     // clear pass and the load-color overlay reuse this attachment in one frame.
     dependency.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
@@ -1390,6 +1535,12 @@ void GfxRenderingAPIVulkan::CreateSwapchainResources() {
     mSwapchainSurfaceFormat = surfaceFormat;
     mSwapchainSuboptimal.store(false);
     mSwapchainDirty = false;
+#if defined(__ANDROID__)
+    std::fprintf(stderr,
+        "TRIAEVUM_SWAPCHAIN_CREATED width=%u height=%u images=%u mode=%d nri=%u\n",
+        mSwapchainExtent.width, mSwapchainExtent.height, imageCount,
+        nriCreated ? -1 : static_cast<int>(presentMode), unsigned(nriCreated));
+#endif
     SPDLOG_INFO(
         "OOT3D {} swapchain: {}x{}, {} images, format {}, present mode {}",
         nriCreated ? "NRI" : "Vulkan",
@@ -1452,6 +1603,7 @@ void GfxRenderingAPIVulkan::DestroySwapchainResources() {
     }
     mSwapchainImageViews.clear();
     mSwapchainImages.clear();
+    mSwapchainCanReadBack = false;
     if (mSwapchain != VK_NULL_HANDLE) {
         vkDestroySwapchainKHR(mDevice, mSwapchain, nullptr);
         mSwapchain = VK_NULL_HANDLE;
@@ -1463,8 +1615,22 @@ void GfxRenderingAPIVulkan::DestroySwapchainResources() {
     mImagesInFlight.clear();
 }
 
-bool GfxRenderingAPIVulkan::SwapchainSurfaceChanged() const {
+bool GfxRenderingAPIVulkan::SwapchainSurfaceChanged() {
+#if defined(__ANDROID__)
+    SwapchainSupport support;
+    try {
+        support = QuerySwapchainSupport(mPhysicalDevice);
+    } catch (const VulkanCallError& error) {
+        if (error.Result == VK_ERROR_SURFACE_LOST_KHR) {
+            NoteAndroidSurfaceLost("surface_capabilities");
+            return false;
+        }
+        throw;
+    }
+#else
     const auto support = QuerySwapchainSupport(mPhysicalDevice);
+#endif
+    if (support.Formats.empty() || support.PresentModes.empty()) return true;
     const auto extent = ChooseExtent(support.Capabilities);
     const auto format = ChooseSurfaceFormat(support.Formats);
     // SUBOPTIMAL still permits presentation. In particular, compositor rotation
@@ -1475,7 +1641,9 @@ bool GfxRenderingAPIVulkan::SwapchainSurfaceChanged() const {
            support.Capabilities.currentTransform != mSwapchainSurfaceCapabilities.currentTransform ||
            support.Capabilities.supportedTransforms != mSwapchainSurfaceCapabilities.supportedTransforms ||
            support.Capabilities.minImageCount != mSwapchainSurfaceCapabilities.minImageCount ||
-           support.Capabilities.maxImageCount != mSwapchainSurfaceCapabilities.maxImageCount;
+           support.Capabilities.maxImageCount != mSwapchainSurfaceCapabilities.maxImageCount ||
+           support.Capabilities.supportedUsageFlags != mSwapchainSurfaceCapabilities.supportedUsageFlags ||
+           support.Capabilities.supportedCompositeAlpha != mSwapchainSurfaceCapabilities.supportedCompositeAlpha;
 }
 
 void GfxRenderingAPIVulkan::RecreateSwapchain() {
@@ -1488,17 +1656,30 @@ void GfxRenderingAPIVulkan::RecreateSwapchain() {
         mSwapchainDirty = true;
         return;
     }
-    // A resize usually comes with a new internal extent; pooled GPU-copy images
-    // are idle by construction, so dropping them here is always safe.
-    ReleaseGpuCopyImagePool();
     WaitForAllPresents();
     StopPresentWorker();
     CheckVk(vkDeviceWaitIdle(mDevice), "vkDeviceWaitIdle(recreate swapchain)");
+    // Release pooled images only after the driver confirms all work is idle.
+    ReleaseGpuCopyImagePool();
     // Native PICA targets are offscreen scene resources, not swapchain
     // resources. Preserve them (and AO depth bindings) across presentation
     // mode changes; their own reset path handles genuine scene invalidation.
     DestroySwapchainResources();
+#if defined(__ANDROID__)
+    try {
+        CreateSwapchainResources();
+    } catch (const VulkanCallError& error) {
+        if (error.Result == VK_ERROR_SURFACE_LOST_KHR) {
+            NoteAndroidSurfaceLost("recreate_swapchain");
+            return;
+        }
+        if (error.Result == VK_ERROR_OUT_OF_DATE_KHR) return;
+        throw;
+    }
+#else
     CreateSwapchainResources();
+#endif
+    if (mSwapchainDirty) return;
     StartPresentWorker();
     if (mNriPicaScanoutPass.Available() &&
         !mNriPicaScanoutPass.Configure(mSwapchainFormat)) {
@@ -1581,7 +1762,11 @@ VkSurfaceFormatKHR GfxRenderingAPIVulkan::ChooseSurfaceFormat(
             return format;
         }
     }
-    return formats.front();
+    auto selected = formats.front();
+    // Older WSI implementations can advertise any format with this sentinel.
+    if (formats.size() == 1 && selected.format == VK_FORMAT_UNDEFINED)
+        selected.format = VK_FORMAT_B8G8R8A8_UNORM;
+    return selected;
 }
 
 VkPresentModeKHR GfxRenderingAPIVulkan::ChoosePresentMode(
@@ -1694,6 +1879,29 @@ void GfxRenderingAPIVulkan::CreateDepthResources() {
     mDepthImages.resize(count);
     mDepthMemories.resize(count);
     mDepthImageViews.resize(count);
+    VkImageUsageFlags usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    uint32_t lazyTypes = 0;
+    VkPhysicalDeviceMemoryProperties memory{};
+    vkGetPhysicalDeviceMemoryProperties(mPhysicalDevice, &memory);
+    for (uint32_t type = 0; type < memory.memoryTypeCount; ++type) {
+        if ((memory.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT) != 0U)
+            lazyTypes |= (1U << type);
+    }
+    if (lazyTypes != 0U) {
+        // This swapchain-only depth attachment is discarded at the end of
+        // each render pass. The PICA scene's sampled depth has its own images.
+        const auto transientUsage = usage | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+        VkImageFormatProperties format{};
+        if (vkGetPhysicalDeviceImageFormatProperties(mPhysicalDevice, mDepthFormat, VK_IMAGE_TYPE_2D,
+                VK_IMAGE_TILING_OPTIMAL, transientUsage, 0, &format) == VK_SUCCESS &&
+            mSwapchainExtent.width <= format.maxExtent.width &&
+            mSwapchainExtent.height <= format.maxExtent.height &&
+            (format.sampleCounts & VK_SAMPLE_COUNT_1_BIT) != 0U) {
+            usage = transientUsage;
+        } else {
+            lazyTypes = 0;
+        }
+    }
     for (size_t index = 0; index < count; ++index) {
         VkImageCreateInfo imageInfo{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
         imageInfo.imageType = VK_IMAGE_TYPE_2D;
@@ -1703,19 +1911,35 @@ void GfxRenderingAPIVulkan::CreateDepthResources() {
         imageInfo.format = mDepthFormat;
         imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
         imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        imageInfo.usage = usage;
         imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
         imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         CheckVk(vkCreateImage(mDevice, &imageInfo, nullptr, &mDepthImages[index]),
                 "vkCreateImage(depth)");
-        VkMemoryRequirements requirements{};
-        vkGetImageMemoryRequirements(mDevice, mDepthImages[index], &requirements);
-        VkMemoryAllocateInfo allocationInfo{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
-        allocationInfo.allocationSize = requirements.size;
-        allocationInfo.memoryTypeIndex =
-            FindMemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        CheckVk(vkAllocateMemory(mDevice, &allocationInfo, nullptr, &mDepthMemories[index]),
-                "vkAllocateMemory(depth)");
+        const auto allocateDepth = [&](VkMemoryPropertyFlags flags, uint32_t filter) {
+            VkMemoryRequirements requirements{};
+            vkGetImageMemoryRequirements(mDevice, mDepthImages[index], &requirements);
+            const uint32_t types = requirements.memoryTypeBits & filter;
+            if (types == 0U)
+                return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            VkMemoryAllocateInfo allocationInfo{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            allocationInfo.allocationSize = requirements.size;
+            allocationInfo.memoryTypeIndex = FindMemoryType(types, flags);
+            return vkAllocateMemory(mDevice, &allocationInfo, nullptr, &mDepthMemories[index]);
+        };
+        VkResult allocated = allocateDepth(VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT, lazyTypes);
+        if (allocated == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+            if (imageInfo.usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT) {
+                // Transient and regular images can expose different memory types.
+                vkDestroyImage(mDevice, mDepthImages[index], nullptr);
+                mDepthImages[index] = VK_NULL_HANDLE;
+                imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+                CheckVk(vkCreateImage(mDevice, &imageInfo, nullptr, &mDepthImages[index]),
+                        "vkCreateImage(regular depth fallback)");
+            }
+            allocated = allocateDepth(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, ~lazyTypes);
+        }
+        CheckVk(allocated, "vkAllocateMemory(depth)");
         CheckVk(vkBindImageMemory(mDevice, mDepthImages[index], mDepthMemories[index], 0),
                 "vkBindImageMemory(depth)");
         VkImageViewCreateInfo viewInfo{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };

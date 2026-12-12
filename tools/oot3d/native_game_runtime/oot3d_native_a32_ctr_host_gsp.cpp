@@ -283,7 +283,9 @@ NativeA32HostResult NativeA32CtrHostServices::HandleGspRequest(
                                 ->SetNextCommandListCompositionSpans(
                                     packet.Parameters[0],
                                     packet.Parameters[1],
-                                    compositionSpans, &picaError);
+                                    compositionSpans, &picaError,
+                                    mConfig.PicaCompositionProvider->NativeModelUploads(),
+                                    mConfig.PicaCompositionProvider->NativeVertexUploads());
                     }
                 }
 #endif

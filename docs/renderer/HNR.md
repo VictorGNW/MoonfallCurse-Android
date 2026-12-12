@@ -1,6 +1,10 @@
 # Renderizador híbrido experimental do MM3D
 
-A opção de diagnóstico compara a composição publicada com a visão entregue ao backend em cada submissão bem-sucedida do agendador. Todos os draws ainda passam por `SubmitPicaDraw`. O protótipo de roteamento roda apenas nos testes de CPU. Não há bypass, novo dispositivo Vulkan, mudança de cache, APK ou ganho medido.
+A ponte encaminha desenhos opacos elegíveis a `SubmitOpaqueWorld`. A preparação de material, os shaders, os alvos e o registro de geometria permanecem compartilhados com PICA. O backend Vulkan usa o layout atual e envia até 16 streams contíguos de uma vez ao NRI. O primeiro comando nativo emite `TRIAEVUM_HNR native_world=active`. Isso confirma gravação do comando, sem comprovar equivalência visual ou ganho.
+
+Layouts esparsos usam a vinculação convencional. O backend preserva os índices, a base de vértices e a ordem de apresentação. Erros de submissão encerram a operação sem reenvio. O contrato sintético de substituição de materiais continua limitado aos testes. Para comparar a vinculação anterior, defina `TRIAEVUM_HNR_WORLD=0` antes do primeiro desenho e reinicie o processo. O modo de observação é independente.
+
+Para verificar shaders de composição, decodificação DDS e o módulo ASTC, configure `ANDROID_NDK_HOME` e execute `scripts/hnr/check-mobile.sh`. No aparelho, procure `TRIAEVUM_SGSR_EDGEDIR` com resultado e motivo, e `TRIAEVUM_BCN_ASTC result=recorded` para a primeira textura enviada ao encoder.
 
 ## Reprodução
 

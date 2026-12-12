@@ -24,11 +24,11 @@ class Oot3dVulkanGpuProfiler {
     static constexpr uint32_t kFramesInFlight = 2;
 
     void Initialize(VkPhysicalDevice physicalDevice, VkDevice device,
-                    uint32_t queueFamily, bool enabled);
+                    uint32_t queueFamily, bool detailed, bool allowFrameTiming = false);
     void Shutdown();
 
     std::optional<Oot3dVulkanGpuTimings> BeginFrame(
-        uint32_t slot, uint64_t frameIndex, VkCommandBuffer commandBuffer);
+        uint32_t slot, uint64_t frameIndex, VkCommandBuffer commandBuffer, bool reportPassTimings = false);
     void EndFrame(uint32_t slot, VkCommandBuffer);
 
     void BeginScope(uint32_t slot, Extension::GpuProfileScope scope,
@@ -61,7 +61,9 @@ class Oot3dVulkanGpuProfiler {
 
     struct FrameState {
         Extension::GpuProfileFramePlan Plan;
+        uint64_t FrameIndex = 0;
         bool Pending = false;
+        bool ReportPassTimings = false;
         std::vector<TimelineMark> TimelineLabels;
     };
 
@@ -74,6 +76,7 @@ class Oot3dVulkanGpuProfiler {
 
     void ReadTimeline(uint32_t slot);
     void ReportTimeline();
+    void RecordPassWindow(uint64_t frameIndex);
 
     [[nodiscard]] uint32_t Query(
         uint32_t slot, Extension::GpuProfileScope scope,
@@ -90,6 +93,10 @@ class Oot3dVulkanGpuProfiler {
     VkQueryPool mPool = VK_NULL_HANDLE;
     double mNanosecondsPerTick = 0.0;
     std::array<FrameState, kFramesInFlight> mFrames{};
+    bool mDetailed = false;
+    bool mTimingFrame = false;
+    uint64_t mTimestampMask = UINT64_MAX;
+    std::array<std::vector<double>, Extension::kGpuProfileScopeCount> mPassSamples;
     bool mGapTrace = false;
     uint64_t mGapTraceLastEnd = 0;
     double mGapTraceBusy = 0.0;

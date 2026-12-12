@@ -2,8 +2,10 @@
 #include "fast/renderer/cache_file.h"
 #include <array>
 #include <atomic>
+#include <barrier>
 #include <chrono>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <source_location>
 #include <stdexcept>
@@ -104,6 +106,44 @@ void CheckInvalidated(SpirvCache& cache) {
           cache.Stats().Compilations == before.Compilations + 1);
     Check(cache.Resolve("source", SpirvStage::Vertex, MustNotCompile) == module);
 }
+
+void CheckIndependentCompilations(const std::filesystem::path& directory) {
+    SpirvCache cache;
+    cache.Configure(directory, "compiler");
+    // Find two distinct cache files that would share the old striped lock.
+    std::array<std::string, 64> buckets;
+    std::string first, second;
+    for (size_t i = 0; i <= buckets.size(); ++i) {
+        const auto source = "fragment " + std::to_string(i);
+        Check(cache.Resolve(source, SpirvStage::Fragment, Compile) == module);
+        const auto path = std::filesystem::directory_iterator(directory / "spirv-v2")->path();
+        Check(std::filesystem::remove(path));
+        auto& previous = buckets[std::filesystem::hash_value(path) % buckets.size()];
+        if (!previous.empty()) {
+            first = previous;
+            second = source;
+            break;
+        }
+        previous = source;
+    }
+    Check(!first.empty());
+    std::promise<void> started, release;
+    auto releaseSignal = release.get_future();
+    auto slow = std::async(std::launch::async, [&] {
+        return cache.Resolve(first, SpirvStage::Fragment, [&] {
+            started.set_value();
+            releaseSignal.wait();
+            return module;
+        });
+    });
+    started.get_future().wait();
+    auto independent = std::async(std::launch::async, [&] {
+        return cache.Resolve(second, SpirvStage::Fragment, Compile);
+    });
+    const bool ready = independent.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+    release.set_value();
+    Check(slow.get() == module && independent.get() == module && ready);
+}
 }
 int main() {
     const auto started = std::chrono::steady_clock::now();
@@ -178,6 +218,27 @@ int main() {
         try { reader.Resolve("source", SpirvStage::Vertex, [] { return std::vector<uint32_t>{0x07230203}; }); }
         catch (const std::runtime_error&) { failed = true; }
         Check(failed && reader.Stats().CompilationFailures == 2);
+        // Paired PICA programs can request the same stage while it is cold.
+        SpirvCache shared;
+        shared.Configure(root.Path / "shared", "compiler");
+        std::barrier startTogether(2);
+        auto resolve = [&] {
+            startTogether.arrive_and_wait();
+            return shared.Resolve("shared vertex", SpirvStage::Vertex, [] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                return module;
+            });
+        };
+        std::vector<uint32_t> otherModule;
+        std::jthread peer([&] { otherModule = resolve(); });
+        const auto mainModule = resolve();
+        peer.join();
+        Check(mainModule == module && otherModule == module);
+        const auto sharedStats = shared.Stats();
+        Check(sharedStats.Requests == 2 && sharedStats.Compilations == 1 &&
+              sharedStats.Writes == 1 && sharedStats.Hits + sharedStats.Coalesced == 1);
+        CheckIndependentCompilations(root.Path / "independent");
+
         // Shared publication with concurrent writers/readers: no partial final file.
         const auto concurrent = root.Path / "concurrent.bin";
         const std::vector<uint8_t> first(65536, 17), second(65536, 29);

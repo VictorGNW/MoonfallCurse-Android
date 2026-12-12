@@ -448,8 +448,9 @@ pub fn prepare_installed_device_pipelines(
         timeout_seconds: if startup_programs { STARTUP_PROGRAMS_TIMEOUT_SECONDS } else { TIMEOUT_SECONDS },
         tool_mode,
     };
-    let outcome =
-        services.prepare_device_pipelines(&job, cancel, &mut *report).and_then(|status| evaluate(status, &job));
+    let status = services.prepare_device_pipelines(&job, cancel, &mut *report);
+    let exit_status = status.as_ref().ok().copied();
+    let outcome = status.and_then(|status| evaluate(status, &job));
     // An optional acceleration step must not make a playable install
     // unusable. Corrupt/missing catalog artifacts fail before launching.
     let mut result = outcome.unwrap_or_else(|error| {
@@ -457,6 +458,22 @@ pub fn prepare_installed_device_pipelines(
         failed.insert("format".into(), json!(FORMAT));
         failed.insert("device_pipeline_prewarm".into(), json!("failed"));
         failed.insert("error".into(), json!(error.message));
+        if let Some(status) = exit_status {
+            failed.insert("helper_exit_status".into(), json!(status));
+            if let Ok(receipt) = load_json_object(&job.report_path()) {
+                if eq_str(get(&receipt, "format"), FORMAT) {
+                    for key in ["total", "prepared", "failed"] {
+                        if let Some(count) = receipt.get(key).and_then(Value::as_u64) {
+                            failed.insert(key.into(), json!(count));
+                        }
+                    }
+                    if let Some(message) = receipt.get("error").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        let message: String = message.chars().take(DIAGNOSTIC_TAIL_BYTES as usize).collect();
+                        failed.insert("helper_error".into(), json!(message));
+                    }
+                }
+            }
+        }
         if let Some(text) = diagnostics(stage.path()) {
             failed.insert("diagnostics".into(), json!(text));
         }

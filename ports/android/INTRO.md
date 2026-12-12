@@ -162,9 +162,8 @@ lock-screen video, interpolated frames, or stale summaries after force-stop.
 ### Android Output Budget
 
 The SDL Activity now bounds the actual `SurfaceHolder` buffer, not just the
-desktop-style logical window request. Default maximum short edge is 720 pixels:
-2340x1080 becomes 1560x720; 1920x1080 becomes 1280x720; narrower outputs preserve
-their own aspect. No upscaling or fixed 16:9 stretching is introduced. Scene FOV
+desktop-style logical window request when a developer cap is set. By default the
+buffer follows the fullscreen surface size supplied by Android. No upscaling or fixed 16:9 stretching is introduced. Scene FOV
 and UI composition remain under the existing renderer contracts. The native
 PICA target policy sizes its targets from this output extent as before.
 
@@ -184,7 +183,7 @@ Optional app-local configuration, read on Activity creation:
 ```
 
 Save it as `TriAevum.android.host.json` beside the launch profile. Zero selects
-native surface resolution; a missing/invalid file uses 720. This is an Android
+native surface resolution, as does a missing or invalid file. This is an Android
 host setting, not an OOT3D asset or canonical shader adjustment.
 
 The first 720p run verified actual 1560x720 buffers through SDL logs and Android

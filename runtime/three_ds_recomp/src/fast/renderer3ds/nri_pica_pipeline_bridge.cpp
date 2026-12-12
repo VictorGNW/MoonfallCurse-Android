@@ -1,4 +1,5 @@
 #include "fast/renderer3ds/nri_pica_pipeline_bridge.h"
+#include "fast/renderer/preparation_host.h"
 #include <chrono>
 
 #ifdef ENABLE_RENDERER3DS_VULKAN
@@ -275,6 +276,7 @@ struct NriPicaPipelineBridge::Impl {
     bool PreferOwnedUploads = false;
     bool PipelineLibrariesEnabled = false;
     bool PipelineLibrariesAvailable = false;
+    bool PreferFastPipelineCompilation = false;
     bool LastDrawUploadsOwned = false;
     uint64_t LastDrawUploadBytes = 0;
     uint32_t DescriptorSetsPerPool = 0;
@@ -392,6 +394,7 @@ bool NriPicaPipelineBridge::Initialize(
     mImpl->PipelineLibrariesEnabled = config.PipelineLibrariesEnabled;
     mImpl->PipelineLibrariesAvailable =
         config.PipelineLibrariesEnabled || config.PipelineLibrariesAvailable;
+    mImpl->PreferFastPipelineCompilation = config.PreferFastPipelineCompilation;
     mImpl->DescriptorSetsPerPool = config.DescriptorSetsPerPool;
     if (mImpl->OwnedDraws) {
         for (auto& frame : mImpl->Frames) {
@@ -449,10 +452,31 @@ std::vector<uint8_t> NriPicaPipelineBridge::GetPipelineCacheData(uint64_t maximu
     if (!Available() || mImpl->PipelineCache == nullptr) return {};
     auto* core = mImpl->Interop->Core();
     uint64_t size = 0;
-    // Enforce the snapshot budget before allocating the driver payload.
-    constexpr uint64_t kImplausibleBytes = 4ULL * kMaximumNriPipelineCacheBytes;
+    const uint64_t limit = maximumBytes == 0
+        ? kMaximumNriPipelineCacheBytes
+        : std::min(maximumBytes, kMaximumNriPipelineCacheBytes);
     if (core->GetPipelineCacheData(*mImpl->PipelineCache, nullptr, size) != nri::Result::SUCCESS ||
-        size == 0 || size > kImplausibleBytes || size > maximumBytes) return {};
+        size == 0) return {};
+    if (size > limit) {
+        std::fprintf(stderr, "TRIAEVUM_NRI_PIPELINE_CACHE_%s result=deferred bytes=%llu limit=%llu\n",
+                     limit < kMaximumNriPipelineCacheBytes ? "FLUSH" : "SNAPSHOT",
+                     static_cast<unsigned long long>(size), static_cast<unsigned long long>(limit));
+        return {};
+    }
+#if defined(__ANDROID__)
+    // Reading the snapshot allocates a copy while the driver still owns its cache.
+    // Keep the memory reserve even when refreshing a large, already warmed cache.
+    constexpr uint64_t largeSnapshot = 128ULL * 1024ULL * 1024ULL;
+    if (size > largeSnapshot) {
+        const auto memory = Renderer::QueryHostMemory();
+        if (!memory.Known ||
+            memory.AvailableBytes < Renderer::PreparationMemoryReserveBytes(memory.TotalBytes) + 2U * size) {
+            std::fprintf(stderr, "TRIAEVUM_NRI_PIPELINE_CACHE_SNAPSHOT result=deferred_memory bytes=%llu\n",
+                         static_cast<unsigned long long>(size));
+            return {};
+        }
+    }
+#endif
     std::vector<uint8_t> data(static_cast<size_t>(size));
     if (core->GetPipelineCacheData(*mImpl->PipelineCache, data.data(), size) != nri::Result::SUCCESS ||
         size == 0 || size > data.size()) return {};
@@ -674,8 +698,11 @@ nri::Pipeline* NriPicaPipelineBridge::CreatePipeline(const NriPicaGraphicsPipeli
     const bool libraries = factory == NriPicaPipelineFactory::Libraries
         ? mImpl->PipelineLibrariesAvailable
         : factory == NriPicaPipelineFactory::Default && mImpl->PipelineLibrariesEnabled;
+    const bool fastCompile = !libraries && mImpl->PreferFastPipelineCompilation;
     if (libraries)
         pipeline.flags = nri::GraphicsPipelineBits::USE_GRAPHICS_PIPELINE_LIBRARY;
+    else if (fastCompile)
+        pipeline.flags = nri::GraphicsPipelineBits::DISABLE_OPTIMIZATION;
     // Reuse driver compilation across layout/raster variants and Reset().
     // Cache failure is non-fatal: the same canonical pipeline remains valid.
     InitializePipelineCache();
@@ -685,9 +712,11 @@ nri::Pipeline* NriPicaPipelineBridge::CreatePipeline(const NriPicaGraphicsPipeli
     auto result = mImpl->Interop->Core()->CreateGraphicsPipeline(
         *mImpl->Interop->Device(), pipeline, owned);
     bool fallback = false;
-    if ((result != nri::Result::SUCCESS || owned == nullptr) && libraries) {
-        // A driver can reject a library part it would compile as a whole
-        // pipeline (AMD Windows, #78/#84): retry once without libraries.
+    const bool retryFastCompile = fastCompile &&
+        (result == nri::Result::FAILURE || result == nri::Result::UNSUPPORTED ||
+         result == nri::Result::INVALID_ARGUMENT);
+    if ((result != nri::Result::SUCCESS || owned == nullptr) && (libraries || retryFastCompile)) {
+        // Retry rejected optional pipeline modes with the standard factory.
         pipeline.flags = nri::GraphicsPipelineBits::NONE;
         owned = nullptr;
         result = mImpl->Interop->Core()->CreateGraphicsPipeline(
@@ -697,11 +726,18 @@ nri::Pipeline* NriPicaPipelineBridge::CreatePipeline(const NriPicaGraphicsPipeli
     const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - start).count();
     TracePipelineCreation(desc, libraries && !fallback, elapsed);
+#if defined(__ANDROID__)
+    if (elapsed >= 50'000'000) {
+        std::fprintf(stderr, "TRIAEVUM_PICA_PIPELINE_SLOW ms=%.1f fast_compile=%u fallback=%u fs=%016llx\n",
+                     static_cast<double>(elapsed) / 1.0e6, unsigned(fastCompile), unsigned(fallback),
+                     static_cast<unsigned long long>(NriPicaTraceProgramHash(desc.FragmentSpirv)));
+    }
+#endif
     const bool created = result == nri::Result::SUCCESS && owned != nullptr;
     std::lock_guard statistics(mImpl->StatisticsMutex);
     ++mImpl->Statistics.CreationAttempts;
     mImpl->Statistics.CreationNanoseconds += elapsed;
-    mImpl->Statistics.LibraryFallbacks += fallback && created ? 1U : 0U;
+    mImpl->Statistics.LibraryFallbacks += libraries && fallback && created ? 1U : 0U;
     if (fallback || !created) {
         // Always reported, for the first few: which program the driver refused.
         if (const auto reported = ++mImpl->Statistics.CreationFailures; reported <= 16U)
@@ -1266,17 +1302,6 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
         static_cast<uint32_t>(
             desc.RootConstants.size() * sizeof(float))};
     core->CmdSetRootConstants(*command, root);
-    for (const auto& binding : desc.VertexBindings) {
-        if (binding.Size == 0U || binding.Stride == 0U ||
-            binding.Offset > desc.VertexBufferSize ||
-            binding.Size >
-                desc.VertexBufferSize - binding.Offset)
-            return false;
-        const nri::VertexBufferDesc vertex{
-            vertexBuffer, binding.Offset, binding.Stride};
-        core->CmdSetVertexBuffers(
-            *command, binding.Binding, &vertex, 1);
-    }
     const nri::Viewport viewport{
         desc.Viewport.x, desc.Viewport.y,
         desc.Viewport.width, desc.Viewport.height,
@@ -1313,6 +1338,38 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
         core->CmdSetStencilReference(
             *command, desc.StencilReference,
             desc.StencilReference);
+    }
+    if (desc.NativeGeometry) {
+        const NativeWorldGeometry mesh{desc.VertexBindings, desc.VertexBufferSize,
+                                       desc.IndexOffset, desc.VertexOrIndexCount,
+                                       desc.BaseVertex, desc.Indexed};
+        if (mesh.CanEncode()) {
+            // All material, viewport and target state is already bound.
+            // Emit precisely one draw using the live upload arena.
+            std::array<nri::VertexBufferDesc, 16> streams;
+            for (const auto& stream : mesh.Streams)
+                streams[stream.Binding] = {vertexBuffer, stream.Offset, stream.Stride};
+            core->CmdSetVertexBuffers(*command, 0, streams.data(), static_cast<uint32_t>(mesh.Streams.size()));
+            if (mesh.Indexed) {
+                core->CmdSetIndexBuffer(*command, *vertexBuffer, mesh.IndexOffset, nri::IndexType::UINT16);
+                core->CmdDrawIndexed(*command, {mesh.Count, 1U, 0U, mesh.BaseVertex, 0U});
+            } else {
+                core->CmdDraw(*command, {mesh.Count, 1U, 0U, 0U});
+            }
+            static const bool reported = [] {
+                std::fprintf(stderr, "TRIAEVUM_HNR native_world=active\n");
+                return true;
+            }();
+            (void)reported;
+            return true;
+        }
+    }
+    for (const auto& binding : desc.VertexBindings) {
+        if (!binding.Size || !binding.Stride || binding.Offset > desc.VertexBufferSize ||
+            binding.Size > desc.VertexBufferSize - binding.Offset)
+            return false;
+        const nri::VertexBufferDesc vertex{vertexBuffer, binding.Offset, binding.Stride};
+        core->CmdSetVertexBuffers(*command, binding.Binding, &vertex, 1);
     }
     if (desc.Indexed) {
         const uint64_t indexBytes =

@@ -2778,9 +2778,16 @@ TEST(Oot3dPresentationPacing,
 
     const auto interpolated3x = ResolvePresentationPacingPolicy(FrameRateMode::Interpolated3x);
     EXPECT_TRUE(interpolated3x.Enabled);
+#if defined(__ANDROID__)
+    EXPECT_EQ(interpolated3x.TargetRateHz, 60U);
+    EXPECT_EQ(interpolated3x.Composition.Interpolation, NativeVisualInterpolationMode::Fixed2x);
+    EXPECT_EQ(interpolated3x.Composition.FixedSampleMultiplier, 2U);
+    EXPECT_EQ(kAndroidFrameRateModes[AndroidFrameRateChoice(FrameRateMode::Uncapped)], FrameRateMode::Uncapped);
+#else
     EXPECT_EQ(interpolated3x.TargetRateHz, 90U);
     EXPECT_EQ(interpolated3x.Composition.Interpolation, NativeVisualInterpolationMode::Fixed3x);
     EXPECT_EQ(interpolated3x.Composition.FixedSampleMultiplier, 3U);
+#endif
 
     const auto uncapped =
         ResolvePresentationPacingPolicy(FrameRateMode::Uncapped);
@@ -2791,7 +2798,11 @@ TEST(Oot3dPresentationPacing,
 
     EXPECT_FALSE(PresentationPacingPolicyChanged(original, original));
     EXPECT_TRUE(PresentationPacingPolicyChanged(original, interpolated2x));
+#if defined(__ANDROID__)
+    EXPECT_FALSE(PresentationPacingPolicyChanged(interpolated2x, interpolated3x));
+#else
     EXPECT_TRUE(PresentationPacingPolicyChanged(interpolated2x, interpolated3x));
+#endif
     EXPECT_TRUE(PresentationPacingPolicyChanged(interpolated3x, uncapped));
 
     const auto x2Sample = BuildNativeFrameTemporalSample(interpolated2x.Composition,
@@ -2801,12 +2812,14 @@ TEST(Oot3dPresentationPacing,
     EXPECT_EQ(x2Sample.SampleOrdinal, 1U);
     EXPECT_FLOAT_EQ(x2Sample.SampleDeltaSeconds, 1.0F / 60.0F);
 
+#if !defined(__ANDROID__)
     const auto x3Sample = BuildNativeFrameTemporalSample(
         interpolated3x.Composition, NativeFrameTemporalSampleKind::Transition, 11U, 12U, 2U, 2.0F / 3.0F);
     EXPECT_TRUE(x3Sample.Available());
     EXPECT_TRUE(x3Sample.Synthetic);
     EXPECT_EQ(x3Sample.SampleOrdinal, 2U);
     EXPECT_FLOAT_EQ(x3Sample.SampleDeltaSeconds, 1.0F / 90.0F);
+#endif
 }
 
 TEST(Oot3dRenderResolution,
@@ -5097,6 +5110,9 @@ TEST(Oot3dPicaNriDisplayCopy, RejectsInvalidOrAliasedCopies) {
     desc.Plan.DestinationWidth = 400U;
     desc.Plan.DestinationHeight = 240U;
     EXPECT_TRUE(Fast::Extension::ValidateNriPicaDisplayCopyDesc(desc));
+    EXPECT_FALSE(desc.UsesExactTransfer());
+    desc.AllowExactTransfer = true;
+    EXPECT_TRUE(desc.UsesExactTransfer());
     desc.DestinationColorAttachment = true;
     EXPECT_FALSE(Fast::Extension::ValidateNriPicaDisplayCopyDesc(desc));
     desc.DestinationInitialized = true;
@@ -5105,6 +5121,7 @@ TEST(Oot3dPicaNriDisplayCopy, RejectsInvalidOrAliasedCopies) {
     desc.Plan.HorizontalSamples = 2U;
     EXPECT_FALSE(Fast::Extension::ValidateNriPicaDisplayCopyDesc(desc));
     desc.DestinationColorAttachment = false;
+    EXPECT_FALSE(desc.UsesExactTransfer());
     EXPECT_TRUE(Fast::Extension::ValidateNriPicaDisplayCopyDesc(desc));
     desc.DestinationImage = desc.SourceImage;
     EXPECT_FALSE(Fast::Extension::ValidateNriPicaDisplayCopyDesc(desc));
@@ -7400,29 +7417,34 @@ TEST(Oot3dVulkanAdapter, ExplicitSelectionIsStrictAndDeterministic) {
     EXPECT_NE(missing.Reason.find("not enumerated"), std::string::npos);
 }
 
-// A driver below Vulkan 1.2 is never selected (the renderer would fail at its
-// first render pass), and the refusal names the device, its version and the
-// remedy instead of a missing entry point.
-TEST(Oot3dVulkanAdapter, RequiresVulkan12AndExplainsAnOutdatedDriver) {
+TEST(Oot3dVulkanAdapter, PrefersModernAndAppliesThePlatformMinimum) {
     using namespace Fast::Extension;
     const std::vector<VulkanAdapterCandidate> candidates = {
-        { 0U, "old integrated", VulkanAdapterClass::Integrated, 16384U, true, true, true, true, true, 1U, 1U },
-        { 1U, "current discrete", VulkanAdapterClass::Discrete, 8192U, true, true, true, true, true, 1U, 3U },
+        { 0U, "Vulkan 1.1 adapter", VulkanAdapterClass::Discrete, 16384U, true, true, true, true, true, 1U, 1U },
+        { 1U, "Vulkan 1.3 adapter", VulkanAdapterClass::Integrated, 8192U, true, true, true, true, true, 1U, 3U },
+        { 2U, "Vulkan 1.0 adapter", VulkanAdapterClass::Integrated, 8192U, true, true, true, true, true, 1U, 0U },
     };
-    const auto selected = SelectVulkanAdapter(candidates);
-    ASSERT_TRUE(selected.CandidatePosition.has_value());
-    EXPECT_EQ(*selected.CandidatePosition, 1U);
+    EXPECT_EQ(SelectVulkanAdapter(candidates).CandidatePosition, 1U);
 
-    const std::vector<VulkanAdapterCandidate> outdated(candidates.begin(), candidates.begin() + 1);
-    const auto refused = SelectVulkanAdapter(outdated);
+    const std::vector<VulkanAdapterCandidate> compatibility{candidates.front()};
+#if defined(__ANDROID__)
+    EXPECT_EQ(SelectVulkanAdapter(compatibility).CandidatePosition, 0U);
+    EXPECT_EQ(SelectVulkanAdapter(candidates, 0U).CandidatePosition, 0U);
+#else
+    const auto unsupported = SelectVulkanAdapter(compatibility);
+    EXPECT_FALSE(unsupported.CandidatePosition.has_value());
+    EXPECT_NE(unsupported.Reason.find("Vulkan 1.2 or newer"), std::string::npos);
+#endif
+
+    const auto refused = SelectVulkanAdapter(candidates, 2U);
     EXPECT_FALSE(refused.CandidatePosition.has_value());
-    EXPECT_NE(refused.Reason.find("old integrated"), std::string::npos);
-    EXPECT_NE(refused.Reason.find("Vulkan 1.1"), std::string::npos);
+    EXPECT_NE(refused.Reason.find("Vulkan 1.0 adapter"), std::string::npos);
+#if defined(__ANDROID__)
+    EXPECT_NE(refused.Reason.find("Vulkan 1.1 or newer"), std::string::npos);
+    EXPECT_NE(refused.Reason.find("check for an Android system update"), std::string::npos);
+#else
     EXPECT_NE(refused.Reason.find("update the graphics driver"), std::string::npos);
-
-    const auto explicitRefusal = SelectVulkanAdapter(outdated, 0U);
-    EXPECT_FALSE(explicitRefusal.CandidatePosition.has_value());
-    EXPECT_NE(explicitRefusal.Reason.find("Vulkan 1.2 or newer"), std::string::npos);
+#endif
 }
 
 TEST(Oot3dTexturePreviewArtifact,

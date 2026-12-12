@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace Fast::Extension {
 
@@ -38,6 +39,15 @@ struct TitleSceneViewSubmission {
     uint64_t WorldIdentity = 0;
 };
 
+#if defined(__ANDROID__)
+struct PerformanceHudSample {
+    float Fps = 0.0F;
+    float AverageFps = 0.0F;
+    float MinimumFps = 0.0F;
+    float GpuMilliseconds = -1.0F;
+};
+#endif
+
 // Optional renderer hooks owned by the OOT3D title adapter. Other Nintendo
 // 3DS games provide their own adapter while sharing the PICA backend contract.
 class TitleRenderBackend {
@@ -61,12 +71,17 @@ class TitleRenderBackend {
     // another thread holds them there; the next frame begun on the owning
     // thread applies them.
     virtual void SetPresentationSettingsHeld(bool) {}
+    virtual void SetMenuBackdropVisible(bool) {}
     virtual bool PublishSceneView(const TitleSceneViewSubmission&) {
         return false;
     }
     virtual bool ResetTitleState(std::string* = nullptr) {
         return true;
     }
+#if defined(__ANDROID__)
+    [[nodiscard]] virtual PerformanceHudSample ReadPerformanceHud() const { return {}; }
+    [[nodiscard]] virtual std::string_view PerformanceHudGpuInfo() const { return {}; }
+#endif
 };
 
 } // namespace Fast::Extension

@@ -271,6 +271,16 @@ private:
   void InstallProductCrashDiagnostics();
   // One iteration of the frame loop; false when the frame closed the window.
   bool RunFrame();
+#if defined(__ANDROID__)
+  void DrawPerformanceHud(bool complete);
+  std::chrono::steady_clock::time_point performanceHudNextUpdate{};
+  std::array<char, 24> performanceHudFps{};
+  std::array<char, 100> performanceHudDetails{};
+  std::array<char, 256> performanceHudGpu{};
+  std::array<char, 118> performanceHudCpu{};
+  std::chrono::steady_clock::time_point performanceHudCpuSample{};
+  double performanceHudProcessCpuSeconds = 0.0;
+#endif
   // The phases of one guest refresh inside RunFrame() (oot3d_native_a32_window_frame.cpp).
   bool SampleGuestRefreshInput(
       const uint32_t &guestRefreshIndex,
@@ -286,7 +296,7 @@ private:
   // With the button labels on: the native letters the draws just drained
   // show (staff notes, Items labels, A ring), kept for their frame.
   void RecordNativeButtonLabels();
-  void PresentVisualFrame(const double &presentationElapsedSeconds, const float &visualInterpolationAlpha);
+  void PresentVisualFrame(const double &presentationElapsedSeconds, const float &visualInterpolationAlpha, bool guestHeld);
   void Finish();
   // The setup's former lambdas.
   void ApplyTopScreenConfigSnapshot();
@@ -564,6 +574,10 @@ private:
   NativeA32SavestateStats savestateStats;
   std::optional<Oot3dNativeGame::NativePresentationScheduler> presentationSchedulerStorage;
   Oot3dNativeGame::NativeVisualSampleCadence visualSampleCadence;
+#if defined(__ANDROID__)
+  Oot3dNativeGame::NativeInterpolationBudget visualInterpolationBudget;
+  float lastFixedVisualSampleAlpha = -1.0F;
+#endif
   Oot3dNativeGame::Oot3dPicaPresentationScheduler picaPresentationScheduler;
   Oot3dNativeGame::Oot3dPicaVisualContinuityTracker visualContinuityTracker;
   Oot3dNativeGame::Oot3dPicaPreparedVisualTransition preparedVisualTransition;
@@ -664,6 +678,9 @@ private:
   // admitted refresh frames it paced and how many missed their deadline.
   Oot3dNativeGame::NativeInputAdmissionController inputAdmission;
   bool inputAdmissionLateSampling = true;
+#if defined(__ANDROID__)
+  bool inputAdmissionFollowsFrameGeneration = false;
+#endif
   std::atomic<uint64_t> admittedRefreshFramesPaced{0};
   std::atomic<uint64_t> admittedRefreshFramesLate{0};
   uint64_t admittedRefreshFramesPacedSeen = 0;
@@ -680,6 +697,11 @@ private:
   bool mainPerformanceHintTried = false;
   Oot3dNativeGame::NativePerformanceHintSession workerPerformanceHint;
   bool workerPerformanceHintTried = false;
+#if defined(__ANDROID__)
+  uint32_t androidPresentationRate = ~0U;
+  bool androidMenuBackdropVisible = false;
+  bool renderFrameBeganOnWorker = false;
+#endif
   std::chrono::steady_clock::time_point workerFrameAcquireEnd{};
   Fast::Fast3dGui *fast3dGui{};
   std::optional<GuiRendererRoutingReset> guiRendererRoutingReset;

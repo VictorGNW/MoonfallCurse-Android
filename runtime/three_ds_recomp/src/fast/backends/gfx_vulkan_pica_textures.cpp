@@ -2,6 +2,7 @@
 #ifdef ENABLE_OOT3D_VULKAN
 #include "gfx_vulkan_pica_internal.h"
 #include "fast/extension/grass_gpu_memory.h"
+#include "oot3d/renderer/azahar_texture_pack.h"
 #include <chrono>
 
 namespace Fast {
@@ -181,6 +182,11 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
         key.MinMipLevel = texture.MinMipLevel;
         key.MaxMipLevel = texture.MaxMipLevel;
         const bool shadow2d = texture.NativeType == 2U;
+#if defined(__ANDROID__)
+        // Keep nearest base-only UI textures and GPU-produced copies on their guest sampling path.
+        key.EnhancedFiltering = mTextureMipLimit == 4U && !shadow2d && texture.CopyReferences.empty() &&
+            (texture.MinLinear || texture.MaxMipLevel > 0U);
+#endif
         if (shadow2d && !texture.CopyReferences.empty()) {
             throw std::runtime_error(
                 "GPU-produced PICA copies require an RGBA sampler, not a packed shadow sampler");
@@ -367,7 +373,7 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                 VkFormat format, uint64_t replacementHash,
                 bool replacement, bool* insertedResult = nullptr,
                 uint64_t replacementPixelHash = 0U,
-                std::span<const uint8_t> lowerLevels = {}) {
+                std::span<const uint8_t> lowerLevels = {}, bool bcnSource = false) {
                 auto [inserted, wasInserted] =
                     mNativePicaTextures.emplace(
                         textureKey, TextureRecord{});
@@ -404,10 +410,22 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                     record.SamplerState.MinMipLevel = 0U;
                     record.SamplerState.MaxMipLevel = static_cast<uint8_t>(mipLevels - 1U);
                 }
+                record.EnhancedFiltering = textureKey.EnhancedFiltering;
+                if (record.EnhancedFiltering) {
+                    record.SamplerState.MinFilter = NativePicaMinFilter(true, true, mipLevels);
+                    record.SamplerState.MinMipLevel = 0U;
+                    record.SamplerState.MaxMipLevel = static_cast<uint8_t>(mipLevels - 1U);
+                }
                 record.CustomReplacementHash = replacementHash;
                 record.CustomReplacementPixelHash = replacementPixelHash;
                 record.CustomReplacementApplied = replacement;
                 record.CustomReplacementReady = replacement;
+#ifdef __ANDROID__
+                if (bcnSource && TryUploadBcnAsAstc(record, pixels, lowerLevels, width, height, mipLevels, format))
+                    return &record;
+#else
+                (void)bcnSource;
+#endif
                 CreateNativePicaTextureImage(
                     record, pixels, width, height, mipLevels, format,
                     /*storageView=*/false, lowerLevels);
@@ -518,10 +536,10 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                         picture.Width,
                         picture.Height,
                         picture.MipsRgba8 != nullptr ? picture.MipLevels : 1U,
-                        VK_FORMAT_R8G8B8A8_UNORM,
+                        picture.Srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM,
                         resolved.NativeHash, true, &inserted, picture.PixelContentHash,
                         picture.MipsRgba8 != nullptr ? std::span<const uint8_t>(*picture.MipsRgba8)
-                                                     : std::span<const uint8_t>{});
+                                                     : std::span<const uint8_t>{}, picture.BcnSource);
                     if (inserted) {
                         mCustomTextureUploadBytesThisFrame +=
                             replacementBytes;
@@ -699,11 +717,11 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                         picture.Width,
                         picture.Height,
                         picture.MipsRgba8 != nullptr ? picture.MipLevels : 1U,
-                        VK_FORMAT_R8G8B8A8_UNORM,
+                        picture.Srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM,
                         replacementResult.NativeHash, true,
                         &inserted, picture.PixelContentHash,
                         picture.MipsRgba8 != nullptr ? std::span<const uint8_t>(*picture.MipsRgba8)
-                                                     : std::span<const uint8_t>{});
+                                                     : std::span<const uint8_t>{}, picture.BcnSource);
                     if (inserted) {
                         mCustomTextureUploadBytesThisFrame +=
                             replacementBytes;
@@ -711,6 +729,17 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                     return promoted;
                 }
             }
+        }
+        if (key.EnhancedFiltering && mipLevels < 4U) {
+            const uint32_t lastMip = mipLevels - 1U;
+            const uint32_t width = std::max(1U, uploadWidth >> lastMip);
+            const uint32_t height = std::max(1U, uploadHeight >> lastMip);
+            const size_t bytes = static_cast<size_t>(width) * height * 4U;
+            uint32_t generatedLevels = 1U;
+            const auto missingMips = ::Oot3d::Renderer::BuildAzaharReplacementMipChain(
+                std::span<const uint8_t>(pixels).last(bytes), width, height, generatedLevels, 4U - lastMip);
+            pixels.insert(pixels.end(), missingMips.begin(), missingMips.end());
+            mipLevels += generatedLevels - 1U;
         }
         TextureRecord* record = createTexture(
             key, pixels, uploadWidth, uploadHeight, mipLevels, imageFormat,

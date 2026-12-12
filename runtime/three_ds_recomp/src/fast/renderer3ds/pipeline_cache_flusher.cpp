@@ -29,18 +29,24 @@ void PipelineCacheFlusher::Start(std::filesystem::path path, VulkanPipelineCache
     {
         std::lock_guard lock(mMutex);
         mStopping = false;
-        mStatistics = {};
-        mCreatedTotal = 0;
+        mCreatedTotal.store(0, std::memory_order_relaxed);
         mFlushedTotal = 0;
+        mStatistics = {};
         mLastFlush = std::chrono::steady_clock::now();
     }
     mThread = std::thread([this] { Worker(); });
 }
 
 void PipelineCacheFlusher::Notice(uint64_t createdTotal) {
-    // Worker polls once per second. Notifications for every pipeline only
-    // woke the thread to recheck the stop predicate.
-    mCreatedTotal.store(createdTotal);
+    // Notice is called every frame. Only take the wait mutex on a change,
+    // so the worker cannot miss a notification while it goes to sleep.
+    if (mCreatedTotal.load(std::memory_order_relaxed) >= createdTotal) return;
+    {
+        std::lock_guard lock(mMutex);
+        if (mStopping || mCreatedTotal.load(std::memory_order_relaxed) >= createdTotal) return;
+        mCreatedTotal.store(createdTotal, std::memory_order_relaxed);
+    }
+    mWake.notify_one();
 }
 
 void PipelineCacheFlusher::Stop() {
@@ -60,26 +66,28 @@ PipelineCacheFlusher::Statistics PipelineCacheFlusher::Stats() const {
 
 void PipelineCacheFlusher::Worker() {
     Renderer::LowerPreparationThreadPriority();
+    using Clock = std::chrono::steady_clock;
+    const auto interval = std::chrono::ceil<Clock::duration>(
+        std::chrono::duration<double>(mPolicy.MinimumIntervalSeconds));
+    const auto hasNewPipelines = [this] {
+        const uint64_t created = mCreatedTotal.load(std::memory_order_relaxed);
+        const uint64_t delta = created - mFlushedTotal;
+        return delta > 0 && delta >= mPolicy.MinimumNewPipelines;
+    };
+    std::unique_lock lock(mMutex);
     bool retry = false;
     for (;;) {
-        uint64_t created = 0;
-        {
-            std::unique_lock lock(mMutex);
-            // The interval may elapse without a new creation; poll each second.
-            mWake.wait_for(lock, std::chrono::seconds(1), [this] { return mStopping; });
-            if (mStopping) return;
-            created = mCreatedTotal.load();
-            const double elapsed =
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - mLastFlush).count();
-            if (created <= mFlushedTotal ||
-                !PipelineCacheFlushDue(created - mFlushedTotal, elapsed, mPolicy)) continue;
-        }
+        // No timer is needed while the cache is warm and nobody creates pipelines.
+        mWake.wait(lock, [&] { return mStopping || retry || hasNewPipelines(); });
+        if (mStopping) return;
+        if (mWake.wait_until(lock, mLastFlush + interval, [this] { return mStopping; })) return;
+        if (!retry && !hasNewPipelines()) continue;
+        const uint64_t created = mCreatedTotal.load(std::memory_order_relaxed);
+        lock.unlock();
         const bool stored = FlushOnce(created);
-        std::lock_guard lock(mMutex);
-        mLastFlush = std::chrono::steady_clock::now();
-        // A size query can race new pipeline creation. Give a transient
-        // failure one more interval, even if no subsequent Notice arrives.
-        // Do not poll a permanently full cache or disk on every interval.
+        lock.lock();
+        mLastFlush = Clock::now();
+        // A transient snapshot or storage failure gets one more interval.
         if (stored || retry) {
             mFlushedTotal = created;
             retry = false;
@@ -90,12 +98,15 @@ void PipelineCacheFlusher::Worker() {
 }
 
 bool PipelineCacheFlusher::FlushOnce(uint64_t created) {
+    const auto snapshotStarted = std::chrono::steady_clock::now();
     std::vector<uint8_t> data;
     try {
         data = mSnapshot();
     } catch (const std::exception& exception) {
-        std::lock_guard lock(mMutex);
-        ++mStatistics.Failures;
+        {
+            std::lock_guard lock(mMutex);
+            ++mStatistics.Failures;
+        }
         std::fprintf(stderr, "TRIAEVUM_NRI_PIPELINE_CACHE_FLUSH result=failed created=%llu error=%s\n",
                      static_cast<unsigned long long>(created), exception.what());
         return false;
@@ -105,16 +116,27 @@ bool PipelineCacheFlusher::FlushOnce(uint64_t created) {
         ++mStatistics.Skipped;
         return false;
     }
+    const auto storeStarted = std::chrono::steady_clock::now();
     std::string error;
     const bool stored = StorePipelineCacheData(mPath, mIdentity, data, &error, mMaximumBytes);
-    std::lock_guard lock(mMutex);
+    const auto storedAt = std::chrono::steady_clock::now();
+    using Milliseconds = std::chrono::duration<double, std::milli>;
+    {
+        std::lock_guard lock(mMutex);
+        if (stored) {
+            ++mStatistics.Flushes;
+            mStatistics.FlushedBytes += data.size();
+        } else {
+            ++mStatistics.Failures;
+        }
+    }
     if (stored) {
-        ++mStatistics.Flushes;
-        mStatistics.FlushedBytes += data.size();
-        std::fprintf(stderr, "TRIAEVUM_NRI_PIPELINE_CACHE_FLUSH result=stored bytes=%zu created=%llu\n",
-                     data.size(), static_cast<unsigned long long>(created));
+        std::fprintf(stderr,
+                     "TRIAEVUM_NRI_PIPELINE_CACHE_FLUSH result=stored bytes=%zu created=%llu snapshot_ms=%.1f store_ms=%.1f\n",
+                     data.size(), static_cast<unsigned long long>(created),
+                     Milliseconds(storeStarted - snapshotStarted).count(),
+                     Milliseconds(storedAt - storeStarted).count());
     } else {
-        ++mStatistics.Failures;
         std::fprintf(stderr, "TRIAEVUM_NRI_PIPELINE_CACHE_FLUSH result=failed bytes=%zu created=%llu error=%s\n",
                      data.size(), static_cast<unsigned long long>(created), error.c_str());
     }

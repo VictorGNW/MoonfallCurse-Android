@@ -12,6 +12,7 @@ enum class ForgeJob(val code: String) {
     HD_IMPORT("ui_pack_import"),
     /** Apply the stored HD pack (and the other enhancement choices) from the kept ROM data (UX plan WP-07). */
     APPLY_ENHANCEMENTS("apply_enhancements"),
+    APPLY_ROMFS("apply_romfs"),
     ;
 
     /** A job that changes only the stored HD pack, never the installed game. */
@@ -92,7 +93,7 @@ object InstallerPlanner {
                     return InstallerPlan(StateCard.INTERRUPTED_NOTHING, retry, play = status.canPlay, select = true)
                 else -> {}
             }
-            ForgeJob.REFRESH, ForgeJob.REPAIR, ForgeJob.APPLY_ENHANCEMENTS -> if (status.state == State.UPDATE_AVAILABLE) {
+            ForgeJob.REFRESH, ForgeJob.REPAIR, ForgeJob.APPLY_ENHANCEMENTS, ForgeJob.APPLY_ROMFS -> if (status.state == State.UPDATE_AVAILABLE) {
                 return InstallerPlan(StateCard.INTERRUPTED_UPDATE, StateAction.UPDATE, select = true)
             }
             // An interrupted HD pack job left the installation as it was; a partial file never counts as the pack.

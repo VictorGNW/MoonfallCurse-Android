@@ -101,12 +101,14 @@
 #include "fast/extension/temporal_history_manager.h"
 #include "fast/extension/temporal_aa_pass.h"
 #include "fast/extension/temporal_jitter.h"
+#include "fast/renderer3ds/pica_vulkan11_render_pass.h"
 #include <source_location>
 #include <vulkan/vulkan.h>
 #include <imgui.h>
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <compare>
 #include <condition_variable>
 #include <cstdint>
@@ -167,6 +169,10 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
   public:
     explicit GfxRenderingAPIVulkan(GfxWindowBackendSDL2* windowBackend);
     ~GfxRenderingAPIVulkan() override;
+#if defined(__ANDROID__)
+    [[nodiscard]] Extension::PerformanceHudSample ReadPerformanceHud() const override;
+    [[nodiscard]] std::string_view PerformanceHudGpuInfo() const override { return mHudGpuInfo; }
+#endif
     void PrepareNativePicaPrograms(std::span<const Renderer3ds::PicaVertexArtifact> vertices) override;
     [[nodiscard]] bool UsesAlwaysAvailablePrograms() const override;
     void SetFrameReproducibleProgramSelection(bool reproducible) override {
@@ -213,6 +219,10 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     bool PublishPicaCompositionSequence(
         const ::Fast::Renderer3ds::PicaCompositionSequenceView& sequence,
         std::string* error = nullptr) override;
+    bool SubmitOpaqueWorld(const GfxNativePicaDrawView& draw, std::string* error) override;
+private:
+    bool RecordWorldDraw(const GfxNativePicaDrawView& draw, std::string* error, bool nativeGeometry);
+public:
     bool SubmitPicaDraw(const GfxNativePicaDrawView& draw,
                         std::string* error = nullptr) override;
     [[nodiscard]] bool WantsPicaSequenceDrawPreparation(
@@ -294,6 +304,8 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     bool SubmitPicaMemoryFill(
         const GfxNativePicaMemoryFillView& fill,
         std::string* error = nullptr) override;
+    bool SubmitPicaMemoryFillPair(const GfxNativePicaMemoryFillView& first,
+                                 const GfxNativePicaMemoryFillView& second, std::string* error) override;
     bool CapturePicaTextureCache(
         std::vector<GfxNativePicaTextureCacheEntrySnapshot>& snapshots,
         std::string* error = nullptr) override;
@@ -327,6 +339,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     void SetPresentationSettingsHeld(bool held) override {
         mPresentationSettingsHeld = held;
     }
+    void SetMenuBackdropVisible(bool visible) override { mMenuBackdropVisible = visible; }
     bool PublishSceneView(
         const Extension::TitleSceneViewSubmission& view) override;
     bool ResetTitleState(std::string* error = nullptr) override;
@@ -411,6 +424,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
         GfxNativeSamplerState SamplerState{};
         GfxNativeSamplerState AppliedSamplerState{};
         bool SamplerStateApplied = false;
+        bool EnhancedFiltering = false;
         bool NriOwnedImage = false;
         // Ownership is explicit, never inferred from ImageLayout: the image is
         // another owner's (a live Shadow2D render target, or an immutable raw
@@ -511,10 +525,15 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
         std::map<TextureDescriptorKey, VkDescriptorSet> TextureDescriptorSets;
         std::vector<uint64_t> NativePicaCompletionIds;
         std::vector<TextureRecord> RetiredTextures;
+        std::vector<VkImage> RetiredPicaCompositionCanvases;
         std::vector<BufferAllocation> RetiredUniformBuffers;
         // Vertex arenas replaced mid-frame by EnsureFrameVertexCapacity;
         // recorded draws still read them until the frame's fence completes.
         std::vector<BufferAllocation> RetiredVertexBuffers;
+#ifdef __ANDROID__
+        VkDescriptorPool AstcDescriptorPool = VK_NULL_HANDLE;
+        std::vector<BufferAllocation> RetiredAstcBuffers;
+#endif
     };
 
     struct CachedVertexBuffer {
@@ -663,6 +682,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
         uint8_t MinMipLevel = 0;
         uint8_t MaxMipLevel = 0;
         bool CustomReplacement = false;
+        bool EnhancedFiltering = false;
 
         auto operator<=>(const NativePicaTextureKey&) const = default;
     };
@@ -923,6 +943,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     void ReleaseRetiredNativePicaGeometryBuffers(uint32_t frameIndex);
     void CreateNativePicaScanoutPipeline();
     void CreateNativePicaRenderPass();
+    void DestroyNativePicaRenderPasses();
     void ApplyNativePicaSampleCount(VkSampleCountFlagBits sampleCount);
     NativePicaRenderTarget& GetOrCreateNativePicaRenderTarget(
         const GfxNativePicaDrawView& draw,
@@ -989,7 +1010,9 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
         VkImage image, uint32_t width, uint32_t height,
         std::span<const float> depthValues,
         std::span<const uint8_t> stencilValues);
-    void BeginNativePicaRenderPass(NativePicaRenderTarget& target);
+    // Returns whether this call applied the supplied full fill as a load op.
+    bool BeginNativePicaRenderPass(NativePicaRenderTarget& target,
+        const Extension::PicaAttachmentLoadClear* clear = nullptr);
     // The caller is recorded for the split diagnostic (TRIAEVUM_GPU_TIMELINE).
     void EndNativePicaRenderPass(std::source_location where = std::source_location::current());
     // The output extent the top-screen target is resolved against: the
@@ -1030,7 +1053,9 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     }
     void ResetNativePicaRenderTargets(bool preserveDisplayImages = false);
     void ForgetNativePicaEffectNriTextures();
-    void ApplyPendingNativePicaMemoryFills(NativePicaRenderTarget& target);
+    void ApplyPendingNativePicaMemoryFills(NativePicaRenderTarget& target, bool pair = false);
+    static std::pair<bool, bool> NativePicaFillCoverage(const NativePicaRenderTarget& target,
+                                                       const GfxNativePicaMemoryFillView& fill);
     // Paints the bars around a fitted full-screen picture black, in the open
     // native render scope, before the picture is drawn.
     void PaintNativePicaPictureBars(const Renderer3ds::PicaCanvasSurround& bars);
@@ -1060,7 +1085,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     void DestroyTexture(TextureRecord& texture);
     void DestroyBuffer(BufferAllocation& buffer);
     void RecreateSwapchain();
-    bool SwapchainSurfaceChanged() const;
+    bool SwapchainSurfaceChanged();
 #if defined(__ANDROID__)
     // Android surface loss (gfx_vulkan_android_surface.cpp): the Activity's
     // window goes away in the background and comes back as a new one. A lost
@@ -1172,6 +1197,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
         bool Parsed = false;
         uint32_t Frame = UINT32_MAX;
         uint32_t Switches = 0;
+        bool OpaqueRaster = false;
         bool Control = false;
         bool Done = false;
         bool Pending = false;
@@ -1277,6 +1303,14 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
                                       uint32_t mipLevels, VkFormat format,
                                       bool storageView = false,
                                       std::span<const uint8_t> lowerLevels = {});
+#ifdef __ANDROID__
+    bool TryUploadBcnAsAstc(TextureRecord& texture, std::span<const uint8_t> pixels,
+                           std::span<const uint8_t> lowerLevels, uint32_t width,
+                           uint32_t height, uint32_t mipLevels, VkFormat rgbaFormat);
+    bool CreateBcnAstcPipeline();
+    void DestroyBcnAstcPipeline();
+    void ResetBcnAstcFrame(FrameResources& frame, bool shutdown);
+#endif
     void UploadNativePicaTextureRows(TextureRecord& texture,
                                     std::span<const uint8_t> pixels,
                                     uint32_t width, uint32_t height,
@@ -1333,6 +1367,8 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     VkInstance mInstance = VK_NULL_HANDLE;
     VkSurfaceKHR mSurface = VK_NULL_HANDLE;
     VkPhysicalDevice mPhysicalDevice = VK_NULL_HANDLE;
+    uint32_t mVulkanInstanceApiVersion = VK_API_VERSION_1_2;
+    bool mVulkan11Compatibility = false;
     VkDevice mDevice = VK_NULL_HANDLE;
     VkPipelineCache mPipelineCache = VK_NULL_HANDLE;
     uint32_t mGraphicsQueueFamily = 0;
@@ -1379,6 +1415,17 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     void StoreDlssFeatureRecord();
     NativePicaPreparationCounters mNativePicaPreparationCounters;
     bool mNativePicaPreparationSummaryLogged = false;
+#ifdef __ANDROID__
+    bool mBcnAstcEnabled = false;
+    bool mBcnAstcSrgbSupported = false;
+    bool mBcnAstcPipelineAttempted = false;
+    bool mBcnAstcUploadFailureLogged = false;
+    VkDeviceSize mBcnAstcBufferAlignment = 0;
+    VkDeviceSize mBcnAstcMaxBufferRange = 0;
+    VkPipeline mBcnAstcPipeline = VK_NULL_HANDLE;
+    VkPipelineLayout mBcnAstcPipelineLayout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout mBcnAstcSetLayout = VK_NULL_HANDLE;
+#endif
     bool mNisVulkanFeaturesEnabled = false;
     bool mFsrVulkanFeaturesEnabled = false;
     bool mD3d12InteropExtensionsEnabled = false;
@@ -1388,6 +1435,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     std::string mNgxVulkanUnavailableReason;
     VkSwapchainKHR mSwapchain = VK_NULL_HANDLE;
     VkFormat mSwapchainFormat = VK_FORMAT_UNDEFINED;
+    bool mSwapchainCanReadBack = false;
     VkExtent2D mSwapchainExtent{};
     bool mNativeTopScreenExtendsToOutput = true;
     // The presentation picture inside the acquired swapchain: the aspect
@@ -1411,6 +1459,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     VkRenderPass mOverlayRenderPass = VK_NULL_HANDLE;
     VkRenderPass mNativePicaRenderPass = VK_NULL_HANDLE;
     VkRenderPass mNativePicaCanonicalRenderPass = VK_NULL_HANDLE;
+    std::array<VkRenderPass, Renderer3ds::kPicaVulkan11ClearModes.size()> mNativePicaVulkan11ClearPasses{};
     VkRenderPass mOot3dShadow2dRenderPass = VK_NULL_HANDLE;
     VkPipeline mOot3dShadow2dDepthEncodePipeline = VK_NULL_HANDLE;
     std::vector<VkFramebuffer> mSwapchainFramebuffers;
@@ -1447,6 +1496,8 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
 #if defined(__ANDROID__)
     // Set by acquire/present (any thread) on VK_ERROR_SURFACE_LOST_KHR.
     std::atomic<bool> mAndroidSurfaceLost{false};
+    std::atomic<bool> mAndroidSurfaceResized{false};
+    std::chrono::steady_clock::time_point mNextAndroidSurfaceCheck{};
     // The ANativeWindow mSurface was created for; SDL replaces it after the
     // Activity's surface was destroyed and created again.
     void* mAndroidNativeWindow = nullptr;
@@ -1555,8 +1606,6 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     } mPipelineReplay;
     std::set<uint64_t> mPicaPipelinePrewarmedProfiles;
     std::mutex mPicaAotShaderLogMutex;
-    std::set<std::tuple<Extension::PicaAotShaderStage, uint64_t, uint64_t, size_t>>
-        mNativeFragmentArtifactMissesLogged;
     std::set<std::pair<Extension::PicaAotShaderStage, uint64_t>>
         mPicaAotShaderMissesLogged;
     // Distinct pack modules served, for release qualification (counts per
@@ -1564,6 +1613,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     std::set<std::pair<Extension::PicaAotShaderStage, uint64_t>> mPicaAotShaderHitIdentities;
     std::atomic<uint64_t> mPicaAotShaderHits = 0;
     std::atomic<uint64_t> mNativeFragmentArtifactHits = 0;
+    std::atomic<uint64_t> mNativeFragmentArtifactMisses = 0;
     std::atomic<uint64_t> mNativeVertexArtifactHits = 0;
     std::atomic<uint64_t> mPicaAotShaderMisses = 0;
     bool mPicaAotShaderStrict = false;
@@ -2029,6 +2079,9 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     NativePicaRenderTarget* mActiveNativePicaRenderTarget = nullptr;
     // The layout the active native PICA pass began with.
     Extension::PicaAttachmentRequirements mActiveNativePicaAttachments;
+    // A fragment dependency was recorded before this scope and no shadow
+    // writer has run in the scope since. It covers all sampled shadow images.
+    bool mNativePicaShadowReadsVisible = false;
     std::optional<GfxNativePicaDisplayTransferView>
         mLastPresentedNativePicaDisplayTransfer;
     std::vector<GfxNativePicaMemoryFillView> mPendingNativePicaMemoryFills;
@@ -2055,6 +2108,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     float mInternalResolutionScale = 1.0F;
     bool mPresentationSettingsApplied = false;
     bool mPresentationSettingsHeld = false;
+    bool mMenuBackdropVisible = false;
     uint8_t mAppliedWindowMode = 0;
     uint32_t mAppliedOutputWidth = 0;
     uint32_t mAppliedOutputHeight = 0;
@@ -2067,7 +2121,24 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     // the texture samplers were last built with (Graphics.Textures.Anisotropy).
     float mMaxSamplerAnisotropy = 1.0F;
     float mTextureAnisotropy = 1.0F;
+    uint8_t mTextureMipLimit = 0;
     VkResolveModeFlagBits mNativePicaDepthResolveMode = VK_RESOLVE_MODE_NONE;
+    bool mGpuSummaryEnabled = false;
+    bool mPreferFastPicaPipelineCompilation = false;
+#if defined(__ANDROID__)
+    void RecordPerformanceHudPresentation();
+    std::chrono::steady_clock::time_point mHudPreviousPresent{};
+    bool mHudTracking = false;
+    double mHudWindowSeconds = 0.0;
+    uint32_t mHudWindowFrames = 0;
+    double mHudSessionSeconds = 0.0;
+    uint64_t mHudSessionFrames = 0;
+    double mHudLongestFrameSeconds = 0.0;
+    float mHudGpuMilliseconds = -1.0F;
+    mutable std::mutex mHudSampleMutex;
+    Extension::PerformanceHudSample mHudSample;
+    std::string mHudGpuInfo;
+#endif
     bool mFrameSubmitted = false;
     std::atomic<bool> mImGuiInitialized{false};
     VkViewport mViewport{};
@@ -2228,6 +2299,11 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     // An upscaler is configured: a target's boundary before native UI keeps
     // the scene it completed (SceneBeforeUi) for it.
     bool mPresentationUpscaler = false;
+    bool mPresentationSgsrEdgeDir = false;
+    bool mPromoteNativeUiResolution = false;
+    std::string_view mLastSgsrComposition{};
+    bool mSgsrEdgeDirSupported = false;
+    bool mSgsrFloatSourceSupported = false;
     // The native UI overlay of this frame's upscaled display (reused with it).
     bool mNativeUiOverlayExecutedThisFrame = false;
     bool mNativeFidelityProfile = false;

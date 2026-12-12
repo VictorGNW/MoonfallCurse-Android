@@ -1,4 +1,5 @@
 #pragma once
+#include "fast/renderer3ds/native_world_geometry.h"
 
 #ifdef ENABLE_RENDERER3DS_VULKAN
 
@@ -29,6 +30,7 @@ struct PicaDevicePipelineRecord {
     NriPicaPipelineId Id;
     VkPipeline Vulkan = VK_NULL_HANDLE;
     bool NriPreparationAttempted = false;
+    bool VulkanUsesPackedVertices = false;
     // Opaque depth prepass: non-zero when the resolved state can join a
     // prepass window (depth test and write with LEQUAL/GEQUAL, no stencil,
     // blend, logic operation other than copy or alpha to coverage); the value
@@ -48,6 +50,7 @@ struct NriPicaExecutionConfig {
     // The device negotiated graphics pipeline libraries: an explicit
     // NriPicaPipelineFactory::Libraries request may use them.
     bool PipelineLibrariesAvailable = false;
+    bool PreferFastPipelineCompilation = false;
 };
 
 enum class NriPicaPipelineFactory : uint8_t {
@@ -120,14 +123,10 @@ struct NriPicaUniformBindingDesc {
     uint64_t Size = 0;
 };
 
-struct NriPicaVertexBufferBindingDesc {
-    uint32_t Binding = 0;
-    uint64_t Offset = 0;
-    uint64_t Size = 0;
-    uint32_t Stride = 0;
-};
+using NriPicaVertexBufferBindingDesc = WorldStream;
 
 struct NriPicaOwnedDrawDesc {
+    bool NativeGeometry = false;
     uint32_t FrameIndex = 0;
     uint64_t FrameId = 0;
     NriPicaPipelineId PipelineId;
@@ -195,7 +194,7 @@ class NriPicaPipelineBridge final {
     bool Initialize(NriPicaInterop& interop,
                     const NriPicaExecutionConfig& config = {});
     bool InitializePipelineCache(std::span<const uint8_t> data = {});
-    [[nodiscard]] std::vector<uint8_t> GetPipelineCacheData(uint64_t maximumBytes = UINT64_MAX) const;
+    [[nodiscard]] std::vector<uint8_t> GetPipelineCacheData(uint64_t maximumBytes = 0) const;
     [[nodiscard]] NriPicaPipelineStatistics PipelineStatistics() const;
     // Uses the live pipeline factory, then releases the pipeline. No draw,
     // framebuffer, upload allocation or fake Vulkan pipeline handle is needed.

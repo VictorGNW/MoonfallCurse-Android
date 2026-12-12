@@ -323,8 +323,15 @@ bool Oot3dPicaPresentationScheduler::Execute(
   bool topSnapshotExecuted = false;
   const auto fills = sample.MemoryFills;
   const auto transfers = sample.DisplayTransfers;
-  const auto submitFill = [&](const Oot3dPicaMemoryFillSubmission &fill) {
+  const auto submitFill = [&] {
     OptionalTimer timer(mTimings.Enabled, mTimings.MemoryFillSeconds);
+    const auto &fill = fills[fillIndex++];
+    if (fillIndex < fills.size() && IsOot3dPicaMemoryFillPair(fill, fills[fillIndex])) {
+      if (!SubmitOot3dPicaVulkanMemoryFillPair(backend, fill, fills[fillIndex++], error, renderTargetNamespace))
+        return false;
+      mStats.MemoryFillsExecuted += 2U;
+      return true;
+    }
     if (!SubmitOot3dPicaVulkanMemoryFill(backend, fill, error,
                                          renderTargetNamespace)) {
       return false;
@@ -372,7 +379,7 @@ bool Oot3dPicaPresentationScheduler::Execute(
     }
     while (fillIndex < fills.size() &&
            fills[fillIndex].BeforeDrawSubmissionId <= draw.SubmissionId) {
-      if (!submitFill(fills[fillIndex++])) {
+      if (!submitFill()) {
         return false;
       }
     }
@@ -410,7 +417,7 @@ bool Oot3dPicaPresentationScheduler::Execute(
     }
   }
   while (fillIndex < fills.size()) {
-    if (!submitFill(fills[fillIndex++])) {
+    if (!submitFill()) {
       return false;
     }
   }

@@ -15,6 +15,49 @@ namespace {
 constexpr std::array<uint16_t, 6> kTevStageRegisters{
     0x0C0U, 0x0C8U, 0x0D0U, 0x0D8U, 0x0F0U, 0x0F8U};
 
+enum class NativeOpaqueMaterial { None, VertexColor, ConstantColor, Texture, TextureTimesVertexColor };
+
+NativeOpaqueMaterial ResolveNativeOpaqueMaterial(
+    const Oot3dPicaDrawPacket& packet, const Oot3dPicaDecodedDrawState& state) {
+    const auto& merger = state.OutputMerger;
+    if (packet.Composition.Layer != Oot3dPicaCompositionLayer::OpaqueWorld ||
+        merger.FragmentOperationMode != 0U || !merger.Depth.TestEnabled || !merger.Depth.WriteEnabled ||
+        merger.Blend.Enabled || merger.LogicOperation != Oot3dPicaLogicOperation::Copy ||
+        (packet.Registers[0x104U] & 1U) != 0U) {
+        return NativeOpaqueMaterial::None;
+    }
+    const bool nativeIndex = packet.NativeIndexInput &&
+        MatchesOot3dPicaNativeIndexInput(packet, *packet.NativeIndexInput);
+    if (!nativeIndex && (!packet.NativeVertexLayout ||
+                         !MatchesOot3dPicaNativeVertexLayout(packet, *packet.NativeVertexLayout)))
+        return NativeOpaqueMaterial::None;
+    const auto& regs = packet.Registers;
+    for (const auto base : kTevStageRegisters) {
+        if (regs[base + 1U] != 0 || regs[base + 4U] != 0 ||
+            (base != kTevStageRegisters.front() &&
+             (regs[base] != 0x0FFF0FFFU || regs[base + 2U] != 0))) {
+            return NativeOpaqueMaterial::None;
+        }
+    }
+    const auto first = kTevStageRegisters.front();
+    if (regs[first + 2U] == 0) {
+        // Replace only reads operand zero in the RGB and alpha lanes.
+        switch (regs[first] & 0x000F000FU) {
+        case 0x00000000U: return NativeOpaqueMaterial::VertexColor;
+        case 0x000E000EU: return NativeOpaqueMaterial::ConstantColor;
+        case 0x00030003U:
+            if (state.Textures[0].Enabled && state.Textures[0].Type == 0U)
+                return NativeOpaqueMaterial::Texture;
+            break;
+        }
+    }
+    if (regs[first] == 0x0E300E30U && regs[first + 2U] == 0x00010001U &&
+        state.Textures[0].Enabled && state.Textures[0].Type == 0U) {
+        return NativeOpaqueMaterial::TextureTimesVertexColor;
+    }
+    return NativeOpaqueMaterial::None;
+}
+
 void SetError(std::string* error, const std::string& message) {
     if (error != nullptr) {
         *error = message;
@@ -375,6 +418,9 @@ uint64_t ComputeOot3dPicaFragmentShaderStateKey(
     uint64_t key = HashWord(kFnvOffset, 0x54455605U);
     key = HashWord(key, packet.Registers[0x080U]);
     key = HashWord(key, static_cast<uint32_t>(mode));
+    if (mode == Oot3dPicaTevMode::Specialized &&
+        ResolveNativeOpaqueMaterial(packet, state) != NativeOpaqueMaterial::None)
+        key = HashWord(key, 0x4F504151U);
     if (Oot3dPicaFragmentDepthIsRasterDepth(state, mode))
         key = HashWord(key, 0x5A524153U);
     key = HashWord(key, packet.Registers[0x08FU]);
@@ -664,24 +710,26 @@ bool GenerateOot3dPicaFragmentShader(
               "    float footprint = max(delta.x, delta.y);\n"
               "    return footprint > 0.0 ? log2(footprint) : -128.0;\n"
               "}\n";
+    // The fourth LOD uniform lane is unused by the three PICA samplers.
+    // Keep sampling in each slot's function so the NRI path can construct
+    // its combined image/sampler at the texture instruction itself.
     if (integerTexture0) {
         auto samplerState = state;
         if (parametric) samplerState.Textures[0].Enabled = true;
         source << Shadow2dHelpers(samplerState);
-    } else {
-        source << "vec4 pica_sample_texture0(vec2 coord) {\n"
-                  "    float lod = pica_texture_lod(coord, vec2(textureSize(pica_texture0, 0)));\n"
-                  "    return textureLod(pica_texture0, coord, lod + fragment_uniforms.texture_lod_bias[0]);\n"
+    }
+    for (uint32_t slot = integerTexture0 ? 1U : 0U; slot < 3U; ++slot) {
+        const auto sampler = "pica_texture" + std::to_string(slot);
+        source << "vec4 pica_sample_texture" << slot << "(vec2 coord) {\n"
+               << "    float bias = fragment_uniforms.texture_lod_bias[" << slot << "];\n"
+               << "    if ((uint(fragment_uniforms.texture_lod_bias.w) & " << (1U << slot) << "u) != 0u) {\n"
+                  "        float scale = exp2(max(bias, 0.0));\n"
+                  "        return textureGrad(" << sampler << ", coord, dFdx(coord) * scale, dFdy(coord) * scale);\n"
+                  "    }\n"
+                  "    float lod = pica_texture_lod(coord, vec2(textureSize(" << sampler << ", 0)));\n"
+                  "    return textureLod(" << sampler << ", coord, lod + bias);\n"
                   "}\n";
     }
-    source << "vec4 pica_sample_texture1(vec2 coord) {\n"
-              "    float lod = pica_texture_lod(coord, vec2(textureSize(pica_texture1, 0)));\n"
-              "    return textureLod(pica_texture1, coord, lod + fragment_uniforms.texture_lod_bias[1]);\n"
-              "}\n"
-              "vec4 pica_sample_texture2(vec2 coord) {\n"
-              "    float lod = pica_texture_lod(coord, vec2(textureSize(pica_texture2, 0)));\n"
-              "    return textureLod(pica_texture2, coord, lod + fragment_uniforms.texture_lod_bias[2]);\n"
-              "}\n";
     source << ShadowWriteHelpers(state);
     source << procTexSource;
     if (parametric) {
@@ -720,7 +768,34 @@ bool GenerateOot3dPicaFragmentShader(
     source << "\n";
 
     bool supported = true;
-    for (size_t stage = 0; stage < kTevStageRegisters.size(); ++stage) {
+    const auto nativeMaterial = parametric ? NativeOpaqueMaterial::None : ResolveNativeOpaqueMaterial(packet, state);
+    if (nativeMaterial != NativeOpaqueMaterial::None) {
+        // For this opaque material the remaining stages only reproduce the
+        // eight-bit result of stage zero. Emit the material directly and keep
+        // the shared fog, raster depth and framebuffer path below.
+        const bool textured = nativeMaterial == NativeOpaqueMaterial::Texture ||
+                              nativeMaterial == NativeOpaqueMaterial::TextureTimesVertexColor;
+        const bool usesVertexColor = nativeMaterial == NativeOpaqueMaterial::VertexColor ||
+                                     nativeMaterial == NativeOpaqueMaterial::TextureTimesVertexColor;
+        source << "    // Native opaque material\n";
+        source << "    precise vec4 native_material = ";
+        if (usesVertexColor) {
+            source << "rounded_primary_color";
+            hooks.Semantics |= Oot3d::Renderer::PicaShaderSemantic::PrimaryColorConsumed;
+        }
+        if (textured) {
+            if (usesVertexColor) source << " * ";
+            source << TextureSampleExpression(0U, state, supported);
+            hooks.SampledTextureMask |= 1U;
+        }
+        if (nativeMaterial == NativeOpaqueMaterial::ConstantColor)
+            source << "fragment_uniforms.tev_constants[0]";
+        source << ";\n";
+        source << "    combiner_output = vec4(byteround3(clamp(native_material.rgb, vec3(0.0), vec3(1.0))),\n"
+               << "                           byteround1(clamp(native_material.a, 0.0, 1.0)));\n";
+    }
+    for (size_t stage = 0;
+         nativeMaterial == NativeOpaqueMaterial::None && stage < kTevStageRegisters.size(); ++stage) {
         const uint16_t base = kTevStageRegisters[stage];
         const uint32_t sources = packet.Registers[base];
         const uint32_t modifiers = packet.Registers[base + 1U];

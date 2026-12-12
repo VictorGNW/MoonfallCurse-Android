@@ -157,6 +157,10 @@ bool TriAevumOot3dPicaRenderer::SubmitMemoryFill(const Oot3dPicaMemoryFillSubmis
     return SubmitOot3dPicaVulkanMemoryFill(mBackend, fill, error, mOptions.RenderTargetNamespace);
 }
 
+bool TriAevumOot3dPicaRenderer::SubmitMemoryFillPair(const Oot3dPicaMemoryFillSubmission& first,
+                                                  const Oot3dPicaMemoryFillSubmission& second, std::string* error) {
+    return SubmitOot3dPicaVulkanMemoryFillPair(mBackend, first, second, error, mOptions.RenderTargetNamespace);
+}
 bool TriAevumOot3dPicaRenderer::QueueCompletion(std::uint64_t completionId, Oot3dPicaInterruptId interrupt,
                                                 std::string* error) {
     if (completionId == 0U || mPendingCompletions.contains(completionId)) {

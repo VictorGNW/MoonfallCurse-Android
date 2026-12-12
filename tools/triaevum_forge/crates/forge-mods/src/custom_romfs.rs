@@ -262,7 +262,11 @@ fn read_manifest(path: &Path) -> std::result::Result<Option<String>, String> {
 /// Reads the folder without following links. The result lists every
 /// problem found; nothing is read beyond file metadata.
 pub fn scan(data_root: &Path, cancel: &CancelToken) -> Result<Scan> {
-    let base = folder(data_root);
+    scan_folder(&folder(data_root), cancel)
+}
+
+fn scan_folder(base: &Path, cancel: &CancelToken) -> Result<Scan> {
+    let base = base.to_path_buf();
     let mut scan = Scan::default();
     let Ok(metadata) = fs::symlink_metadata(&base) else { return Ok(scan) };
     scan.present = true;
@@ -368,6 +372,94 @@ pub fn mod_members(data_root: &Path, catalog: &crate::Catalog) -> Result<BTreeMa
     Ok(members)
 }
 
+/// Finds the archive root with the most exact matches in the installed RomFS.
+pub fn import_zip(
+    source: &Path,
+    data_root: &Path,
+    exists: &dyn Fn(&str) -> bool,
+    cancel: &CancelToken,
+) -> Result<usize> {
+    use std::io::Read;
+
+    let invalid = || ForgeError::invalid("Choose a ZIP containing replacement RomFS files for the installed game");
+    let file = fs::File::open(source).map_err(|error| ForgeError::io("Cannot open RomFS archive", error))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|_| invalid())?;
+    if zip.len() > MAXIMUM_FILES * 4 {
+        return Err(ForgeError::invalid("Too many entries in the RomFS ZIP"));
+    }
+    let mut files = Vec::new();
+    let mut roots = BTreeMap::<String, usize>::new();
+    let mut total = 0u64;
+    for index in 0..zip.len() {
+        cancel.check()?;
+        let entry = zip.by_index(index).map_err(|_| invalid())?;
+        let name = entry.name().map_err(|_| invalid())?;
+        let name = name.trim_end_matches('/');
+        if name.len() > 512 || !name.split('/').all(valid_component) {
+            return Err(invalid());
+        }
+        let kind = entry.unix_mode().unwrap_or(0) & 0o170000;
+        if !matches!(kind, 0 | 0o040000 | 0o100000) || entry.is_symlink() {
+            return Err(invalid());
+        }
+        if entry.is_dir() || name.split('/').any(ignored) {
+            continue;
+        }
+        for (offset, _) in name.match_indices('/') {
+            if exists(&name[offset + 1..]) {
+                *roots.entry(name[..=offset].to_owned()).or_default() += 1;
+            }
+        }
+        if exists(name) {
+            *roots.entry(String::new()).or_default() += 1;
+        }
+        files.push((index, name.to_owned()));
+    }
+    let best_count = roots.values().copied().max().ok_or_else(invalid)?;
+    let mut best = roots.iter().filter(|(_, count)| **count == best_count);
+    let (root, _) = best.next().ok_or_else(invalid)?;
+    if best.next().is_some() {
+        return Err(ForgeError::invalid("The ZIP contains multiple equally compatible RomFS folders"));
+    }
+
+    let destination = folder(data_root);
+    let staging = crate::util::staging_dir(&data_root.join("mods"), ".romfs-import-")?;
+    for (index, name) in files {
+        cancel.check()?;
+        let Some(relative) = name.strip_prefix(root.as_str()) else { continue };
+        if relative != MANIFEST_NAME && !exists(relative) {
+            continue;
+        }
+        let size = zip.by_index(index).map_err(|_| invalid())?.size();
+        total = total.saturating_add(size);
+        if size > MAXIMUM_FILE_BYTES || total > MAXIMUM_TOTAL_BYTES || best_count > MAXIMUM_FILES {
+            return Err(ForgeError::invalid("The RomFS ZIP exceeds the import limits"));
+        }
+        let path = staging.path().join(relative);
+        let mut extract = || -> std::io::Result<()> {
+            let mut entry = zip.by_index(index).map_err(std::io::Error::other)?;
+            fs::create_dir_all(path.parent().unwrap())?;
+            let mut output = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+            let expected = entry.size();
+            let copied = std::io::copy(&mut entry.by_ref().take(expected + 1), &mut output)?;
+            if copied != expected {
+                return Err(std::io::Error::other("Incorrect ZIP entry size"));
+            }
+            Ok(())
+        };
+        extract().map_err(|error| ForgeError::io("Cannot extract RomFS file", error))?;
+    }
+    let mut scan = scan_folder(staging.path(), cancel)?;
+    scan.check_romfs(exists);
+    if !scan.applicable() {
+        return Err(invalid());
+    }
+    let count = scan.files.len();
+    cancel.check()?;
+    crate::util::swap_directory(staging, &destination, || set_enabled(data_root, true))?;
+    Ok(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,6 +467,27 @@ mod tests {
     fn write(path: &Path, bytes: &[u8]) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn zip_import_keeps_the_previous_mod_when_no_paths_match() {
+        use std::io::Write;
+        let data = tempfile::tempdir().unwrap();
+        let archive = data.path().join("translation.zip");
+        let make_archive = |name| {
+            let mut writer = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+            writer.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            writer.write_all(b"translated").unwrap();
+            writer.finish().unwrap();
+        };
+        let cancel = CancelToken::new();
+        let exists = |path: &str| path == "message/game.zar";
+        make_archive("translation/extra/wrapper/message/game.zar");
+        assert_eq!(import_zip(&archive, data.path(), &exists, &cancel).unwrap(), 1);
+        assert!(enabled(data.path()).unwrap());
+        make_archive("other/romfs/message/wrong.zar");
+        assert!(import_zip(&archive, data.path(), &exists, &cancel).is_err());
+        assert_eq!(fs::read(folder(data.path()).join("message/game.zar")).unwrap(), b"translated");
     }
 
     #[test]

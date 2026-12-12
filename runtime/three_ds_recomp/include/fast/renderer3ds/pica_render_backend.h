@@ -109,6 +109,7 @@ struct PicaDrawView {
     // Explicit producer proof of a stationary world surface. Unknown/moving
     // draws must not inherit camera-only history after a correspondence miss.
     bool TemporalCameraOnly = false;
+    std::optional<uint32_t> NativeOpaqueDepthColorMask;
 };
 
 // Projects the full transient draw facade into the compact ordered metadata
@@ -337,6 +338,11 @@ class PicaRenderBackend {
         return true;
     }
 
+    // A backend may consume the current geometry directly. Never retry a
+    // failed submission, since it may already have recorded commands.
+    virtual bool SubmitOpaqueWorld(const PicaDrawView& draw, std::string* error) {
+        return SubmitPicaDraw(draw, error);
+    }
     virtual bool SubmitPicaDraw(
         const PicaDrawView& draw, std::string* error = nullptr) = 0;
     // Draws of the published composition sequence can be handed over before
@@ -369,6 +375,10 @@ class PicaRenderBackend {
         std::string* error = nullptr) = 0;
     virtual bool SubmitPicaMemoryFill(
         const PicaMemoryFillView& fill, std::string* error = nullptr) = 0;
+    virtual bool SubmitPicaMemoryFillPair(const PicaMemoryFillView& first, const PicaMemoryFillView& second,
+                                         std::string* error = nullptr) {
+        return SubmitPicaMemoryFill(first, error) && SubmitPicaMemoryFill(second, error);
+    }
     // Copy versions a retained plan can still replay. The backend keeps those
     // GPU producers alive behind a weak completion token plus their retirement
     // fence and must not destroy a version that is still in the set. Replacing

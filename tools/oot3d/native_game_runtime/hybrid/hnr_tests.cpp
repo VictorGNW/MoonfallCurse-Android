@@ -1,4 +1,5 @@
 #include "hnr_route.h"
+#include "fast/renderer3ds/native_world_geometry.h"
 #include "hnr_shadow.h"
 
 #include <cassert>
@@ -192,6 +193,21 @@ void TestShadow() {
 } // namespace
 
 int main() {
+    {
+        using namespace Fast::Renderer3ds;
+        WorldStream streams[] = {{0, 0, 36, 12}, {1, 36, 12, 4}};
+        NativeWorldGeometry mesh{streams, 54, 48, 3, -1, true};
+        assert(mesh.CanEncode());
+        mesh.BufferSize = 53;
+        assert(!mesh.CanEncode());
+        mesh.Indexed = false;
+        assert(mesh.CanEncode());
+        streams[1].Binding = 2;
+        assert(!mesh.CanEncode());
+        streams[1].Binding = 1;
+        streams[1].Offset = UINT64_MAX;
+        assert(!mesh.CanEncode());
+    }
     TestOrder();
     TestFailures();
     TestResources();

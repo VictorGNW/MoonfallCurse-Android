@@ -1,4 +1,5 @@
 #include "fast/extension/graphics_settings_persistence.h"
+#include "fast/extension/render_resolution_policy.h"
 #include "fast/extension/title_grass_rules_file.h"
 
 #include <gtest/gtest.h>
@@ -28,7 +29,7 @@ Fast::Extension::GraphicsSettings CompleteSettings() {
     settings.TaaHistoryWeight = 0.87F;
     settings.TaaClampExpansion = 0.12F;
     settings.TaaSharpness = 0.28F;
-    settings.FrameRate = FrameRateMode::Interpolated3x;
+    settings.FrameRate = PlatformFrameRateMode(FrameRateMode::Interpolated3x);
     settings.VSync = false;
     settings.FovMultiplier = 1.32F;
     settings.TexturePacks.Azahar.DumpTextures = true;
@@ -642,6 +643,21 @@ TEST(Oot3dGraphicsSettingsPersistence, MigratesLegacyFixed60NameToInterpolated2x
     ASSERT_TRUE(loaded.Found);
     EXPECT_EQ(loaded.Value.FrameRate, Fast::Extension::FrameRateMode::Interpolated2x);
     EXPECT_EQ(Fast::Extension::SerializeGraphicsSettings(loaded.Value)["FrameRate"]["Mode"], "Interpolated2x");
+}
+
+TEST(Oot3dGraphicsSettingsPersistence, LegacyFrameRateFollowsPlatformPolicy) {
+    using namespace Fast::Extension;
+    auto document = SerializeGraphicsSettings(CompleteSettings());
+    document["FrameRate"]["Mode"] = "Interpolated3x";
+    const auto loaded = DeserializeGraphicsSettings(document);
+#if defined(__ANDROID__)
+    EXPECT_TRUE(loaded.NeedsRewrite);
+    EXPECT_EQ(loaded.Value.FrameRate, FrameRateMode::Interpolated2x);
+    EXPECT_EQ(SerializeGraphicsSettings(loaded.Value)["FrameRate"]["Mode"], "Interpolated2x");
+#else
+    EXPECT_EQ(loaded.Value.FrameRate, FrameRateMode::Interpolated3x);
+    EXPECT_EQ(SerializeGraphicsSettings(loaded.Value)["FrameRate"]["Mode"], "Interpolated3x");
+#endif
 }
 
 TEST(Oot3dGraphicsSettingsPersistence,
@@ -1510,15 +1526,63 @@ TEST(Oot3dGraphicsSettingsPersistence, RoundTripsAndInfersTheOutputProvenance) {
 #endif
 }
 
-// Enhanced for Mobile is Enhanced with exactly four values changed: what else
-// differs from Enhanced would change the phone's look or cost unnoticed.
-TEST(Oot3dGraphicsSettingsPersistence, EnhancedForMobileIsEnhancedAtAPhonesCost) {
+#if defined(__ANDROID__)
+TEST(Oot3dGraphicsSettingsPersistence, AndroidDisablesAdvancedEffectsFromPresetsAndSavedSettings) {
+    using namespace Fast::Extension;
+    auto saved = GraphicsSettingsService::Preset(GraphicsPreset::EnhancedForMobile);
+    saved.Effects.SurfaceLighting = SurfaceLightingMode::PerPixelPbr;
+    saved.Effects.DirectionalShadows.Mode = DirectionalShadowMode::VirtualShadowMaps;
+    saved.Effects.PointShadows.Mode = PointShadowMode::CubeMaps;
+    saved.Effects.GlobalIllumination.Mode = GlobalIlluminationMode::ScreenSpace;
+    saved.Effects.AmbientOcclusion = AmbientOcclusionMode::Gtao;
+    saved.Effects.Reflections = ReflectionMode::HiZ;
+    saved.Effects.WaterReflections = true;
+    saved.TexturePacks.Azahar.LoadCustomTextures = true;
+
+    GraphicsCapabilities capabilities;
+    capabilities.Set(GraphicsCapability::NativeSurfaceLighting, true);
+    capabilities.Set(GraphicsCapability::AnisotropicFiltering, true);
+    capabilities.Set(GraphicsCapability::Smaa1x, true);
+    const auto validated = GraphicsSettingsService::Validate(saved, capabilities);
+    ASSERT_TRUE(validated.Accepted());
+    const GraphicsSettingsService startup(saved);
+    const auto preset = GraphicsSettingsService::PresetForCurrent(GraphicsPreset::EnhancedForMobile, saved);
+    for (const auto* result : {&startup.Current(), &validated.Value, &preset}) {
+        EXPECT_EQ(result->Effects.SurfaceLighting, SurfaceLightingMode::Native);
+        EXPECT_EQ(result->Effects.DirectionalShadows.Mode, DirectionalShadowMode::Off);
+        EXPECT_EQ(result->Effects.PointShadows.Mode, PointShadowMode::Off);
+        EXPECT_EQ(result->Effects.GlobalIllumination.Mode, GlobalIlluminationMode::Off);
+        EXPECT_EQ(result->Effects.AmbientOcclusion, AmbientOcclusionMode::Off);
+        EXPECT_EQ(result->Effects.Reflections, ReflectionMode::Off);
+        EXPECT_FALSE(result->Effects.WaterReflections);
+        EXPECT_TRUE(result->TexturePacks.Azahar.LoadCustomTextures);
+        EXPECT_TRUE(result->SgsrEdgeDir);
+        EXPECT_EQ(result->FrameRate, FrameRateMode::Interpolated2x);
+        EXPECT_EQ(result->AntiAliasing, AntiAliasingMode::Smaa1x);
+        EXPECT_EQ(result->TextureMipLimit, 4U);
+    }
+    saved.Preset = GraphicsPreset::Authentic;
+    EXPECT_FALSE(GraphicsSettingsService::Validate(saved, capabilities).Value.Effects.WaterReflections);
+}
+#endif
+
+// Track the preset's intended differences from the desktop profile.
+TEST(Oot3dGraphicsSettingsPersistence, EnhancedForMobileUsesTheMobileProfile) {
     using namespace Fast::Extension;
     const auto mobile = GraphicsSettingsService::Preset(GraphicsPreset::EnhancedForMobile);
     const auto enhanced = GraphicsSettingsService::Preset(GraphicsPreset::Enhanced);
     EXPECT_EQ(mobile.Preset, GraphicsPreset::EnhancedForMobile);
-    EXPECT_EQ(mobile.FrameRate, FrameRateMode::Original30);
+    EXPECT_EQ(mobile.FrameRate, FrameRateMode::Interpolated2x);
     EXPECT_FLOAT_EQ(mobile.InternalResolutionScale, 0.8F);
+    EXPECT_TRUE(mobile.SgsrEdgeDir);
+    EXPECT_FLOAT_EQ(ResolveInternalResolutionScale(mobile, false), 0.8F);
+    EXPECT_EQ(ScaleRenderExtent({1920, 1080}, ResolveInternalResolutionScale(mobile, false)).Height, 864U);
+    EXPECT_EQ(mobile.AntiAliasing, AntiAliasingMode::Smaa1x);
+    EXPECT_EQ(mobile.MsaaSamples, 1U);
+    EXPECT_EQ(mobile.Anisotropy, 16U);
+    EXPECT_EQ(mobile.TextureMipLimit, 4U);
+    EXPECT_FLOAT_EQ(mobile.FovMultiplier, 1.10F);
+    EXPECT_TRUE(mobile.ExtendedDrawDistance);
     EXPECT_EQ(mobile.Grass.MaxInstancesPerRoom, 400000U);
     EXPECT_FALSE(mobile.Effects.WaterReflections);
     // Aspect Free is Android's host-owned default, outside the preset.
@@ -1528,7 +1592,8 @@ TEST(Oot3dGraphicsSettingsPersistence, EnhancedForMobileIsEnhancedAtAPhonesCost)
     EXPECT_EQ(document["Preset"], "EnhancedForMobile");
     auto reference = SerializeGraphicsSettings(enhanced);
     EXPECT_EQ(reference["Preset"], "Enhanced");
-    for (const auto* path : {"/Preset", "/FrameRate/Mode", "/RenderScale", "/Grass/Budget/MaxInstancesPerRoom",
+    for (const auto* path : {"/Preset", "/AA/Mode", "/RenderScale", "/SgsrEdgeDir",
+                             "/Textures/Anisotropy", "/Textures/MipLimit", "/Grass/Budget/MaxInstancesPerRoom",
                              "/Effects/Reflections/Water"}) {
         const nlohmann::json::json_pointer pointer{path};
         ASSERT_TRUE(document.contains(pointer)) << path;
@@ -1554,16 +1619,18 @@ TEST(Oot3dGraphicsSettingsPersistence, EnhancedForMobileIsEnhancedAtAPhonesCost)
     // Custom keeps every value; the validator keeps the name.
     const auto custom = GraphicsSettingsService::PresetForCurrent(GraphicsPreset::Custom, chosen);
     EXPECT_EQ(custom.Preset, GraphicsPreset::Custom);
-    EXPECT_EQ(custom.FrameRate, FrameRateMode::Original30);
+    EXPECT_EQ(custom.FrameRate, FrameRateMode::Interpolated2x);
     EXPECT_FLOAT_EQ(custom.InternalResolutionScale, 0.8F);
     EXPECT_EQ(GraphicsSettingsService::Validate(chosen, GraphicsCapabilities{}).Value.Preset,
               GraphicsPreset::EnhancedForMobile);
 
-    // The display reset keeps the preset's scale, so the name stays true.
+    // The display reset disables SMAA and leaves the preset.
     auto reset = chosen;
     ResetDisplaySettings(reset);
-    EXPECT_EQ(reset.Preset, GraphicsPreset::EnhancedForMobile);
-    EXPECT_FLOAT_EQ(reset.InternalResolutionScale, 0.8F);
+    EXPECT_EQ(reset.Preset, GraphicsPreset::Custom);
+    EXPECT_EQ(reset.AntiAliasing, AntiAliasingMode::Off);
+    EXPECT_FALSE(reset.SgsrEdgeDir);
+    EXPECT_FLOAT_EQ(reset.InternalResolutionScale, 1.0F);
     reset = back;
     ResetDisplaySettings(reset);
     EXPECT_FLOAT_EQ(reset.InternalResolutionScale, 1.0F);
@@ -1586,10 +1653,21 @@ TEST(Oot3dGraphicsSettingsPersistence, LoadsConfigurationsWithAndWithoutEnhanced
     // reduced values stays exactly that. Existing choices are never relabelled.
     auto older = document;
     older["Preset"] = "Enhanced";
+    older["FrameRate"]["Mode"] = "Original30";
+    older["RenderScale"] = 0.8F;
     const auto kept = DeserializeGraphicsSettings(older);
     EXPECT_EQ(kept.Value.Preset, GraphicsPreset::Enhanced);
     EXPECT_FALSE(kept.NeedsRewrite);
     EXPECT_EQ(SerializeGraphicsSettings(kept.Value), older);
+
+    auto legacyMobile = document;
+    legacyMobile.erase("SgsrEdgeDir");
+    legacyMobile["Textures"].erase("MipLimit");
+    legacyMobile["RenderScale"] = 1.0F;
+    const auto keptMobile = DeserializeGraphicsSettings(legacyMobile, saved);
+    EXPECT_FALSE(keptMobile.Value.SgsrEdgeDir);
+    EXPECT_EQ(keptMobile.Value.TextureMipLimit, 0U);
+    EXPECT_FLOAT_EQ(ResolveInternalResolutionScale(keptMobile.Value, false), 1.0F);
 
     // A document from before anisotropic filtering takes the preset's 4x.
     auto withoutTextures = document;
@@ -1610,7 +1688,7 @@ TEST(Oot3dGraphicsSettingsPersistence, OnlyAMobileHostOffersEnhancedForMobile) {
     };
     EXPECT_EQ(list(GraphicsPresetHost::Desktop), (std::vector<std::string>{"Authentic", "Enhanced", "Toon"}));
     EXPECT_EQ(list(GraphicsPresetHost::Mobile),
-              (std::vector<std::string>{"Authentic", "Enhanced", "Enhanced for Mobile", "Toon"}));
+              (std::vector<std::string>{"Authentic", "Enhanced for Mobile"}));
     EXPECT_STREQ(GraphicsPresetDisplayName(GraphicsPreset::Custom), "Custom");
 
     // The numbers reports print stay, and desktop menus keep their rows.
@@ -1620,9 +1698,9 @@ TEST(Oot3dGraphicsSettingsPersistence, OnlyAMobileHostOffersEnhancedForMobile) {
         EXPECT_EQ(GraphicsPresetChoiceIndex(GraphicsPresetHost::Desktop, preset), static_cast<int>(preset));
     // A configuration moved to a desktop shows the Custom row of its menu.
     EXPECT_EQ(GraphicsPresetChoiceIndex(GraphicsPresetHost::Desktop, GraphicsPreset::EnhancedForMobile), 3);
-    EXPECT_EQ(GraphicsPresetChoiceIndex(GraphicsPresetHost::Mobile, GraphicsPreset::EnhancedForMobile), 2);
-    EXPECT_EQ(GraphicsPresetChoiceIndex(GraphicsPresetHost::Mobile, GraphicsPreset::Toon), 3);
-    EXPECT_EQ(GraphicsPresetChoiceIndex(GraphicsPresetHost::Mobile, GraphicsPreset::Custom), 4);
+    EXPECT_EQ(GraphicsPresetChoiceIndex(GraphicsPresetHost::Mobile, GraphicsPreset::EnhancedForMobile), 1);
+    EXPECT_EQ(GraphicsPresetChoiceIndex(GraphicsPresetHost::Mobile, GraphicsPreset::Toon), 2);
+    EXPECT_EQ(GraphicsPresetChoiceIndex(GraphicsPresetHost::Mobile, GraphicsPreset::Custom), 2);
 }
 
 TEST(Oot3dGraphicsSettingsPersistence, RoundTripsTheAspectRatioAsHostOwnedOutputState) {
