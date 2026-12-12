@@ -24,6 +24,18 @@ class ShaderReportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare(["TRIAEVUM_SPIRV_CACHE hits=1"] * 2, [])
 
+    def test_pipeline_stall_without_shutdown(self):
+        stall = "TRIAEVUM_PIPELINE_STALL frame=28 fragment=ff shader_ms=3.123 pipeline_ms=1270.005"
+        report = compare([stall], ["TRIAEVUM_PIPELINE_WAITS over1000=0 ready=2 save_failed=0",
+                                   "TRIAEVUM_SHADER_REUSE memory_hits=12",
+                                   "TRIAEVUM_HYBRID_PREPARATION max_complete_ms=7.011"])
+        self.assertEqual(report["first"]["sampled_stalls"],
+                         [{"frame": "28", "shader_ms": "3.123", "pipeline_ms": "1270.005"}])
+        self.assertNotIn("PIPELINE_WAITS", report["first"])
+        self.assertEqual(report["second"]["PIPELINE_WAITS"]["over1000"], "0")
+        self.assertEqual(report["second"]["SHADER_REUSE"]["memory_hits"], "12")
+        self.assertEqual(report["second"]["HYBRID_PREPARATION"]["max_complete_ms"], "7.011")
+
     def test_pipeline_only(self):
         report = compare(['TRIAEVUM_NRI_PIPELINE_CACHE {"initial_cache_bytes":12}'],
                          ["TRIAEVUM_NRI_PIPELINE_CACHE_STORE result=failed error=/private/data"])

@@ -342,6 +342,7 @@ void GfxRenderingAPIVulkan::Init() {
         mPreparationQueue = std::make_unique<Renderer3ds::PicaPreparationQueue>(
             std::clamp(hardware / 4U, 1U, 3U));
     }
+    OpenNativePicaHistory();
     std::fprintf(stderr, "TRIAEVUM_SHADER_PREPARATION mode=%s threads=%u libraries=%u all_libraries=%u\n",
         mNativePicaPreparationMode == NativePicaPreparationMode::Synchronous ? "sync"
         : mNativePicaPreparationMode == NativePicaPreparationMode::Complete ? "complete"
@@ -712,7 +713,7 @@ void GfxRenderingAPIVulkan::Init() {
 }
 
 void GfxRenderingAPIVulkan::Shutdown() {
-    FinishNativePicaAotShaders();
+    if (mDevice == VK_NULL_HANDLE) FinishNativePicaAotShaders();
     if (mInstance == VK_NULL_HANDLE) {
         return;
     }
@@ -724,6 +725,8 @@ void GfxRenderingAPIVulkan::Shutdown() {
         // in the persisted pipeline caches.
         JoinStartupPreparation();
         if (mPreparationQueue) mPreparationQueue->Drain();
+        // Finish diagnostics only once preparation workers have stopped updating them.
+        FinishNativePicaAotShaders();
         StorePipelineCache();
         mScreenSpaceGi.Shutdown();
         mBrixelizerGiPass.Shutdown();

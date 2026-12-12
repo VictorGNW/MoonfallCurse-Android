@@ -710,6 +710,8 @@ void GfxRenderingAPIVulkan::StartFrame() {
         }
     }
     PrewarmNativePicaPipelines();
+    mPipelineReplay.Pump = mPipelineReplay.Pending ||
+        mPipelineReplay.Next < mPipelineReplay.History.Prior().size();
     markStart(2);
 
     CheckVk(vkWaitForFences(mDevice, 1, &mInFlightFences[mCurrentFrame], VK_TRUE,

@@ -107,10 +107,41 @@ std::vector<uint32_t> GfxRenderingAPIVulkan::CompileShaderSpirv(
     return spirv;
 }
 
+void GfxRenderingAPIVulkan::OpenNativePicaHistory() {
+    mPipelineReplay = {};
+    mNativePicaPreparationCounters = {};
+    mNativePicaPreparationSummaryLogged = false;
+    const char* option = std::getenv("TRIAEVUM_PIPELINE_HISTORY");
+    if ((option && std::string_view(option) == "0") || !mPreparationQueue ||
+        mNativePicaPreparationMode != NativePicaPreparationMode::Complete ||
+        !Renderer3ds::InstalledTitleShaderPreparation().Prepared ||
+        !mNriPicaPipelineBridge.OwnedDrawsEnabled() || mPicaPipelinePrewarmEnabled || mPicaAotShaderStrict)
+        return;
+    auto path = VulkanPipelineCachePath(true);
+    if (path.empty()) return;
+    auto& replay = mPipelineReplay;
+    path += ".slow-v1.json";
+    replay.History.Open(std::move(path));
+    // Pack lookup can read disk. Resolve it here, never from the draw pump.
+    size_t i = 0;
+    for (const auto& entry : replay.History.Prior()) {
+        auto& modules = replay.Resident[i++];
+        const auto& f = entry.NriFragmentSource;
+        modules.Fragment = Extension::FindPicaBuiltInFragmentSpirv({f.Id, f.SecondaryHash, f.Size}, true);
+        if (mPicaAotShaderPack.Loaded() &&
+            entry.DescriptorSchemaVersion == mPicaAotShaderPack.DescriptorSchemaVersion()) {
+            if (modules.Fragment.empty())
+                modules.Fragment = mPicaAotShaderPack.Find(Extension::PicaAotShaderStage::NriFragment, f);
+            if (!modules.Fragment.empty())
+                modules.Vertex = mPicaAotShaderPack.Find(Extension::PicaAotShaderStage::Vertex, entry.VertexSource);
+        }
+    }
+}
+
 void GfxRenderingAPIVulkan::ConfigureNativePicaAotShaders() {
     const auto directory = VulkanShaderCacheDirectory();
     const auto& contract = Renderer::ShadercCompilerContract();
-    mCompiledShaderCache.Configure(directory, contract);
+    mCompiledShaderCache.Configure(directory, contract, 4U * 1024U * 1024U);
     mNriInterop.Shaders().Configure(directory);
     mRuntimeSpirvCompiles = 0;
     const auto contractId = contract.empty() ? 0ULL : Renderer3ds::IdentifyPicaShaderSource(contract).Id;
@@ -265,10 +296,10 @@ void GfxRenderingAPIVulkan::FinishNativePicaAotShaders() {
             static_cast<unsigned long long>(cache.Writes), static_cast<unsigned long long>(cache.WriteFailures),
             cache.CompileNanoseconds / 1e6, cache.ReadNanoseconds / 1e6, cache.WriteNanoseconds / 1e6,
             mCompiledShaderCache.Enabled() ? 1 : 0);
-        std::fprintf(stderr, "TRIAEVUM_SHADER_REUSE spirv_joined=%llu pass_joined=%llu pass_rejected=%llu\n",
+        std::fprintf(stderr, "TRIAEVUM_SHADER_REUSE spirv_joined=%llu pass_joined=%llu pass_rejected=%llu memory_hits=%llu\n",
                      static_cast<unsigned long long>(cache.Coalesced),
                      static_cast<unsigned long long>(passes.Coalesced),
-                     static_cast<unsigned long long>(passes.Rejected));
+                     static_cast<unsigned long long>(passes.Rejected), static_cast<unsigned long long>(cache.MemoryHits));
         const auto audit = Fast::Renderer::ShadercCompilationAudit();
         std::fprintf(stderr, "TRIAEVUM_SHADERC_AUDIT calls=%llu compile_ms=%.3f\n",
                      static_cast<unsigned long long>(audit.Calls), audit.Nanoseconds / 1e6);
@@ -358,6 +389,30 @@ void GfxRenderingAPIVulkan::FinishNativePicaAotShaders() {
         mNativePicaPreparationSummaryLogged = true;
         const auto& counters = mNativePicaPreparationCounters;
         const auto bridge = mNriPicaPipelineBridge.PipelineStatistics();
+        auto& replay = mPipelineReplay;
+        if (replay.Pending) {
+            // Shutdown drained the worker queue. Account for the final request
+            // even if there was no subsequent frame to poll it.
+            const auto state = mNriPicaPipelineBridge.PollOwnedPipeline(replay.Pending);
+            replay.Ready += state == Extension::NriPicaPipelineRequest::Ready;
+            replay.Failed += state == Extension::NriPicaPipelineRequest::Failed;
+            mNriPicaPipelineBridge.ForgetOwned(replay.Pending);
+            replay.Pending = {};
+        }
+        const bool saved = replay.History.Save();
+        const auto& waits = counters.Waits;
+        std::fprintf(stderr,
+            "TRIAEVUM_PIPELINE_WAITS shader_ms=%.3f pipeline_ms=%.3f max_shader_ms=%.3f max_pipeline_ms=%.3f "
+            "max_frame_wait_ms=%.3f worst_frame=%llu frames_over100=%llu frames_over1000=%llu "
+            "over16=%llu over100=%llu over1000=%llu history=%d loaded=%zu requested=%zu ready=%zu "
+            "failed=%zu observed=%zu save_failed=%d\n",
+            waits.ShaderWaitMs, waits.PipelineWaitMs, waits.MaxShaderWaitMs, waits.MaxPipelineWaitMs,
+            waits.MaxFrameMs, static_cast<unsigned long long>(waits.WorstFrame),
+            static_cast<unsigned long long>(waits.FramesOver100), static_cast<unsigned long long>(waits.FramesOver1000),
+            static_cast<unsigned long long>(waits.SlowDraws), static_cast<unsigned long long>(waits.Hitches),
+            static_cast<unsigned long long>(waits.Freezes), int(replay.History.Enabled()),
+            replay.History.Prior().size(), replay.Requested, replay.Ready, replay.Failed,
+            replay.History.Observed(), int(!saved));
         std::fprintf(stderr,
                      "TRIAEVUM_HYBRID_PREPARATION specialized_draws=%llu uber_draws=%llu completed_draws=%llu "
                      "complete_ms=%.3f max_complete_ms=%.3f program_tasks=%llu uber_programs=%llu "
@@ -366,8 +421,8 @@ void GfxRenderingAPIVulkan::FinishNativePicaAotShaders() {
                      "uber_effects=surface:%llu,pbr:%llu,relief:%llu,toon:%llu reproducible=%d\n",
                      static_cast<unsigned long long>(counters.SpecializedDraws),
                      static_cast<unsigned long long>(counters.UberDraws),
-                     static_cast<unsigned long long>(counters.CompletedDraws), counters.CompleteMilliseconds,
-                     counters.MaximumCompleteMilliseconds, static_cast<unsigned long long>(counters.ProgramTasks),
+                     static_cast<unsigned long long>(counters.CompletedDraws), waits.ShaderWaitMs + waits.PipelineWaitMs,
+                     waits.MaximumCompleteMilliseconds, static_cast<unsigned long long>(counters.ProgramTasks),
                      static_cast<unsigned long long>(counters.UberPrograms),
                      static_cast<unsigned long long>(counters.UberUnavailable[0]),
                      static_cast<unsigned long long>(counters.UberUnavailable[1]),

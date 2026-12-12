@@ -912,6 +912,14 @@ bool NriPicaPipelineBridge::CreateOwnedPipeline(
         !ValidOwnedDesc(desc))
         return false;
     auto key = mImpl->OwnedPipelineIdentity.Build(desc);
+    // A blocking first use can arrive while a different owner is preparing
+    // this exact pipeline. Join it instead of compiling the same state twice.
+    if (const auto pending = mImpl->PendingCreations.find(key);
+        pending != mImpl->PendingCreations.end() && pending->second->Factory == factory) {
+        pending->second->Ids.push_back(pipelineId);
+        mImpl->PendingOwned.emplace(pipelineId, pending->second);
+        return CompleteOwnedPipeline(pipelineId) == NriPicaPipelineRequest::Ready;
+    }
     auto owned = mImpl->OwnedPipelineObjects.Find(key);
     if (owned) {
         std::lock_guard statistics(mImpl->StatisticsMutex);

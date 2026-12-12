@@ -5,7 +5,8 @@ from pathlib import Path
 import re
 
 PREFIXES = ("SPIRV_CACHE_CONFIG", "SPIRV_CACHE", "PASS_SHADER_CACHE", "SHADERC_AUDIT",
-            "NRI_CACHE_LOAD", "NRI_PIPELINE_CACHE_STORE", "NRI_PIPELINE_CACHE", "SHADER_REUSE")
+            "NRI_CACHE_LOAD", "NRI_PIPELINE_CACHE_STORE", "NRI_PIPELINE_CACHE", "SHADER_REUSE",
+            "PIPELINE_WAITS", "HYBRID_PREPARATION")
 FIELDS = re.compile(r"(\w+)=([^\s]+)")
 
 
@@ -13,6 +14,7 @@ def session(lines):
     result = {}
     compiled = set()
     misses = 0
+    stalls = []
     for line in lines:
         _, tag, body = line.partition("TRIAEVUM_")
         if not tag:
@@ -24,6 +26,11 @@ def session(lines):
             row = dict(FIELDS.findall(text))
             if all(row.get(k) for k in ("stage", "source", "bytes")):
                 compiled.add((row["stage"], row["source"], row["bytes"]))
+        elif name == "PIPELINE_STALL":
+            row = dict(FIELDS.findall(text))
+            if all(re.fullmatch(r"[0-9]+(?:[.][0-9]+)?", row.get(k, ""))
+                   for k in ("frame", "shader_ms", "pipeline_ms")):
+                stalls.append({k: row[k] for k in ("frame", "shader_ms", "pipeline_ms")})
         elif name in PREFIXES:
             if name in result:
                 raise ValueError(f"multiple {name} records, supply one session per file")
@@ -35,6 +42,8 @@ def session(lines):
                 # Exclude paths and free-form error messages.
                 result[name] = {k: v for k, v in FIELDS.findall(text)
                                 if re.fullmatch(r"[0-9.]+", v) or k == "result"}
+    if stalls:
+        result["sampled_stalls"] = stalls
     if not result and not compiled and not misses:
         raise ValueError("no shader or pipeline diagnostics found")
     result["fragment_catalogue_miss_lines"] = misses

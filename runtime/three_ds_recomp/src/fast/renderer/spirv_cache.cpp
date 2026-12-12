@@ -45,12 +45,15 @@ bool ValidWords(std::span<const uint32_t> words) {
 }
 }
 
-void SpirvCache::Configure(std::filesystem::path directory, std::string compilerContract) {
+void SpirvCache::Configure(std::filesystem::path directory, std::string compilerContract, size_t residentBudget) {
     mDirectory = directory.empty() ? directory : directory / "spirv-v2";
     mCompilerContract = std::move(compilerContract);
     std::lock_guard lock(mStatsMutex);
     mLastWriteError.clear();
     mStats = {};
+    mResident.clear();
+    mResidentBudget = residentBudget;
+    mResidentBytes = 0;
 }
 
 std::filesystem::path SpirvCache::EntryPath(std::string_view source, SpirvStage stage) const {
@@ -145,6 +148,13 @@ std::vector<uint32_t> SpirvCache::Resolve(std::string_view source, SpirvStage st
     const Key key{stage, source};
     std::unique_lock lock(mStatsMutex);
     ++mStats.Requests;
+    for (auto it = mResident.begin(); it != mResident.end(); ++it) {
+        if (it->Stage == stage && it->Source == source) {
+            ++mStats.MemoryHits;
+            mResident.splice(mResident.begin(), mResident, it);
+            return it->Words;
+        }
+    }
     const auto [entry, producer] = mPending.try_emplace(key);
     if (!producer) {
         ++mStats.Coalesced;
@@ -154,7 +164,8 @@ std::vector<uint32_t> SpirvCache::Resolve(std::string_view source, SpirvStage st
         return pending.get();
     }
     lock.unlock();
-    // No future allocation or bytecode copy for uncontended lookups.
+    // Allocate the optional resident entry outside the registry lock.
+    std::list<Resident> fresh;
     std::vector<uint32_t> words;
     std::exception_ptr failure;
     try {
@@ -162,7 +173,23 @@ std::vector<uint32_t> SpirvCache::Resolve(std::string_view source, SpirvStage st
     } catch (...) {
         failure = std::current_exception();
     }
+    if (!failure && mResidentBudget && source.size() <= mResidentBudget &&
+        words.size() <= (mResidentBudget - source.size()) / sizeof(uint32_t)) {
+        try {
+            fresh.push_back({stage, std::string(source), words});
+        } catch (const std::bad_alloc&) {
+            // Cache pressure must not lose a valid result or strand waiters.
+        }
+    }
     lock.lock();
+    if (!fresh.empty()) {
+        while (mResident.size() >= 32 || mResidentBytes > mResidentBudget - fresh.front().Bytes()) {
+            mResidentBytes -= mResident.back().Bytes();
+            mResident.pop_back();
+        }
+        mResidentBytes += fresh.front().Bytes();
+        mResident.splice(mResident.begin(), fresh);
+    }
     auto done = mPending.extract(entry);
     lock.unlock();
     if (auto& waiters = done.mapped()) {

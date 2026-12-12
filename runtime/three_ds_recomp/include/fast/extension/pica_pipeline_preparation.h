@@ -18,6 +18,10 @@ struct PicaPipelinePreparationItem {
 // pack (FindPicaBuiltInFragmentSpirv in a host that embeds the families).
 using PicaBuiltInFragmentLookup = std::span<const uint32_t> (*)(
     const Renderer3ds::PicaShaderSourceIdentity& source, bool separateSamplers);
+// Also used by runtime replay with verified, resident title modules.
+PicaPipelinePreparationItem BuildPicaPipelinePreparationItem(
+    const PicaGraphicsPipelineManifestEntry& entry, VkFormat depthFormat,
+    std::span<const uint32_t> vertex, std::span<const uint32_t> fragment);
 // Shader spans borrow the pack and the built-in families, which must outlive
 // the item.
 PicaPipelinePreparationItem ResolvePicaPipelinePreparationItem(

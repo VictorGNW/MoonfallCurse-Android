@@ -2327,6 +2327,7 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
             cpuTimings.GrassSurfaceMilliseconds +
             cpuTimings.SceneStateMilliseconds +
             cpuTimings.TemporalStateMilliseconds;
+        if (mPipelineReplay.Pump) PumpNativePicaHistory(effectiveDraw);
         const size_t previousPipelineCount = mNativePicaPipelines.size();
         // Hybrid preparation: the specialized program draws once it and its
         // pipeline are ready, the draw's always-available program until then.
@@ -2409,17 +2410,36 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
         if (selectedPipeline == nullptr) {
             const auto completionStart = std::chrono::steady_clock::now();
             AdoptNativePicaProgram(shaderIt->second, true);
+            const auto shaderReady = std::chrono::steady_clock::now();
             selectedPipeline = &GetOrCreateNativePicaPipeline(
                 effectiveDraw, shaderIt->second, shaderVariant.Reactive,
                 shaderVariant.Domain, shaderVariant.RequestedFeatures,
                 shaderVariant.AppliedFeatures);
             if (mPreparationQueue) {
-                ++mNativePicaPreparationCounters.CompletedDraws;
-                const double milliseconds = std::chrono::duration<double, std::milli>(
-                    std::chrono::steady_clock::now() - completionStart).count();
-                mNativePicaPreparationCounters.CompleteMilliseconds += milliseconds;
-                mNativePicaPreparationCounters.MaximumCompleteMilliseconds =
-                    std::max(mNativePicaPreparationCounters.MaximumCompleteMilliseconds, milliseconds);
+                auto& counters = mNativePicaPreparationCounters;
+                ++counters.CompletedDraws;
+                const double shaderMs = std::chrono::duration<double, std::milli>(
+                    shaderReady - completionStart).count();
+                const double pipelineMs = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - shaderReady).count();
+                const double ms = shaderMs + pipelineMs;
+                auto& waits = counters.Waits;
+                waits.Record(mFrameCounter, shaderMs, pipelineMs);
+                if (ms >= Extension::PicaPipelineHistory::ThresholdMs) {
+                    if (waits.SlowDraws <= 8 || (ms >= 1000 && waits.Freezes <= 4))
+                        std::fprintf(stderr,
+                            "TRIAEVUM_PIPELINE_STALL frame=%llu fragment=%016llx shader_ms=%.3f pipeline_ms=%.3f\n",
+                            static_cast<unsigned long long>(mFrameCounter),
+                            static_cast<unsigned long long>(effectiveDraw.FragmentShaderKey), shaderMs, pipelineMs);
+                    if (pipelineMs >= Extension::PicaPipelineHistory::ThresholdMs && mPipelineReplay.History.Enabled() &&
+                        !mFrameReproducibleProgramSelection && !mNativePicaPrepassVariant &&
+                        !mNativePicaDrawGeometryGuideAtReset && !selectedProgram->EffectBlock &&
+                        mNriPicaPipelineBridge.OwnedPipelineReady(selectedPipeline->Id)) {
+                        mPipelineReplay.History.Observe(DescribeNativePicaPipeline(
+                            effectiveDraw, *selectedProgram, shaderVariant.Reactive, shaderVariant.Domain,
+                            shaderVariant.RequestedFeatures, shaderVariant.AppliedFeatures, false), pipelineMs);
+                    }
+                }
             }
         } else if (selectedProgram == &shaderIt->second) {
             ++mNativePicaPreparationCounters.SpecializedDraws;

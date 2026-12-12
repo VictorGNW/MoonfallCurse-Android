@@ -72,6 +72,31 @@ void CheckConcurrentResolve(const std::filesystem::path& directory, bool fail) {
     Check(restart.Stats().Hits == 1 && !restart.Stats().Compilations);
 }
 
+void CheckResident(const std::filesystem::path& directory) {
+    SpirvCache cache;
+    // Two one-byte sources plus two synthetic SPIR-V modules.
+    const size_t budget = 2 * (1 + module.size() * sizeof(uint32_t));
+    cache.Configure({}, "", budget);
+    cache.Resolve("a", SpirvStage::Fragment, Compile);
+    cache.Resolve("a", SpirvStage::Vertex, Compile);
+    Check(cache.Resolve("a", SpirvStage::Fragment, MustNotCompile) == module);
+    cache.Resolve("b", SpirvStage::Vertex, Compile);
+    Check(cache.Resolve("a", SpirvStage::Fragment, MustNotCompile) == module);
+    cache.Resolve("a", SpirvStage::Vertex, Compile);
+    Check(cache.Stats().Compilations == 4 && cache.Stats().MemoryHits == 2);
+    cache.Configure(directory, "first", budget);
+    cache.Resolve("a", SpirvStage::Fragment, Compile);
+    Check(cache.Stats().Writes == 1 && cache.Stats().MemoryHits == 0);
+    cache.Configure(directory, "first", budget);
+    cache.Resolve("a", SpirvStage::Fragment, MustNotCompile);
+    cache.Resolve("a", SpirvStage::Fragment, MustNotCompile);
+    Check(cache.Stats().Hits == 1 && cache.Stats().MemoryHits == 1);
+    cache.Configure(directory, "second", 1);
+    cache.Resolve("a", SpirvStage::Fragment, Compile);
+    cache.Resolve("a", SpirvStage::Fragment, MustNotCompile);
+    Check(cache.Stats().Compilations == 1 && cache.Stats().Hits == 1 && cache.Stats().MemoryHits == 0);
+}
+
 void CheckInvalidated(SpirvCache& cache) {
     auto before = cache.Stats();
     Check(cache.Resolve("source", SpirvStage::Vertex, Compile) == module);
@@ -84,6 +109,7 @@ int main() {
     const auto started = std::chrono::steady_clock::now();
     try {
         Directory root;
+        CheckResident(root.Path / "resident");
         CheckConcurrentResolve(root.Path / "parallel", false);
         CheckConcurrentResolve(root.Path / "retry", true);
         SpirvCache cache;

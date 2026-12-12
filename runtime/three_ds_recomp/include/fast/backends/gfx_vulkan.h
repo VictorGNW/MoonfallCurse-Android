@@ -83,6 +83,7 @@
 #include "fast/extension/pica_composition_schedule.h"
 #include "fast/extension/pica_extension_schedule.h"
 #include "fast/extension/pica_pipeline_manifest.h"
+#include "fast/extension/pica_pipeline_history.h"
 #include "fast/extension/pica_scene_publication_adapter.h"
 #include "fast/extension/reflection_ibl.h"
 #include "fast/extension/reflection_ibl_pass.h"
@@ -605,8 +606,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
         uint64_t CompletedDraws = 0;
         uint64_t ProgramTasks = 0;
         std::array<uint64_t, static_cast<size_t>(NativePicaUberUnavailable::Count)> UberUnavailable{};
-        double CompleteMilliseconds = 0.0;
-        double MaximumCompleteMilliseconds = 0.0;
+        Extension::PicaPipelineWaitStats Waits;
         uint64_t UberPrograms = 0;
         // Render-thread time acquiring always-available pipelines (a link,
         // or a wait for a part still being prepared).
@@ -1106,6 +1106,12 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     void ConfigureNativePicaAotShaders();
     void FinishNativePicaAotShaders();
     void PrewarmNativePicaPipelines();
+    void OpenNativePicaHistory();
+    void PumpNativePicaHistory(const GfxNativePicaDrawView& draw);
+    Extension::PicaGraphicsPipelineManifestEntry DescribeNativePicaPipeline(
+        const GfxNativePicaDrawView& draw, const NativePicaShaderProgram& shader, bool writesReactiveMask,
+        Extension::PicaShaderDomain domain, Extension::PicaShaderInstrumentationFeature requestedFeatures,
+        Extension::PicaShaderInstrumentationFeature appliedFeatures, bool outlineOcclusionOnly) const;
     void DestroyNativePicaPipelines();
     // Thread-safe: preparation threads resolve specialized programs.
     std::vector<uint32_t> ResolveNativePicaShaderSpirv(
@@ -1537,6 +1543,16 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     Extension::PicaVariantRequestRecorder mPicaVariantRequestRecorder;
     Extension::PicaGraphicsPipelineInventory mPicaPipelineInventory;
     Extension::PicaGraphicsPipelineManifest mPicaPipelineManifest;
+    struct PipelineReplay {
+        Extension::PicaPipelineHistory History;
+        struct Modules {
+            std::span<const uint32_t> Vertex, Fragment;
+        };
+        std::array<Modules, Extension::PicaPipelineHistory::Capacity> Resident{};
+        Extension::NriPicaPipelineId Pending{};
+        size_t Next = 0, Requested = 0, Ready = 0, Failed = 0;
+        bool Pump = false;
+    } mPipelineReplay;
     std::set<uint64_t> mPicaPipelinePrewarmedProfiles;
     std::mutex mPicaAotShaderLogMutex;
     std::set<std::tuple<Extension::PicaAotShaderStage, uint64_t, uint64_t, size_t>>
