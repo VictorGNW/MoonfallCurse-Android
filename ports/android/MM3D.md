@@ -1,12 +1,16 @@
-# Build MM3D-Android
+# Moonfall Curse · Android ARM64
 
-MM3D-Android uses TriAevum's **Moonfall Curse** Android flavor (`mc`), whose package ID is `org.triaevum.moonfallcurse`. The APK contains the ARM64 runtime, a precompiled title module and Forge. On the phone, Forge uses the system file picker and prepares the game from your own decrypted cartridge dump matching the [EUR recipe](../../titles/mm3d/forge/supported_revisions.json) or the [Android USA v1.1 recipe](../../titles/mm3d/forge/android_usa_v11.json). The two revisions share one native title module and one A32 registry because their executable is byte-identical. Forge verifies each revision’s own exheader and RomFS. USA v1.1 uses the English, French and Spanish archives in its own RomFS.
+Use the `mc` flavor for Moonfall Curse (`org.triaevum.moonfallcurse`). Check [product metadata](../../titles/mm3d/android.json) in the exact source revision. The `dev` flavor is a separate application. See the [Android platform notes](README.md) for native probes and the [publisher guide](../../docs/TRIAEVUM_ANDROID_RELEASE.md) for signing.
+
+## Match the cartridge to the build
+
+The main Android recipe uses the [EUR catalog](../../titles/mm3d/forge/supported_revisions.json). The [USA v1.1 change](https://github.com/VictorGNW/MoonfallCurse-Android/pull/2) adds `titles/mm3d/forge/android_usa_v11.json`, region selection and English, French and Spanish message archives. Both revisions use the same executable, title module and A32 registry. Forge checks the exheader and RomFS separately for each revision. Confirm the recipe, packager and native region handling are present together before advertising support. The historical MM3D-Mobile staging path is separate.
 
 ## Prepare the publisher build
 
 Use a Linux x86-64 host with Android SDK Platform 35, NDK r29, JDK 17, Gradle 8.13, CMake 3.30 or newer, Ninja, Python 3, Rust/Cargo with the `aarch64-linux-android` target, and ADB.
 
-The build needs the verified translated sources and reference package from the matching Moonfall Curse desktop release, its full source commit ID and the generated A32 registry directory `a32_generated_overlay_r18`. Run this from the checkout root after setting the indicated paths and commit:
+The build needs the verified translated sources and reference package from the matching Moonfall Curse desktop release, the full source commit ID of the checkout being packaged and the generated A32 registry directory `a32_generated_overlay_r18`. Run this from the checkout root after setting the indicated paths and commit:
 
 ```bash
 python3 tools/android/android_release.py --title mm3d \
@@ -30,7 +34,7 @@ adb devices -l
 adb install -r "$MM3D_APK"
 ```
 
-Open **Moonfall Curse**, select your own compatible dump and let Forge finish. On a test device, verify first launch, gameplay, saving and reloading, overlay editing, controller input and background/resume. The Android release guide tracks the remaining qualification checks.
+Verify the package, signing certificate and version code before updating. Preserve existing saves. Open **Moonfall Curse**, select your own compatible dump and let Forge finish. On a test device, verify first launch, gameplay, saving and reloading, overlay editing, controller input and background/resume. The Android release guide tracks the remaining qualification checks.
 
 If startup fails, collect the app's diagnostics or read the native logs:
 
@@ -65,3 +69,58 @@ python3 tools/android/prepare_mm3d_data.py \
 ```
 
 The legacy staging directory contains ROM-derived data. Keep it private and use the Forge workflow above for Moonfall Curse.
+
+
+## Options specific to the Android integration branch
+
+The following notes describe [the integration snapshot](https://github.com/VictorGNW/MoonfallCurse-Android/commit/43bf8fe714ae502fc58c5da5f80a9919c8e89c6b). Check the selected revision before using these controls. Optional device pipeline preparation may increase install time, storage use and temperature. Skipping it still leaves the mandatory game data and portable shader pack.
+
+### Mesa Turnip on compatible Adreno GPUs
+
+The launcher offers **GPU driver**. The default **Auto** setting tries the
+bundled Mesa Turnip 26.3.0 on a Qualcomm Adreno 600-series GPU reported by the
+system Vulkan driver. Auto uses system Vulkan on other GPUs. Choose
+**Use system driver** to turn off Turnip or **Import Turnip ZIP** to use your
+own AdrenoTools-compatible package. Previously installed imports keep their
+selection. Switching between modes keeps the imported package available.
+
+An import must contain a single ARM64 driver or a `meta.json` with
+`libraryName` beside the selected library. Both Turnip choices require an
+Android Vulkan 1.2+ driver with surface and swapchain support. If a choice
+fails its probe or the previous launch stops before presenting a frame, the
+game uses system Vulkan on the next launch. Reselect the driver to retry.
+Forge continues to prepare pipelines using system Vulkan. Driver-specific
+pipeline caches are isolated and portable SPIR-V is shared.
+
+The publisher stage downloads the pinned Turnip 26.3.0 ZIP and verifies its
+SHA-256 before staging the library. For offline staging, set
+`TRIAEVUM_ANDROID_TURNIP_ARCHIVE` to the same ZIP. Native builds configured
+with `-DTRIAEVUM_ANDROID_TURNIP=OFF` omit the loader and driver.
+
+The Android graphics menu offers Off, FXAA and SMAA. Old MSAA and TAA
+selections become FXAA. The texture filtering toggle selects up to 16×
+anisotropy and up to four mip levels when enabled. SGSR remains a separate
+upscaling option.
+
+For a device comparison, use the same graphics preset and scene with each
+driver. Record time to first frame, frame times for the first and repeated
+runs, and any startup or presentation errors. Include the phone, Android
+version, GPU and Turnip package version.
+
+### Enhanced for Mobile
+
+The revised preset keeps the 2× interpolation option and extended draw
+distance. It selects SMAA 1x with FXAA as a capability fallback, up to 16×
+anisotropy and up to four mip levels, generating missing levels for eligible textures. The
+scene uses 80% of the presentation extent, and Authentic uses 50%.
+Android supplies the fullscreen surface size automatically. The Android host
+config can still set a developer cap with `maximum_surface_short_edge`.
+
+SGSR v1 Edge Direction runs inside the Vulkan offscreen scene composition
+at a proven before-HUD boundary. SMAA is resolved before this composition.
+The game uses bilinear scaling when the EdgeDir variant cannot be initialized
+or the scene has no eligible boundary. The HUD at a promoted boundary and
+Android touch controls are drawn after scene upscaling. Vulkan, driver name
+and GPU performance measurements on devices are still required. Existing
+configuration files keep their recorded settings. Reselect **Enhanced for
+Mobile** to apply the updated values.
