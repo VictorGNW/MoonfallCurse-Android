@@ -1,4 +1,7 @@
 #include "oot3d_native_pica_vulkan_bridge.h"
+#ifdef TRIAEVUM_HNR_SHADOW
+#include "hybrid/hnr_shadow.h"
+#endif
 #include "oot3d_native_vertex_binaries.h"
 #include "oot3d_static_shadow_actor_catalog.h"
 
@@ -466,6 +469,22 @@ bool SubmitOot3dPicaVulkanDrawPlan(
             return renderingApi.SubmitPicaDraw(draw, error);
         });
 }
+
+#ifdef TRIAEVUM_HNR_SHADOW
+bool Hnr::SubmitObserved(ShadowSequence& shadow, Fast::Renderer3ds::PicaRenderBackend& backend,
+                         const Oot3dPicaVulkanDrawPlan& plan, std::string* error, uint64_t target,
+                         const Oot3dPicaVulkanDrawOverrides* overrides,
+                         Oot3dPicaVulkanDrawBridgeTiming* timing) {
+    return WithOot3dPicaVulkanDrawView(
+        plan, error, target, overrides, timing, true,
+        [&](const Fast::Renderer3ds::PicaDrawView& draw) {
+            if (!backend.SubmitPicaDraw(draw, error))
+                return false;
+            shadow.Observe(draw);
+            return true;
+        });
+}
+#endif
 
 bool PrepareOot3dPicaVulkanSequenceDraw(
     Oot3d::Renderer::PicaRenderBackend& renderingApi,

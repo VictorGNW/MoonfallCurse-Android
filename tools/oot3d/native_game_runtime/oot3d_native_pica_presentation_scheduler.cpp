@@ -1,4 +1,7 @@
 #include "oot3d_native_pica_presentation_scheduler.h"
+#ifdef TRIAEVUM_HNR_SHADOW
+#include "hybrid/hnr_shadow.h"
+#endif
 
 #include "oot3d_native_pica_composition.h"
 #include "oot3d_native_pica_vulkan_bridge.h"
@@ -262,6 +265,12 @@ bool Oot3dPicaPresentationScheduler::Execute(
   mStats.CompositionDrawReferencesPublished +=
       mCompositionDrawScratch.size();
 
+#ifdef TRIAEVUM_HNR_SHADOW
+  Hnr::ShadowSequence shadow{compositionSequenceId, renderTargetNamespace,
+                             static_cast<unsigned>(kind), mCompositionDrawScratch,
+                             *mPresentationSerial, mStats.Resets};
+  using Event = Hnr::ShadowSequence::Event;
+#endif
   // Presentation work the backend needs ahead of native order (this sample's
   // shadow casters before their receivers) receives the draws it selects
   // first; every draw is still submitted below, in native order, exactly once.
@@ -318,6 +327,9 @@ bool Oot3dPicaPresentationScheduler::Execute(
                                          renderTargetNamespace)) {
       return false;
     }
+#ifdef TRIAEVUM_HNR_SHADOW
+    shadow.Record(Event::Fill, fill.CompletionId);
+#endif
     ++mStats.MemoryFillsExecuted;
     return true;
   };
@@ -337,6 +349,10 @@ bool Oot3dPicaPresentationScheduler::Execute(
     }
     mSnapshotCompletions[MakeSnapshotTarget(transfer, renderTargetNamespace)] =
         transfer.CompletionId;
+#ifdef TRIAEVUM_HNR_SHADOW
+    shadow.Record(materializeGuest ? Event::Materialize : Event::Transfer,
+                  transfer.CompletionId);
+#endif
     ++mStats.DisplaySnapshotsExecuted;
     topSnapshotExecuted =
         topSnapshotExecuted || SameTransfer(transfer, sample.TopTransfer);
@@ -363,7 +379,11 @@ bool Oot3dPicaPresentationScheduler::Execute(
     if (!mOmittedDrawScratch[drawIndex]) {
       OptionalTimer timer(mTimings.Enabled, mTimings.DrawSubmissionSeconds);
       Oot3dPicaVulkanDrawBridgeTiming bridgeTiming;
+#ifdef TRIAEVUM_HNR_SHADOW
+      const bool submitted = Hnr::SubmitObserved(shadow,
+#else
       const bool submitted = SubmitOot3dPicaVulkanDrawPlan(
+#endif
           backend, draw, error, renderTargetNamespace, &overrides,
           mTimings.Enabled ? &bridgeTiming : nullptr);
       if (mTimings.Enabled) {
@@ -403,6 +423,9 @@ bool Oot3dPicaPresentationScheduler::Execute(
       SetError(error, "PICA dependency flush cannot present a scanout");
       return false;
     }
+#ifdef TRIAEVUM_HNR_SHADOW
+    shadow.Complete = true;
+#endif
     mAccumulator.CompleteDependencyWork();
     return true;
   }
@@ -422,8 +445,14 @@ bool Oot3dPicaPresentationScheduler::Execute(
         return false;
       }
     }
+#ifdef TRIAEVUM_HNR_SHADOW
+    shadow.Record(Event::Present, sample.TopTransfer.CompletionId);
+#endif
     ++mStats.PresentedTransfers;
   }
+#ifdef TRIAEVUM_HNR_SHADOW
+  shadow.Complete = true;
+#endif
   return true;
 }
 

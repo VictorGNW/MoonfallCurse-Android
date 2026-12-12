@@ -1,0 +1,57 @@
+# Renderizador híbrido experimental do MM3D
+
+A opção de diagnóstico compara a composição publicada com a visão entregue ao backend em cada submissão bem-sucedida do agendador. Todos os draws ainda passam por `SubmitPicaDraw`. O protótipo de roteamento roda apenas nos testes de CPU. Não há bypass, novo dispositivo Vulkan, mudança de cache, APK ou ganho medido.
+
+## Reprodução
+
+Na raiz do projeto em Linux com Bash, Python 3 e GCC 14 com C++20, execute o [teste local](../../scripts/hnr/check-host.sh).
+
+```sh
+scripts/hnr/check-host.sh
+```
+
+Ele usa o pacote SPIR-V existente e o backend de gravação dos testes da ponte. Compila o agendador e a ponte com o diagnóstico ligado e desligado, reutilizando as demais unidades. Verifica a ausência de log no padrão, uma indicação sintética de opaco, ordenação, transferência, replay e materialização. O teste negativo injeta duas discrepâncias em uma sequência isolada.
+
+Para um build de diagnóstico, acrescente `-DTRIAEVUM_HNR_SHADOW=ON` ao configurar o CMake de `ports/android/runtime`. A definição é privada de `oot3d_native_pica_vulkan_bridge`. O padrão OFF exclui o observador na compilação. A ponte é compartilhada com outros títulos. Confirme o título e a revisão antes de interpretar qualquer captura.
+
+```sh
+python3 scripts/hnr/summarize.py native-stderr.log
+```
+
+O [resumo](../../scripts/hnr/summarize.py) retorna 0 com amostras válidas, 1 com erros e 2 sem registros. Use um arquivo por sessão. Não publique logs brutos com dados pessoais.
+
+## Como interpretar
+
+- `TRIAEVUM_HNR_SHADOW` registra as primeiras três sequências e múltiplos de 127, além de falhas após publicação. A comparação ocorre em todos os draws do agendador quando compilada. O observador mantém apenas contadores e uma referência temporária ao vetor publicado. Nenhum ponteiro guest é persistido.
+- `seq`, `ns`, `host` e `resets` identificam a sequência de composição, namespace, apresentação do host e resets do agendador. Não identificam a geração de uma lista guest nem o refresh original. `kind` vale 0 para atual, 1 para interpolado, 2 para repetido, 3 para flush de dependência e 4 para frame nativo.
+- `expected` exclui o HUD omitido. `draws` conta submissões aceitas. `mismatches` compara posição, ID, alvo, domínio e atribuição, incluindo identidade temporal. `identified` conta identidades temporais disponíveis. `complete=0` ou divergências exigem investigação. A publicação e a submissão usam o mesmo plano de origem, portanto essa checagem não prova equivalência com uma captura independente do jogo.
+- `order` resume a ordem de eventos, IDs, origem da lista, pipeline e identidade temporal disponível. Não é hash de pixels nem identidade estável entre sessões. `materialize` conta solicitações de visibilidade guest da cópia, não confirma entrega de interrupção. O agendador original continua dono de PPF/GSP. Apresentações de snapshots já existentes fora de Execute não entram na amostra.
+- `opaque` e `candidates` indicam cobertura observada. O filtro exclui atores, sombras projetadas, testes alpha/stencil, mistura com destino, cópias pendentes e outras incertezas. ONE/ZERO usa a regra de substituição do próprio backend. A primeira combinação de PC e pipeline por amostra serve para investigação. Não prova imobilidade, ausência de skinning, equivalência de material ou ausência de alias parcial. A frequência do primeiro candidato não é frequência de todos os materiais.
+
+## Inventário e limites
+
+Base e355202. O agendador comparado no TriAevum e em contatg/MoonfallCurse-Android tinha o mesmo blob db534b6. Não houve importação. [Adaptador](../../titles/mm3d/adapter/mm3d_title_session.cpp) e [rastreador](../../titles/mm3d/adapter/mm3d_pica_composition.cpp) já verificam blocos e palavras de guarda da imagem prevista. A revisão documentada é EUR v1.1. Não generalizar os endereços para USA ou outra revisão.
+
+| Evidência no adaptador | Uso e restrição |
+|---|---|
+| Visita 0x005EF054, lista em r0 | Retorno 0x0011EF3C delimita opacos e 0x0011EF58 translúcidos. Há outras visitas à mesma função. |
+| Skybox 0x005B51D0 | Domínio distinto dos opacos da cena. |
+| Modelo com vtable verificada e recursos a partir de +0x90 | Identidade e vida útil. Ainda falta provar layout de geometria, material e transformações de um emissor específico. |
+| Layout 0x00126294, finalização 0x001262E0 e quads 0x0012C6A8 | Um lote pode ser descarregado pelo proprietário seguinte. Não substituir por endereço ou ordem isolados. |
+
+## Estado do plano
+
+| Item | Entrega atual e próximo limite |
+|---|---|
+| HNR-001/002 | Inventário e [observação da ponte](../../tools/oot3d/native_game_runtime/hybrid/hnr_shadow.h). Falta ligar a captura independente ao emissor correto, inclusive saltos e gerações guest. |
+| HNR-003/006 | [Contrato CPU](../../tools/oot3d/native_game_runtime/hybrid/hnr_route.h) com ordem explícita, geração, refresh, namespace, versão e intervalos físicos. Preflight sem escrita, revalidação, fallback antes do commit e parada em erro. A agenda é emprestada e deve permanecer imutável. O dono precisa recapturar versões após execução. Não há integração com o tracker persistente da GPU. |
+| HNR-004/005 | Observação parcial e triângulo opaco sintético. [Testes](../../tools/oot3d/native_game_runtime/hybrid/hnr_tests.cpp) usam um contrato restrito a float3, cor sólida, alvo e depth de 4 bytes por pixel. Nenhum material real autorizado. |
+| HNR-007 | Pendente de ABI comprovada, recursos e teste diferencial. Antes de substituir, integrar a preparação e o consumo da composição sem perder eventos ou escrever duas vezes. |
+| HNR-008 | Resumo e protocolo abaixo. Custos reais desconhecidos. |
+| HNR-009 | Contratos CPU independem de Vulkan. [Modern](../../runtime/three_ds_recomp/src/fast/backends/gfx_vulkan.cpp) pede Vulkan 1.2. O [device](../../runtime/three_ds_recomp/src/fast/backends/gfx_vulkan_device.cpp) condiciona synchronization2 e dynamic rendering a 1.2, extensões e features. [Legacy](LEGACY_VULKAN_1_1.md) ainda requer inicialização própria, passes clássicos, sincronização compatível, validação dos formatos e auditoria SPIR-V 1.3. |
+
+## Próxima validação
+
+1. Comparar OFF e ON na mesma revisão, cena, opções, resolução, driver e condição térmica. Separar cache frio e quente, interpolação e frame original. Registrar p50/p95/p99, RSS, tempo CPU/GPU e energia por frame. Comparar repetições para estimar o custo da instrumentação.
+2. Exigir zero discrepâncias, conferir pausas, restauração, troca de alvo, cópias, aliasing e HUD. Uma captura representativa com proveniência de modelo e material é necessária para selecionar o primeiro caso real. Logs agregados sozinhos não demonstram a ABI.
+3. Só então comparar cor, depth/stencil e efeitos observáveis do primeiro executor com a referência PICA. Repetir em Mali, Adreno e Xclipse antes de qualquer ativação por padrão.

@@ -10,6 +10,7 @@ Leia primeiro AGENTS.md na raiz e docs/DEVELOPMENT_STATUS.md. Consulte apenas os
 | GSR EdgeDir | [optimization/GSR_EDGEDIR.md](optimization/GSR_EDGEDIR.md) |
 | Diagnóstico de stutters | [optimization/FRAME_TIME_TRIAGE.md](optimization/FRAME_TIME_TRIAGE.md) |
 | Renderizador moderno | [renderer/MODERN_VULKAN.md](renderer/MODERN_VULKAN.md) |
+| Renderizador híbrido experimental | [HNR.md](renderer/HNR.md) |
 | Legacy Vulkan 1.1 | [renderer/LEGACY_VULKAN_1_1.md](renderer/LEGACY_VULKAN_1_1.md) |
 | Enhanced for Mobile | [presets/ENHANCED_MOBILE.md](presets/ENHANCED_MOBILE.md) |
 | Forks e upstream | [upstream/FORK_REGISTRY.md](upstream/FORK_REGISTRY.md) |

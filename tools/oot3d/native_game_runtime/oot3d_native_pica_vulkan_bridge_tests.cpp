@@ -889,6 +889,44 @@ int main() {
                     aheadBackend.GuestCopyCompletions == 1U,
                 "split frames executed native work twice");
     }
+    {
+        // Synthetic opaque triangle. The diagnostic may nominate it, but must
+        // leave the exact same single draw and transfer on the original path.
+        using namespace Oot3dNativeGame;
+        RecordingBackend recording;
+        Oot3dPicaPresentationScheduler audit;
+        Oot3dPicaVulkanDrawPlan opaque{};
+        opaque.SubmissionId = 32;
+        opaque.CompositionDomain = Oot3dPicaCompositionDomain::Scene;
+        opaque.Composition.Layer = Oot3dPicaCompositionLayer::OpaqueWorld;
+        opaque.Composition.Provenance = Oot3dPicaCompositionProvenance::NativeControlFlow;
+        opaque.Composition.SourcePc = 9;
+        opaque.CanonicalIdentity.PipelineId = 5;
+        opaque.GeometryIdentityAvailable = true;
+        opaque.GeometryIdentity = 1;
+        opaque.GeometryContentVersion = 1;
+        opaque.State.Framebuffer = plan.State.Framebuffer;
+        auto& merger = opaque.State.OutputMerger;
+        merger.ColorWriteMask = 15;
+        merger.Depth.TestEnabled = merger.Depth.WriteEnabled = true;
+        merger.Blend.Enabled = true;
+        opaque.VertexCount = 3;
+        constexpr float positions[] = {-1, -1, 0, 1, -1, 0, 0, 1, 0};
+        auto& binding = opaque.VertexBindings.emplace_back();
+        binding.ByteStride = 12;
+        binding.Bytes.resize(sizeof(positions));
+        std::memcpy(binding.Bytes.data(), positions, sizeof(positions));
+        opaque.VertexAttributes.push_back({0, 0, Oot3dPicaVertexFormat::Float, 3, 0});
+        Oot3dPicaVisualFrameViewSample sample{};
+        sample.TopTransfer = topTransfer;
+        sample.Draws.push_back({.BasePlan = &opaque});
+        audit.BeginPresentation(42);
+        Require(audit.Execute(recording, sample, 7,
+                    Oot3dPicaPresentationExecutionKind::CurrentFrame, true, &error), error);
+        Require(recording.Operations == std::vector<std::string>{
+                    "composition:1:1", "draw:32", "transfer:41", "present:41"},
+                "diagnostics changed the opaque draw sequence");
+    }
     std::cout << "oot3d_native_pica_vulkan_bridge_tests: ok\n";
     return 0;
 }
