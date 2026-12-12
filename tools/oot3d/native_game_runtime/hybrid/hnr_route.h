@@ -72,22 +72,26 @@ struct NativeDrawPacket {
 };
 
 struct Proof {
-    MaterialKey Allowed;
-    bool StaticOpaque;
-    bool FormatsAndStateMatch;
-    bool SideEffectsPreserved;
+    MaterialKey Allowed{};
+    bool StaticOpaque = false;
+    bool FormatsAndStateMatch = false;
+    bool SideEffectsPreserved = false;
 };
 
 enum class Readiness { Unsupported, Ready, Error };
 enum class Result { Original, Native, Failed };
+
+inline bool FitsFloat3Triangles(uint32_t count, uint64_t bytes) noexcept {
+    return count && count % 3 == 0 && uint64_t{count} * 12 <= bytes;
+}
 
 inline bool Eligible(const NativeDrawPacket& packet, const Bindings& live, const Proof& proof) {
     if (!proof.StaticOpaque || !proof.FormatsAndStateMatch || !proof.SideEffectsPreserved ||
         !packet.Key.Revision || !packet.Key.Material || !packet.Key.SourcePc ||
         packet.Key != proof.Allowed || !live.Valid() || live != packet.Resources ||
         !packet.Width || !packet.Height || packet.Rgba[3] != 255 ||
-        !packet.VertexCount || packet.VertexCount % 3 ||
-        uint64_t{packet.VertexCount} * 12 > live.Positions.Bytes)
+        !FitsFloat3Triangles(packet.VertexCount, live.Positions.Bytes) ||
+        ((live.Positions.Address | live.Color.Address | live.Depth.Address) & 3U))
         return false;
     // The prototype uses four bytes per pixel for both color and depth.
     const auto bytes = uint64_t{packet.Width} * packet.Height * 4;
@@ -119,15 +123,19 @@ public:
         }
         mStopped = true; // fail closed on exceptions or early return
         ++mNext;
+        // A preparation callback can invalidate or refresh the caller's
+        // storage. Commit the same immutable values that passed preflight.
+        NativeDrawPacket snapshot{};
         bool native = false;
         if (event.Kind == Operation::Draw && candidate && candidate->Event == event &&
             Eligible(*candidate, live, proof)) {
-            const auto ready = prepare(*candidate);
+            snapshot = *candidate;
+            const auto ready = prepare(static_cast<const NativeDrawPacket&>(snapshot));
             if (ready == Readiness::Error)
                 return Result::Failed;
-            native = ready == Readiness::Ready && Eligible(*candidate, live, proof);
+            native = ready == Readiness::Ready && Eligible(snapshot, live, proof);
         }
-        const bool ok = native ? commit(*candidate) : original();
+        const bool ok = native ? commit(static_cast<const NativeDrawPacket&>(snapshot)) : original();
         // Reacquire output versions from the owner before subsequent reads.
         // An opaque original callback may have changed any binding.
         if (native) {

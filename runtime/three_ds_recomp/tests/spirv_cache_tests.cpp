@@ -32,6 +32,46 @@ void Put(const std::filesystem::path& path, std::span<const uint8_t> bytes) {
     output.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
     Check(bool(output));
 }
+void CheckConcurrentResolve(const std::filesystem::path& directory, bool fail) {
+    SpirvCache cache;
+    cache.Configure(directory, "compiler/parallel");
+    std::atomic<int> calls = 0, accepted = 0;
+    std::promise<void> entered, release;
+    auto ready = release.get_future().share();
+    auto resolve = [&] {
+        try {
+            auto words = cache.Resolve("same", SpirvStage::Fragment, [&] {
+                if (++calls == 1) entered.set_value();
+                ready.wait();
+                if (fail) throw std::runtime_error("synthetic failure");
+                return module;
+            });
+            if (!fail && words == module) ++accepted;
+        } catch (const std::runtime_error& error) {
+            if (fail && std::string_view(error.what()) == "synthetic failure") ++accepted;
+        }
+    };
+    std::thread producer(resolve);
+    entered.get_future().wait();
+    std::thread follower(resolve);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!cache.Stats().Coalesced && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    // The same text in a different stage must progress independently.
+    auto other = cache.Resolve("same", SpirvStage::Vertex, Compile);
+    release.set_value();
+    producer.join();
+    follower.join();
+    const auto stats = cache.Stats();
+    Check(other == module && calls == 1 && accepted == 2 && stats.Coalesced == 1);
+    Check(stats.Requests == 3 && stats.Compilations == 2 && stats.CompilationFailures == unsigned(fail));
+    Check(cache.Resolve("same", SpirvStage::Fragment, fail ? Compile : MustNotCompile) == module);
+    SpirvCache restart;
+    restart.Configure(directory, "compiler/parallel");
+    Check(restart.Resolve("same", SpirvStage::Fragment, MustNotCompile) == module);
+    Check(restart.Stats().Hits == 1 && !restart.Stats().Compilations);
+}
+
 void CheckInvalidated(SpirvCache& cache) {
     auto before = cache.Stats();
     Check(cache.Resolve("source", SpirvStage::Vertex, Compile) == module);
@@ -44,6 +84,8 @@ int main() {
     const auto started = std::chrono::steady_clock::now();
     try {
         Directory root;
+        CheckConcurrentResolve(root.Path / "parallel", false);
+        CheckConcurrentResolve(root.Path / "retry", true);
         SpirvCache cache;
         const auto directory = root.Path / "cache";
         cache.Configure(directory, "compiler/flags-v1");

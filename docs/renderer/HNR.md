@@ -55,3 +55,9 @@ Base e355202. O agendador comparado no TriAevum e em contatg/MoonfallCurse-Andro
 1. Comparar OFF e ON na mesma revisão, cena, opções, resolução, driver e condição térmica. Separar cache frio e quente, interpolação e frame original. Registrar p50/p95/p99, RSS, tempo CPU/GPU e energia por frame. Comparar repetições para estimar o custo da instrumentação.
 2. Exigir zero discrepâncias, conferir pausas, restauração, troca de alvo, cópias, aliasing e HUD. Uma captura representativa com proveniência de modelo e material é necessária para selecionar o primeiro caso real. Logs agregados sozinhos não demonstram a ABI.
 3. Só então comparar cor, depth/stencil e efeitos observáveis do primeiro executor com a referência PICA. Repetir em Mali, Adreno e Xclipse antes de qualquer ativação por padrão.
+
+### Filtro de geometria
+
+O contador `simple` restringe os candidatos a triângulos sem índices ou texturas, com um atributo float3, passo de 12 bytes e espaço suficiente no buffer. `simple_pc` e `simple_pipeline` registram a primeira ocorrência na amostra. O resumo mantém compatibilidade com registros antigos e conta em `shape_samples` somente amostras com o filtro. Não há garantia de que o atributo represente posição ou de que a matriz e o material sejam conhecidos.
+
+O roteador de CPU exige alinhamento de quatro bytes para o caso sintético, usa uma cópia do packet durante preparação e commit e revalida os recursos após a preparação. Os testes cobrem buffer curto, endereço desalinhado, mudança do packet original e ausência de prova. A indicação de geometria não autoriza o roteador a substituir draws do jogo.

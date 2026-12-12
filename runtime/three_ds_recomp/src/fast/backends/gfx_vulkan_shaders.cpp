@@ -77,7 +77,7 @@ std::string GfxRenderingAPIVulkan::BuildFragmentShaderSource(uint64_t shaderId0,
 }
 
 std::vector<uint32_t> GfxRenderingAPIVulkan::CompileShaderSpirv(
-    const std::string& source, bool vertexShader, const char* sourceName) {
+    std::string_view source, bool vertexShader, const char* sourceName) {
     const auto stage = vertexShader ? Renderer::SpirvStage::Vertex : Renderer::SpirvStage::Fragment;
     if (const auto artifact = Renderer::FindBuiltinPassShaderSpirv(source, stage, {}, 1); !artifact.empty()) {
         if (mPicaEffectiveShaderInventory.Enabled())
@@ -89,7 +89,17 @@ std::vector<uint32_t> GfxRenderingAPIVulkan::CompileShaderSpirv(
         if (mPicaEffectiveShaderInventory.Enabled())
             std::fprintf(stderr, "TRIAEVUM_RUNTIME_SHADER_COMPILE stage=%s name=%s\n",
                          vertexShader ? "vertex" : "fragment", sourceName);
-        return Renderer::CompileShadercSpirv(source, stage, sourceName);
+        auto words = Renderer::CompileShadercSpirv(source, stage, sourceName);
+        // Distinguish actual shaderc work from catalogue misses even when
+        // Android kills the process before the shutdown summary.
+        const auto total = mRuntimeSpirvCompiles.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (total <= 8 || (total & (total - 1)) == 0) {
+            const auto id = Renderer3ds::IdentifyPicaShaderSource(source);
+            std::fprintf(stderr, "TRIAEVUM_SPIRV_COMPILED total=%llu stage=%s source=%llu bytes=%zu\n",
+                         static_cast<unsigned long long>(total), vertexShader ? "vertex" : "fragment",
+                         static_cast<unsigned long long>(id.Id), source.size());
+        }
+        return words;
     });
     if (failures == 0 && mCompiledShaderCache.Stats().WriteFailures != 0)
         SPDLOG_WARN("Shader cache persistence unavailable; rendering continues: {}",
@@ -98,8 +108,15 @@ std::vector<uint32_t> GfxRenderingAPIVulkan::CompileShaderSpirv(
 }
 
 void GfxRenderingAPIVulkan::ConfigureNativePicaAotShaders() {
-    mCompiledShaderCache.Configure(VulkanShaderCacheDirectory(), Renderer::ShadercCompilerContract());
-    mNriInterop.Shaders().Configure(VulkanShaderCacheDirectory());
+    const auto directory = VulkanShaderCacheDirectory();
+    const auto& contract = Renderer::ShadercCompilerContract();
+    mCompiledShaderCache.Configure(directory, contract);
+    mNriInterop.Shaders().Configure(directory);
+    mRuntimeSpirvCompiles = 0;
+    const auto contractId = contract.empty() ? 0ULL : Renderer3ds::IdentifyPicaShaderSource(contract).Id;
+    std::fprintf(stderr, "TRIAEVUM_SPIRV_CACHE_CONFIG directory=%d compiler=%d enabled=%d contract=%llu\n",
+                 int(!directory.empty()), int(!contract.empty()), int(mCompiledShaderCache.Enabled()),
+                 static_cast<unsigned long long>(contractId));
     // Alpha shadow casters of the parametric bases (built-in, finite).
     mNriInterop.Shaders().AddArtifacts(Extension::CasterFragmentArtifacts());
     // Alpha shadow casters of specialized programs are title-derived: the
@@ -248,6 +265,10 @@ void GfxRenderingAPIVulkan::FinishNativePicaAotShaders() {
             static_cast<unsigned long long>(cache.Writes), static_cast<unsigned long long>(cache.WriteFailures),
             cache.CompileNanoseconds / 1e6, cache.ReadNanoseconds / 1e6, cache.WriteNanoseconds / 1e6,
             mCompiledShaderCache.Enabled() ? 1 : 0);
+        std::fprintf(stderr, "TRIAEVUM_SHADER_REUSE spirv_joined=%llu pass_joined=%llu pass_rejected=%llu\n",
+                     static_cast<unsigned long long>(cache.Coalesced),
+                     static_cast<unsigned long long>(passes.Coalesced),
+                     static_cast<unsigned long long>(passes.Rejected));
         const auto audit = Fast::Renderer::ShadercCompilationAudit();
         std::fprintf(stderr, "TRIAEVUM_SHADERC_AUDIT calls=%llu compile_ms=%.3f\n",
                      static_cast<unsigned long long>(audit.Calls), audit.Nanoseconds / 1e6);
@@ -394,7 +415,7 @@ GfxRenderingAPIVulkan::ResolveNativePicaShaderSpirv(
         }
     }
     if (!mPicaAotShaderPack.Loaded()) {
-        return CompileShaderSpirv(std::string(source), vertexShader,
+        return CompileShaderSpirv(source, vertexShader,
                                   sourceName);
     }
     const auto binary = mPicaAotShaderPack.Find(stage, source);
@@ -426,7 +447,7 @@ GfxRenderingAPIVulkan::ResolveNativePicaShaderSpirv(
             std::string(Extension::PicaAotShaderStageName(stage)) +
             " module for " + Extension::FormatPicaAotShaderId(identity.Id));
     }
-    return CompileShaderSpirv(std::string(source), vertexShader,
+    return CompileShaderSpirv(source, vertexShader,
                               sourceName);
 }
 

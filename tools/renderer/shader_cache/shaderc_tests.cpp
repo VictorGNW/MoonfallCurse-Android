@@ -25,6 +25,23 @@ int main() {
         });
         if (actual != expected || cache.Stats().Hits != 1 || cache.Stats().Compilations != 0)
             throw std::runtime_error("warm compiler output changed");
+        // Use a synthetic source outside the embedded pass catalogue, so
+        // the cold and warm paths really exercise shaderc and disk reuse.
+        CachedPassShaderCompiler passes;
+        const std::string fragment =
+            "#version 450\nlayout(location=0) out vec4 c; void main(){c=vec4(float(GRASS_AUXILIARY_OUTPUTS));}";
+        const auto variant = [&](const char* value) {
+            return passes.Resolve(fragment, SpirvStage::Fragment, "macro.frag",
+                                  {{"GRASS_AUXILIARY_OUTPUTS", value}});
+        };
+        passes.Configure(directory);
+        const auto first = variant("0"), second = variant("1");
+        if (first == second || passes.Stats().Compilations != 2 || passes.Stats().Writes != 2)
+            throw std::runtime_error("macro variants shared bytecode");
+        passes.Configure(directory);
+        if (variant("1") != second || variant("0") != first ||
+            passes.Stats().Compilations || passes.Stats().Hits != 2)
+            throw std::runtime_error("pass cache lost macro variants");
         std::cout << "Real shaderc cold/warm parity: " << expected.size() << " words; " << contract << '\n';
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; result = 1; }
     std::filesystem::remove_all(directory);

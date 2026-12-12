@@ -35,7 +35,7 @@ for mode in off on; do
     "$tmp/bridge" 2>"$tmp/$mode.log" || { cat "$tmp/$mode.log"; exit 1; }
 done
 if grep -q TRIAEVUM_HNR_SHADOW "$tmp/off.log"; then exit 1; fi
-grep -q "host=42 .*candidates=1 first_pc=00000009 first_pipeline=0000000000000005" "$tmp/on.log"
+grep -q "host=42 .*candidates=1 first_pc=00000009 first_pipeline=0000000000000005 .*simple=1 simple_pc=00000009 simple_pipeline=0000000000000005" "$tmp/on.log"
 grep -q 'materialize=1' "$tmp/on.log"
 grep -q 'kind=1 .*materialize=0' "$tmp/on.log"
 python3 ../../../scripts/hnr/summarize.py "$tmp/on.log"

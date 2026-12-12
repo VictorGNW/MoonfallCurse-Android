@@ -1101,7 +1101,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
         const char* sourceName,
         std::vector<uint32_t>* spirvOutput = nullptr);
     std::vector<uint32_t> CompileShaderSpirv(
-        const std::string& source, bool vertexShader,
+        std::string_view source, bool vertexShader,
         const char* sourceName);
     void ConfigureNativePicaAotShaders();
     void FinishNativePicaAotShaders();
@@ -1530,6 +1530,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     Extension::PicaShaderPipelineCache mPicaShaderPipelineCache;
     Extension::PicaAotShaderPack mPicaAotShaderPack;
     Renderer::SpirvCache mCompiledShaderCache;
+    std::atomic<uint64_t> mRuntimeSpirvCompiles{0};
     bool mCompiledShaderCacheSummaryLogged = false;
     Extension::PicaEffectiveShaderInventory mPicaEffectiveShaderInventory;
     // OOT3D_PICA_VARIANT_REQUESTS: every distinct variant request, for offline replay.

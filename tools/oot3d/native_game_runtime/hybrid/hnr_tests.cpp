@@ -61,6 +61,18 @@ void TestOrder() {
     assert(duplicate.Run(schedule[1]) == Result::Failed && duplicate.Original == 0);
     Harness skipped;
     assert(skipped.Run(schedule[1]) == Result::Failed && !skipped.Original);
+    SequenceRouter stable(schedule);
+    Bindings live = resources;
+    auto mutablePacket = packet;
+    const auto committed = stable.Execute(draw, &mutablePacket, live, proof,
+        [&](const auto&) {
+            mutablePacket.Rgba[0] = 0;
+            return Readiness::Ready;
+        },
+        [&](const auto& original) { return original.Rgba == packet.Rgba; },
+        [] { return false; });
+    assert(committed == Result::Native);
+
     Harness stale;
     auto old = packet;
     ++old.Event.Scope.Generation;
@@ -106,6 +118,10 @@ void TestResources() {
     b = resources;
     ++b.Positions.Version;
     assert(!Eligible(packet, b, proof));
+    auto unaligned = packet;
+    ++unaligned.Resources.Positions.Address;
+    assert(!Eligible(unaligned, unaligned.Resources, proof));
+    assert(!Eligible(packet, resources, Proof{}));
     auto bad = packet;
     bad.VertexCount = UINT32_MAX;
     assert(!Eligible(bad, resources, proof));
@@ -145,6 +161,19 @@ void TestShadow() {
     assert(!shadow.Matches());
     shadow.Complete = true;
     assert(shadow.Matches() && shadow.Candidates == 1);
+    assert(!shadow.SimpleGeometry);
+    std::array<uint8_t, 36> positions{};
+    PicaVertexBindingView binding{0, 12, false, positions};
+    PicaVertexAttributeView attribute{0, 0, PicaVertexFormat::Float, 3, 0};
+    view.VertexBindings = {&binding, 1};
+    view.VertexAttributes = {&attribute, 1};
+    assert(ShadowSequence::HasSimpleGeometry(view));
+    binding.Bytes = binding.Bytes.first(35);
+    assert(!ShadowSequence::HasSimpleGeometry(view));
+    binding.Bytes = positions;
+    view.Indexed = true;
+    assert(!ShadowSequence::HasSimpleGeometry(view));
+    view.Indexed = false;
     view.Blend.DestRgb = NativeBlendFactor::One;
     assert(!ShadowSequence::Candidate(view));
     view.Blend.DestRgb = NativeBlendFactor::Zero;

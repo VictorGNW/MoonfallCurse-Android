@@ -1,6 +1,7 @@
 #pragma once
 
 #include "oot3d_native_pica_vulkan_bridge.h"
+#include "hnr_route.h"
 
 #include <cinttypes>
 #include <cstdio>
@@ -26,6 +27,9 @@ struct ShadowSequence {
     uint64_t FirstPipeline = 0;
     uint32_t FirstPc = 0;
     bool Complete = false;
+    size_t SimpleGeometry = 0;
+    uint64_t SimplePipeline = 0;
+    uint32_t SimplePc = 0;
 
     enum class Event : uint64_t { Draw, Fill, Transfer, Materialize, Present };
 
@@ -70,6 +74,20 @@ struct ShadowSequence {
         return true;
     }
 
+    // Match only the geometry shape of the CPU fixture. Never infer
+    // transforms, shader semantics or material approval from the layout.
+    static bool HasSimpleGeometry(const View& draw) noexcept {
+        if (draw.Indexed || !draw.Textures.empty() || draw.VertexAttributes.size() != 1 ||
+            draw.VertexBindings.size() != 1 || draw.BaseVertex != 0)
+            return false;
+        const auto& binding = draw.VertexBindings.front();
+        const auto& attribute = draw.VertexAttributes.front();
+        return !binding.PerInstance && binding.ByteStride == 12 &&
+               attribute.Binding == binding.Binding && attribute.ByteOffset == 0 &&
+               attribute.Format == Fast::Renderer3ds::PicaVertexFormat::Float &&
+               attribute.ComponentCount == 3 && FitsFloat3Triangles(draw.VertexCount, binding.Bytes.size());
+    }
+
     void Observe(const View& draw) noexcept {
         Record(Event::Draw, draw.SubmissionId);
         Mix(draw.CommandListAddress);
@@ -94,9 +112,14 @@ struct ShadowSequence {
         }
         if (draw.Composition.Layer == Fast::Renderer3ds::PicaCompositionLayer::OpaqueWorld)
             ++Opaque;
-        if (Candidate(draw) && ++Candidates == 1) {
+        if (!Candidate(draw)) return;
+        if (++Candidates == 1) {
             FirstPipeline = draw.CanonicalPipelineId;
             FirstPc = draw.Composition.SourcePc;
+        }
+        if (HasSimpleGeometry(draw) && ++SimpleGeometry == 1) {
+            SimplePipeline = draw.CanonicalPipelineId;
+            SimplePc = draw.Composition.SourcePc;
         }
     }
 
@@ -113,11 +136,12 @@ struct ShadowSequence {
             " host=%" PRIu64 " resets=%" PRIu64 " identified=%zu"
             " expected=%zu draws=%zu mismatches=%zu opaque=%zu candidates=%zu"
             " first_pc=%08" PRIx32 " first_pipeline=%016" PRIx64
-            " fills=%zu transfers=%zu materialize=%zu present=%zu order=%016" PRIx64 "\n",
+            " fills=%zu transfers=%zu materialize=%zu present=%zu order=%016" PRIx64
+            " simple=%zu simple_pc=%08" PRIx32 " simple_pipeline=%016" PRIx64 "\n",
             Sequence, Namespace, Kind, int(Complete), HostFrame, Resets, Identified,
             Published.size(), Draws, Mismatches,
             Opaque, Candidates, FirstPc, FirstPipeline, Fills, Transfers, Materializations,
-            Presents, Order);
+            Presents, Order, SimpleGeometry, SimplePc, SimplePipeline);
     }
 };
 

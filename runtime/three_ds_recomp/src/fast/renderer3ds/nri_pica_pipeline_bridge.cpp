@@ -449,8 +449,7 @@ std::vector<uint8_t> NriPicaPipelineBridge::GetPipelineCacheData(uint64_t maximu
     if (!Available() || mImpl->PipelineCache == nullptr) return {};
     auto* core = mImpl->Interop->Core();
     uint64_t size = 0;
-    // Periodic snapshots can skip data too large to store. Final stores
-    // still inspect the snapshot to decide whether to remove the old file.
+    // Enforce the snapshot budget before allocating the driver payload.
     constexpr uint64_t kImplausibleBytes = 4ULL * kMaximumNriPipelineCacheBytes;
     if (core->GetPipelineCacheData(*mImpl->PipelineCache, nullptr, size) != nri::Result::SUCCESS ||
         size == 0 || size > kImplausibleBytes || size > maximumBytes) return {};

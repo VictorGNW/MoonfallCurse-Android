@@ -299,9 +299,13 @@ void GfxRenderingAPIVulkan::Init() {
         // The title's own cache file (VulkanPipelineCachePath): another
         // title's pipelines are never loaded, nor replaced by this title's.
         const auto nriCachePath = VulkanPipelineCachePath(true);
-        LoadPipelineCacheData(nriCachePath, MakePipelineCacheHeader(properties), data,
-                              kMaximumNriPipelineCacheBytes);
+        const bool loaded = LoadPipelineCacheData(nriCachePath, MakePipelineCacheHeader(properties), data,
+                                                  kMaximumNriPipelineCacheBytes);
         const bool initialized = mNriPicaPipelineBridge.InitializePipelineCache(data);
+        std::fprintf(stderr,
+                     "TRIAEVUM_NRI_CACHE_LOAD loaded=%d initialized=%d input_bytes=%zu accepted_bytes=%llu\n",
+                     int(loaded), int(initialized), data.size(),
+                     static_cast<unsigned long long>(mNriPicaPipelineBridge.PipelineStatistics().InitialCacheBytes));
         SPDLOG_INFO("NRI PICA pipeline cache: initialized={}, accepted {} bytes", initialized,
                     mNriPicaPipelineBridge.PipelineStatistics().InitialCacheBytes);
         // Pipelines compiled this session reach the disk while it runs, not

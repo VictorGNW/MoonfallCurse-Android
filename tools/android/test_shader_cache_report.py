@@ -1,0 +1,31 @@
+import unittest
+
+from shader_cache_report import compare
+
+
+class ShaderReportTests(unittest.TestCase):
+    def test_catalogue_miss_does_not_count_as_compile(self):
+        log = ["TRIAEVUM_FRAGMENT_ARTIFACT_MISS stage=fragment source=5 bytes=12",
+               "TRIAEVUM_SPIRV_CACHE hits=1 compiled=0"]
+        report = compare(log, log)
+        self.assertEqual(report["repeated_compile_samples"], 0)
+        self.assertIsNone(report["same_compiler_contract"])
+        self.assertEqual(report["second"]["SPIRV_CACHE"]["hits"], "1")
+
+    def test_compilation_without_shutdown(self):
+        log = ["TRIAEVUM_SPIRV_CACHE_CONFIG enabled=1 contract=123",
+               "TRIAEVUM_SPIRV_COMPILED total=1 stage=fragment source=5 bytes=12"]
+        report = compare(log, [log[0].replace("123", "124"), log[1]])
+        self.assertFalse(report["same_compiler_contract"])
+        self.assertEqual(report["repeated_compile_samples"], 1)
+        self.assertNotIn("SHADERC_AUDIT", report["second"])
+
+    def test_multiple_sessions_rejected(self):
+        with self.assertRaises(ValueError):
+            compare(["TRIAEVUM_SPIRV_CACHE hits=1"] * 2, [])
+
+    def test_pipeline_only(self):
+        report = compare(['TRIAEVUM_NRI_PIPELINE_CACHE {"initial_cache_bytes":12}'],
+                         ["TRIAEVUM_NRI_PIPELINE_CACHE_STORE result=failed error=/private/data"])
+        self.assertEqual(report["first"]["NRI_PIPELINE_CACHE"]["initial_cache_bytes"], 12)
+        self.assertEqual(report["second"]["NRI_PIPELINE_CACHE_STORE"], {"result": "failed"})

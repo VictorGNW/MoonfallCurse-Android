@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <compare>
 #include <filesystem>
+#include <iosfwd>
 #include <map>
 #include <mutex>
 #include <set>
@@ -92,7 +93,7 @@ class PicaAotShaderPack final {
     };
 
     // Caller holds mMutex.
-    bool ReadBinary(const Range& range, std::vector<uint32_t>& words) const;
+    static bool ReadBinary(std::istream& input, const Range& range, std::vector<uint32_t>& words);
 
     std::filesystem::path mPath;
     uint32_t mDescriptorSchemaVersion = 0;

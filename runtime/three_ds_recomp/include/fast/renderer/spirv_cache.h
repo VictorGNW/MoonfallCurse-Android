@@ -3,7 +3,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <future>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -13,6 +16,7 @@ enum class SpirvStage : uint32_t { Vertex = 1, Fragment = 2, Compute = 3 };
 
 struct SpirvCacheStats {
     uint64_t Requests = 0, Hits = 0, Misses = 0, Rejected = 0;
+    uint64_t Coalesced = 0; // joined an identical in-flight request
     uint64_t Compilations = 0, CompilationFailures = 0;
     uint64_t Writes = 0, WriteFailures = 0;
     uint64_t CompileNanoseconds = 0, ReadNanoseconds = 0, WriteNanoseconds = 0;
@@ -39,6 +43,15 @@ class SpirvCache {
     bool Enabled() const { return !mDirectory.empty() && !mCompilerContract.empty(); }
 
   private:
+    std::vector<uint32_t> ResolveOnce(std::string_view source, SpirvStage stage, const Compile& compile);
+    // The producer keeps source alive until erasing its entry, including on
+    // failure. Compare the entire source, never just a file-name hash.
+    using Key = std::pair<SpirvStage, std::string_view>;
+    struct Waiters {
+        std::promise<std::vector<uint32_t>> Result;
+        std::shared_future<std::vector<uint32_t>> Future = Result.get_future().share();
+    };
+    std::map<Key, std::optional<Waiters>> mPending;
     std::filesystem::path EntryPath(std::string_view source, SpirvStage stage) const;
     bool Load(const std::filesystem::path& path, std::string_view source,
               SpirvStage stage, std::vector<uint32_t>& words);

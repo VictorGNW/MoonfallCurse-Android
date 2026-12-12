@@ -167,6 +167,20 @@ int main() {
             Check(Renderer3ds::LoadPipelineCacheData(path, identity, read) && read == bytes);
             flusher.Stop();
             Check(!flusher.Running() && snapshots == 1);
+            // Reusing the worker starts a fresh creation count. A transient
+            // snapshot failure must not require a second creation to recover.
+            snapshots = 0;
+            flusher.Start(path, identity, bytes.size(), [&] {
+                if (++snapshots == 1) return std::vector<uint8_t>{};
+                return bytes;
+            }, immediate);
+            flusher.Notice(1);
+            const auto retryDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+            while (!flusher.Stats().Flushes && std::chrono::steady_clock::now() < retryDeadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            flusher.Stop();
+            Check(flusher.Stats().Skipped == 1 && flusher.Stats().Flushes == 1 && snapshots == 2);
+            Check(Renderer3ds::LoadPipelineCacheData(path, identity, read) && read == bytes);
         }
         std::filesystem::remove(path);
 
