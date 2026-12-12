@@ -1,6 +1,16 @@
 # Renderizador híbrido experimental do MM3D
 
-A ponte encaminha desenhos opacos elegíveis a `SubmitOpaqueWorld`. O caminho de geometria também aceita camadas identificadas com operação de fragmento convencional. Cada desenho mantém os shaders, os materiais, a animação, os alvos e a ordem do PICA. O primeiro envio de geometria pelo NRI registra `TRIAEVUM_HNR native_geometry=active`. A substituição de materiais continua limitada aos testes.
+A ponte encaminha desenhos opacos elegíveis a `SubmitOpaqueWorld`. O caminho de geometria também aceita camadas identificadas com operação de fragmento convencional. A composição mantém a animação, os alvos e a ordem dos desenhos. O primeiro envio de geometria pelo NRI registra `TRIAEVUM_HNR native_geometry=active`.
+
+## Materiais e preparação antecipada
+
+O gerador especializado aceita até seis camadas RGBA com substituição, multiplicação e soma. Reutiliza amostras das três texturas de cor e conserva o arredondamento de cada etapa. O caminho em camadas exige geometria CMB identificada ou interface marcada pelo ciclo de vida nativo. Operações separadas de RGB e alfa, modificadores, escalas, leitura do buffer de retorno e fontes de iluminação continuam usando o gerador geral. Os quatro materiais opacos simples mantêm a rota anterior.
+
+Em `TRIAEVUM_HNR`, `direct_materials` conta o uso de materiais diretos em desenhos NRI canônicos. Pode haver sobreposição com a contagem de geometria nativa. O teste `tev_gpu_tests --direct-materials` compara 4.096 vetores com a referência em 64 padrões. Ele cobre a aritmética das camadas. Uma sessão de jogo ainda é necessária para avaliar composição, recorte, HUD e custo nos quadros reais.
+
+No Android, o modo `Complete` pode antecipar a preparação dos fragmentos NRI depois de validar a sequência e filtrar a interface oculta. Há no máximo oito trabalhos retidos e 2.048 identidades por sessão. O desenho só aproveita uma preparação quando o código-fonte coincide byte a byte e o vértice já tem um artefato. Ao encerrar, `TRIAEVUM_FRAGMENT_LOOKAHEAD` registra os trabalhos iniciados, aproveitados e prontos na hora do desenho. Para comparar, reinicie o processo com `TRIAEVUM_FRAGMENT_LOOKAHEAD=0`.
+
+No Forge para Android, a identidade de um pacote portátil verificado mantém a receita, o esquema e os hashes dos artefatos. Uma troca isolada do compilador de passagens deixa de gerar outra cópia do pacote. A primeira preparação com essa chave pode gravar uma cópia. Diretórios anteriores permanecem intactos. As etapas de compilação do renderizador e de preparação do dispositivo continuam com suas próprias verificações.
 
 O backend agrupa até 16 entradas de vértices em sequências de posições consecutivas. Lacunas permanecem intactas. Posições duplicadas ou fora desse intervalo usam a vinculação convencional. O cache de comandos vale dentro da mesma passagem, para desenhos consecutivos com o mesmo pipeline. Reutilizar o conjunto de descritores exige igualdade dos 31 recursos. Os descritores de buffers uniformes são locais ao quadro e à posição na fila. Em UMA, o backend guarda uma cópia dos últimos blocos reutilizáveis na CPU, até 7.728 bytes por posição na fila, para evitar ler a memória mapeada da GPU. Compara todos os bytes e a máscara de filtragem e reserva blocos privados para os vértices de interface que recebem ajustes posteriores. Para comparar com a vinculação anterior, defina `TRIAEVUM_HNR_WORLD=0` antes do primeiro desenho e reinicie o processo.
 

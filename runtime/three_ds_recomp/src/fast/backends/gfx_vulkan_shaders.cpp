@@ -411,6 +411,10 @@ void GfxRenderingAPIVulkan::FinishNativePicaAotShaders() {
             replay.Pending = {};
         }
         const bool saved = replay.History.Save();
+        std::fprintf(stderr, "TRIAEVUM_FRAGMENT_LOOKAHEAD started=%llu used=%llu ready_on_draw=%llu\n",
+                     static_cast<unsigned long long>(counters.LookaheadStarted),
+                     static_cast<unsigned long long>(counters.LookaheadUsed),
+                     static_cast<unsigned long long>(counters.LookaheadReady));
         const auto& waits = counters.Waits;
         std::fprintf(stderr,
             "TRIAEVUM_PIPELINE_WAITS shader_ms=%.3f pipeline_ms=%.3f max_shader_ms=%.3f max_pipeline_ms=%.3f "

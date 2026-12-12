@@ -488,6 +488,10 @@ class PicaRenderBackend {
         const PicaFrameTemporalSample&) {
         return false;
     }
+    // Optional source hint only. The view expires on return. No draw state,
+    // texture, framebuffer or guest memory is accessed by this operation.
+    virtual void PrefetchPicaFragment(PicaShaderSourceIdentity, std::string_view, uint64_t) {}
+
   protected:
     PhysicalMemoryRead mPhysicalMemoryRead;
     PhysicalMemoryCommit mPhysicalMemoryCommit;

@@ -880,6 +880,31 @@ int main(int argc, char** argv) {
         Require(Oot3dNativeGame::GenerateOot3dPicaFragmentShader(opaquePacket, opaqueState, reference, &error), error);
         Require(reference.Source.find("// Native opaque material") == std::string::npos &&
                     reference.StateKey != opaque.StateKey, "blended material reused the opaque fragment");
+        {
+            using namespace Oot3dNativeGame;
+            constexpr auto direct = Fast::Renderer3ds::PicaShaderSemantic::DirectMaterial;
+            auto layered = opaquePacket;
+            layered.Composition.Layer = Oot3dPicaCompositionLayer::TransparentWorld;
+            layered.Composition.Provenance = Oot3dPicaCompositionProvenance::NativeCmbDrawPass;
+            layered.Registers[0xC8U] = 0x00EF00EFU; // previous + constant
+            layered.Registers[0xCAU] = 0x00020002U;
+            Oot3dPicaGeneratedFragmentShader material;
+            Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, material, &error), error);
+            Require(material.Hooks.Has(direct) && material.Hooks.ValidFor(material.Source) &&
+                        material.Hooks.SamplesTexture(0) && material.Source.find("material_layer1") != std::string::npos,
+                    "native translucent two-layer material did not route to the direct path");
+            layered.Composition.Provenance = Oot3dPicaCompositionProvenance::Unknown;
+            Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, reference, &error), error);
+            Require(!reference.Hooks.Has(direct) && reference.StateKey != material.StateKey,
+                    "unowned draw reused a native layered material");
+            layered.Composition.Layer = Oot3dPicaCompositionLayer::Ui;
+            layered.Composition.Provenance = Oot3dPicaCompositionProvenance::NativeUiLifecycle;
+            Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, material, &error) &&
+                        material.Hooks.Has(direct), "typed UI draw lost the layered material");
+            layered.Registers[0xCAU] = 0x00010002U;
+            Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, reference, &error) &&
+                        !reference.Hooks.Has(direct), "split RGB/alpha bypassed the general combiner");
+        }
         opaqueState.OutputMerger.Blend.Enabled = false;
         opaquePacket.NativeIndexInput->IndexCount = 4;
         Require(Oot3dNativeGame::GenerateOot3dPicaFragmentShader(opaquePacket, opaqueState, reference, &error), error);

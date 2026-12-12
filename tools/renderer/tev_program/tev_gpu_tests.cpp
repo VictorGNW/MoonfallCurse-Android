@@ -158,8 +158,48 @@ std::vector<Case> Cases() {
 
 
 #include "canonical_tev.h"
+#include "fast/renderer3ds/pica_direct_material.h"
 
-std::vector<Color> RunGpu(const std::vector<Case>& tests, const std::vector<Color>* canonicalExpected = nullptr) {
+// Generate the production material expressions with deterministic sampled
+// colors. Test both row-independent arithmetic and eight-bit intermediate
+// rounding against the existing TEV evaluator on the same GPU.
+std::string DirectMaterials(std::vector<Case>& tests) {
+    using namespace Oot3dNativeGame::TevExpressions;
+    std::ostringstream s;
+    s << ByteRoundHelpers << R"(
+vec4 canonical(uint index, PicaTevInputs inputs) {
+    precise vec4 rounded_primary_color=vec4(byteround3(inputs.primary.rgb),byteround1(inputs.primary.a));
+    vec4 combiner_output=vec4(0);
+    switch(index % 64u) {
+)";
+    constexpr unsigned bases[]{0xc0, 0xc8, 0xd0, 0xd8, 0xf0, 0xf8};
+    constexpr unsigned selectors[]{0, 3, 4, 5, 14};
+    for (size_t i = 0; i < 64; ++i) {
+        std::array<uint32_t, 0x300> regs{};
+        for (unsigned stage = 0; stage < 6; ++stage) {
+            const auto base = bases[stage];
+            const unsigned a = stage ? 15 : selectors[i % 5];
+            const unsigned b = selectors[(stage + i / 5) % 5];
+            regs[base] = (a | (b << 4)) * 0x10001U;
+            regs[base + 2] = (stage > i % 6 ? 0 : 1 + (i + stage) % 2) * 0x10001U;
+        }
+        Require(DecodePicaTevProgram(regs, tests[i].Program) == PicaTevDecodeError::None, "bad test program");
+        const auto material = PicaDirectMaterial::Decode(regs, 7);
+        Require(material.Count == i % 6 + 1, "direct stage count");
+        s << "case " << i << "u: {\n" << material.Emit([](unsigned selector, unsigned stage) -> std::string {
+            if (selector == 0) return "rounded_primary_color";
+            if (selector == 14) return "inputs.constants[" + std::to_string(stage) + "]";
+            if (selector == 15) return "combiner_output";
+            return "inputs.textures[" + std::to_string(selector - 3) + "]";
+        }) << "break;}\n";
+    }
+    for (size_t i = 64; i < tests.size(); ++i) tests[i].Program = tests[i % 64].Program;
+    s << "}\nreturn combiner_output;}\n";
+    return s.str();
+}
+
+std::vector<Color> RunGpu(const std::vector<Case>& tests, const std::vector<Color>* canonicalExpected = nullptr,
+                          const std::string& direct = {}) {
     Gpu gpu;
     const auto device = gpu.Device;
     constexpr uint32_t width = 256, height = 16;
@@ -198,7 +238,7 @@ std::vector<Color> RunGpu(const std::vector<Case>& tests, const std::vector<Colo
     VkFramebuffer framebuffer{}; Check(vkCreateFramebuffer(device, &fi, nullptr, &framebuffer));
     auto vs = gpu.Shader("#version 450\nvoid main(){vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}", shaderc_vertex_shader);
     auto fs = gpu.Shader(std::string("#version 450\n") + std::string(PicaTevProgramGlsl()) +
-        (canonicalExpected ? CanonicalTev(tests) : std::string()) + R"(
+        (!direct.empty() ? direct : canonicalExpected ? CanonicalTev(tests) : std::string()) + R"(
 struct TestCase { PicaTevProgram program; PicaTevInputs inputs; };
 layout(set=0,binding=0,std430) readonly buffer Cases { TestCase tests[]; };
 layout(location=0) out vec4 color;
@@ -270,9 +310,15 @@ layout(location=0) out vec4 color;
     return result;
 }
 
-int main() {
+int main(int argc, char** argv) {
     try {
         auto tests = Cases();
+        if (argc == 2 && std::string_view(argv[1]) == "--direct-materials") {
+            const auto source = DirectMaterials(tests);
+            const auto dynamic = RunGpu(tests);
+            RunGpu(tests, &dynamic, source);
+            return 0;
+        }
         RunGpu(tests);
         for (size_t i = 64; i < tests.size(); ++i) tests[i].Program = tests[i % 64].Program;
         const auto dynamic = RunGpu(tests);

@@ -18,6 +18,7 @@
 #include "fast/renderer3ds/pica_motion_provenance.h"
 #include "fast/renderer3ds/pica_program_preparation.h"
 #include "fast/renderer3ds/pica_preparation_queue.h"
+#include "fast/renderer3ds/pica_fragment_lookahead.h"
 #include "fast/renderer3ds/pipeline_cache_flusher.h"
 #include "fast/renderer3ds/title_shader_preparation.h"
 #include "fast/renderer3ds/pica_texture_copy_plan.h"
@@ -222,6 +223,8 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI,
     bool PublishPicaCompositionSequence(
         const ::Fast::Renderer3ds::PicaCompositionSequenceView& sequence,
         std::string* error = nullptr) override;
+    void PrefetchPicaFragment(Renderer3ds::PicaShaderSourceIdentity id, std::string_view source,
+                              uint64_t fragmentKey) override;
     bool SubmitOpaqueWorld(const GfxNativePicaDrawView& draw, std::string* error) override;
 private:
     bool RecordWorldDraw(const GfxNativePicaDrawView& draw, std::string* error, bool nativeGeometry);
@@ -576,6 +579,8 @@ public:
         std::shared_ptr<Renderer3ds::PicaPreparationTask> Task;
     };
 
+    Renderer3ds::PicaFragmentLookahead<NativePicaProgramPreparation> mFragmentLookahead;
+
     struct NativePicaShaderProgram {
         VkShaderModule VertexShader = VK_NULL_HANDLE;
         VkShaderModule FragmentShader = VK_NULL_HANDLE;
@@ -633,6 +638,7 @@ public:
         uint64_t UberDraws = 0;
         uint64_t CompletedDraws = 0;
         uint64_t ProgramTasks = 0;
+        uint64_t LookaheadStarted = 0, LookaheadUsed = 0, LookaheadReady = 0;
         std::array<uint64_t, static_cast<size_t>(NativePicaUberUnavailable::Count)> UberUnavailable{};
         Extension::PicaPipelineWaitStats Waits;
         uint64_t UberPrograms = 0;

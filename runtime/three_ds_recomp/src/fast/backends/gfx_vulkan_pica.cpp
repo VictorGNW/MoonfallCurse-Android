@@ -160,6 +160,7 @@ void GfxRenderingAPIVulkan::DestroyNativePicaShaderResources() {
         }
         cache.clear();
     };
+    mFragmentLookahead.Reset();
     destroyShaderCache(mCanonicalNativePicaShaders);
     destroyShaderCache(mInstrumentedNativePicaShaders);
     destroyShaderCache(mUberNativePicaShaders);

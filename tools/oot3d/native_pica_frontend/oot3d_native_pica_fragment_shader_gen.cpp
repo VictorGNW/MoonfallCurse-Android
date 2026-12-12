@@ -3,6 +3,7 @@
 #include "oot3d_native_pica_proctex.h"
 #include "fast/extension/pica_fragment_lighting.h"
 #include "fast/renderer3ds/pica_texture_program.h"
+#include "fast/renderer3ds/pica_direct_material.h"
 
 #include <cmath>
 #include <limits>
@@ -56,6 +57,28 @@ NativeOpaqueMaterial ResolveNativeOpaqueMaterial(
         return NativeOpaqueMaterial::TextureTimesVertexColor;
     }
     return NativeOpaqueMaterial::None;
+}
+
+Fast::Renderer3ds::PicaDirectMaterial ResolveDirectLayers(
+    const Oot3dPicaDrawPacket& packet, const Oot3dPicaDecodedDrawState& state) {
+    const auto& owner = packet.Composition;
+    if (state.OutputMerger.FragmentOperationMode || owner.NativeProjectedShadow ||
+        owner.Provenance == Oot3dPicaCompositionProvenance::Unknown) return {};
+    if (owner.Layer == Oot3dPicaCompositionLayer::Ui) {
+        if (owner.Provenance != Oot3dPicaCompositionProvenance::NativeUiLifecycle) return {};
+    } else {
+        if (owner.Layer != Oot3dPicaCompositionLayer::OpaqueWorld &&
+            owner.Layer != Oot3dPicaCompositionLayer::TransparentWorld) return {};
+        if (owner.Provenance != Oot3dPicaCompositionProvenance::NativeCmbDrawPass) return {};
+        if (packet.NativeIndexInput) {
+            if (!MatchesOot3dPicaNativeIndexInput(packet, *packet.NativeIndexInput)) return {};
+        } else if (!packet.NativeVertexLayout ||
+                   !MatchesOot3dPicaNativeVertexLayout(packet, *packet.NativeVertexLayout)) return {};
+    }
+    uint8_t textures = 0;
+    for (unsigned i = 0; i < 3; ++i)
+        if (state.Textures[i].Enabled && state.Textures[i].Type == 0) textures |= 1U << i;
+    return Fast::Renderer3ds::PicaDirectMaterial::Decode(packet.Registers, textures);
 }
 
 void SetError(std::string* error, const std::string& message) {
@@ -421,6 +444,8 @@ uint64_t ComputeOot3dPicaFragmentShaderStateKey(
     if (mode == Oot3dPicaTevMode::Specialized &&
         ResolveNativeOpaqueMaterial(packet, state) != NativeOpaqueMaterial::None)
         key = HashWord(key, 0x4F504151U);
+    else if (mode == Oot3dPicaTevMode::Specialized && ResolveDirectLayers(packet, state).Count)
+        key = HashWord(key, 0x4C415952U);
     if (Oot3dPicaFragmentDepthIsRasterDepth(state, mode))
         key = HashWord(key, 0x5A524153U);
     key = HashWord(key, packet.Registers[0x08FU]);
@@ -769,7 +794,18 @@ bool GenerateOot3dPicaFragmentShader(
 
     bool supported = true;
     const auto nativeMaterial = parametric ? NativeOpaqueMaterial::None : ResolveNativeOpaqueMaterial(packet, state);
-    if (nativeMaterial != NativeOpaqueMaterial::None) {
+    const auto layers = !parametric && nativeMaterial == NativeOpaqueMaterial::None
+        ? ResolveDirectLayers(packet, state) : Fast::Renderer3ds::PicaDirectMaterial{};
+    if (layers.Count || nativeMaterial != NativeOpaqueMaterial::None)
+        hooks.Semantics |= Oot3d::Renderer::PicaShaderSemantic::DirectMaterial;
+    if (layers.Count) {
+        hooks.SampledTextureMask |= layers.Textures;
+        if (layers.VertexColor)
+            hooks.Semantics |= Oot3d::Renderer::PicaShaderSemantic::PrimaryColorConsumed;
+        source << layers.Emit([&](uint8_t selector, uint8_t stage) {
+            return SourceExpression(selector, stage, state, false, supported);
+        });
+    } else if (nativeMaterial != NativeOpaqueMaterial::None) {
         // For this opaque material the remaining stages only reproduce the
         // eight-bit result of stage zero. Emit the material directly and keep
         // the shared fog, raster depth and framebuffer path below.
@@ -795,7 +831,7 @@ bool GenerateOot3dPicaFragmentShader(
                << "                           byteround1(clamp(native_material.a, 0.0, 1.0)));\n";
     }
     for (size_t stage = 0;
-         nativeMaterial == NativeOpaqueMaterial::None && stage < kTevStageRegisters.size(); ++stage) {
+         !layers.Count && nativeMaterial == NativeOpaqueMaterial::None && stage < kTevStageRegisters.size(); ++stage) {
         const uint16_t base = kTevStageRegisters[stage];
         const uint32_t sources = packet.Registers[base];
         const uint32_t modifiers = packet.Registers[base + 1U];

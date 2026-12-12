@@ -29,6 +29,34 @@ void GfxRenderingAPIVulkan::EnsureNativePicaVulkanShaderModules(
     ++mNativePicaVulkanShaderPairCreations;
 }
 
+void GfxRenderingAPIVulkan::PrefetchPicaFragment(
+    Renderer3ds::PicaShaderSourceIdentity id, std::string_view source, uint64_t fragmentKey) {
+    // Complete mode has no always-available graphics pipeline to link. Use
+    // its existing workers for the exact specialized fragment instead.
+    static const bool enabled = [] {
+        const char* setting = std::getenv("TRIAEVUM_FRAGMENT_LOOKAHEAD");
+#ifdef __ANDROID__
+        return !setting || std::string_view(setting) != "0";
+#else
+        return setting && std::string_view(setting) == "1";
+#endif
+    }();
+    if (!enabled || !mFrameActive || !mPreparationQueue || mPicaAotShaderStrict ||
+        mNativePicaPreparationMode != NativePicaPreparationMode::Complete ||
+        !mFramePicaAttachmentRequirements.NativeColorOnly() ||
+        !mNriPicaPipelineBridge.OwnedDrawsEnabled()) return;
+    mFragmentLookahead.Offer(id, source, [&] {
+        auto job = std::make_shared<NativePicaProgramPreparation>();
+        job->Nri = true;
+        job->Stem = "native_lookahead_" + std::to_string(fragmentKey);
+        job->FragmentSource.assign(source);
+        job->Task = mPreparationQueue->Submit([this, job] { PrepareNativePicaProgram(*job); });
+        ++mNativePicaPreparationCounters.ProgramTasks;
+        ++mNativePicaPreparationCounters.LookaheadStarted;
+        return job;
+    });
+}
+
 void GfxRenderingAPIVulkan::PrepareNativePicaProgram(NativePicaProgramPreparation& preparation) {
     // Owned inputs only; the render thread adopts the results.
     try {

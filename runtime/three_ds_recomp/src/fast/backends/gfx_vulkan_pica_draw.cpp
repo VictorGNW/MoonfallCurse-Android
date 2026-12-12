@@ -2221,32 +2221,42 @@ bool GfxRenderingAPIVulkan::RecordWorldDraw(
             shader.FragmentSource = Extension::IdentifyPicaAotShaderSource(
                 effectiveDraw.FragmentShaderSource);
             shader.FragmentOutputs = shaderVariant.FragmentOutputs;
-            auto preparation = std::make_shared<NativePicaProgramPreparation>();
-            preparation->Stem =
-                "native_pica_" + std::to_string(effectiveDraw.VertexShaderKey) + "_" +
-                std::to_string(effectiveDraw.FragmentShaderKey);
             const auto vertexArtifact = Renderer3ds::FindPicaVertexArtifact(
                 effectiveDraw.VertexArtifacts, effectiveDraw.VertexShaderSource);
             if (!vertexArtifact.Spirv.empty()) {
                 shader.NriVertexSpirv.assign(vertexArtifact.Spirv.begin(), vertexArtifact.Spirv.end());
                 ++mNativeVertexArtifactHits;
-            } else {
-                preparation->ResolveVertex = true;
-                preparation->VertexSource = std::string(effectiveDraw.VertexShaderSource);
             }
-            preparation->Nri = mNriPicaPipelineBridge.Available();
-            if (preparation->Nri)
-                preparation->FragmentSource = std::string(effectiveDraw.FragmentShaderSource);
+            const bool nri = mNriPicaPipelineBridge.Available();
+            std::shared_ptr<NativePicaProgramPreparation> preparation;
+            if (nri && !vertexArtifact.Spirv.empty() && shaderVariant.IsCanonical())
+                preparation = mFragmentLookahead.Take(effectiveDraw.FragmentShaderSourceIdentity,
+                                                      effectiveDraw.FragmentShaderSource);
+            if (preparation) {
+                ++mNativePicaPreparationCounters.LookaheadUsed;
+                mNativePicaPreparationCounters.LookaheadReady += preparation->Task->Done();
+            } else {
+                preparation = std::make_shared<NativePicaProgramPreparation>();
+                preparation->Stem =
+                    "native_pica_" + std::to_string(effectiveDraw.VertexShaderKey) + "_" +
+                    std::to_string(effectiveDraw.FragmentShaderKey);
+                preparation->ResolveVertex = vertexArtifact.Spirv.empty();
+                if (preparation->ResolveVertex)
+                    preparation->VertexSource = std::string(effectiveDraw.VertexShaderSource);
+                preparation->Nri = nri;
+                if (nri) preparation->FragmentSource = std::string(effectiveDraw.FragmentShaderSource);
+            }
+            // The worker never reads this draw-specific inventory metadata.
             preparation->DescriptorSchemaVersion = effectiveDraw.CanonicalDescriptorSchemaVersion;
             preparation->CanonicalPipelineId = effectiveDraw.CanonicalPipelineId;
             preparation->FragmentShaderKey = effectiveDraw.FragmentShaderKey;
             preparation->SettingsRevision = mFrameGraphicsSettingsRevision;
             if (preparation->ResolveVertex || preparation->Nri) {
-                if (mPreparationQueue) {
+                if (mPreparationQueue && !preparation->Task) {
                     preparation->Task = mPreparationQueue->Submit(
                         [this, preparation] { PrepareNativePicaProgram(*preparation); });
                     ++mNativePicaPreparationCounters.ProgramTasks;
-                } else {
+                } else if (!mPreparationQueue) {
                     Renderer3ds::SlowStepTrace preparationSteps("pica_preparation");
                     PrepareNativePicaProgram(*preparation);
                     preparationSteps.Mark("inline_shader_program");
@@ -3448,6 +3458,8 @@ bool GfxRenderingAPIVulkan::RecordWorldDraw(
         Extension::PicaNriVertexInputLayout sceneVertexLayout;
         if (nriOwnedDraw) {
             nriDraw.NativeGeometry = nativeGeometry;
+            nriDraw.DirectMaterial = selectedDraw == &effectiveDraw && shaderVariant.IsCanonical() &&
+                draw.FragmentShaderHooks.Has(Renderer3ds::PicaShaderSemantic::DirectMaterial);
             nriDraw.FrameIndex = mCurrentFrame;
             nriDraw.FrameId = mFrameCounter;
             nriDraw.PipelineId = pipelineRecord.Id;

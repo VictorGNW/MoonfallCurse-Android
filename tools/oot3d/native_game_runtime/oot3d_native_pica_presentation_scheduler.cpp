@@ -263,6 +263,14 @@ bool Oot3dPicaPresentationScheduler::Execute(
       return false;
     }
   }
+  // Offer only the selected sequence after validation and HUD filtering.
+  // Start compilation before any ordered fills, transfers or draw submissions.
+  for (size_t i = 0; i < sample.Draws.size(); ++i) {
+    if (mOmittedDrawScratch[i]) continue;
+    const auto &plan = *sample.Draws[i].BasePlan;
+    backend.PrefetchPicaFragment(plan.FragmentShader.SourceIdentity,
+                                 plan.ResolvedFragmentShaderSource(), plan.FragmentShader.StateKey);
+  }
   ++mStats.CompositionSequencesPublished;
   mStats.CompositionDrawReferencesPublished +=
       mCompositionDrawScratch.size();

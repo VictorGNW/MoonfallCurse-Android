@@ -1,14 +1,94 @@
 #include "fast/backends/gpu_copy_image_pool.h"
 #include "fast/extension/gpu_profile_plan.h"
 
+#include "fast/renderer3ds/pica_fragment_lookahead.h"
+#include "fast/renderer3ds/pica_direct_material.h"
+#include "fast/renderer3ds/pica_preparation_queue.h"
 #include <cassert>
+#include <future>
 #include <cstdio>
 
 using namespace Fast;
 using namespace Fast::Extension;
 using Scope = GpuProfileScope;
 
+static void CheckLookahead() {
+    using namespace Fast::Renderer3ds;
+    struct Job {
+        std::shared_ptr<PicaPreparationTask> Task;
+        std::string FragmentSource;
+        size_t Length = 0;
+    };
+    PicaPreparationQueue queue(2);
+    PicaFragmentLookahead<Job> hints;
+    std::promise<void> barrier;
+    const auto resume = barrier.get_future().share();
+    size_t started = 0;
+    auto offer = [&](std::string source) {
+        auto identity = IdentifyPicaShaderSource(source);
+        hints.Offer(identity, source, [&] {
+            ++started;
+            auto job = std::make_shared<Job>();
+            job->FragmentSource = source;
+            job->Task = queue.Submit([job, resume] {
+                resume.wait();
+                job->Length = job->FragmentSource.size();
+            });
+            return job;
+        });
+    };
+    for (unsigned i = 0; i < hints.MaxJobs + 2; ++i) offer(std::to_string(i));
+    offer("0");
+    assert(started == hints.MaxJobs);
+    const auto id = IdentifyPicaShaderSource("0");
+    assert(!hints.Take(id, "1"));
+    const auto zero = hints.Take(id, "0");
+    assert(zero && !hints.Take(id, "0"));
+    offer("0");
+    assert(started == hints.MaxJobs);
+    barrier.set_value();
+    queue.Complete(*zero->Task);
+    assert(zero->Length == 1);
+    queue.Drain();
+    offer("next");
+    offer("another");
+    assert(started == hints.MaxJobs + 2);
+    hints.Reset();
+    queue.Drain();
+    assert(!hints.Take(IdentifyPicaShaderSource("next"), "next"));
+}
+
+static void CheckMaterials() {
+    using Fast::Renderer3ds::PicaDirectMaterial;
+    std::array<uint32_t, 0x300> regs{};
+    for (const auto base : {0xc8, 0xd0, 0xd8, 0xf0, 0xf8}) regs[base] = 0x000f000f;
+    regs[0xc0] = 0x0e300e30;
+    regs[0xc2] = 0x10001;
+    regs[0xd0] = 0x004f004f;
+    regs[0xd2] = 0x10001;
+    auto material = PicaDirectMaterial::Decode(regs, 3);
+    assert(material.Count == 2 && material.Textures == 3 && material.VertexColor);
+    assert(material.Layers[1].Stage == 2);
+    assert(!PicaDirectMaterial::Decode(regs, 1).Count);
+    regs[0xd0] = 0x003f004f;
+    assert(!PicaDirectMaterial::Decode(regs, 7).Count);
+    regs[0xd0] = 0x00df00df;
+    assert(!PicaDirectMaterial::Decode(regs, 7).Count);
+    regs[0xd0] = 0x003f003f;
+    regs[0xd4] = 1;
+    assert(!PicaDirectMaterial::Decode(regs, 7).Count);
+    regs[0xd4] = 0;
+    regs[0xd1] = 1;
+    assert(!PicaDirectMaterial::Decode(regs, 7).Count);
+    regs[0xd1] = 0;
+    regs[0xd2] = 0x10004;
+    assert(!PicaDirectMaterial::Decode(regs, 7).Count);
+    assert(!PicaDirectMaterial::Decode({}, 7).Count);
+}
+
 int main() {
+    CheckLookahead();
+    CheckMaterials();
     GpuProfileFramePlan plan;
     assert(plan.Begin(Scope::Frame));
     assert(!plan.Begin(Scope::Frame));
@@ -58,5 +138,5 @@ int main() {
     assert(splits == 2 * (width + height - 2));
     const auto band = GpuCopyBaseRect(256, 256, {0, 0, 256, 200});
     assert(band.Y == 200 && band.Height == 56 && band.Width == 256);
-    std::puts("GPU interval aggregation, clock wrap, overflow and strip coverage: ok");
+    std::puts("Shader lookahead, materials, GPU intervals, wrap, overflow and strip coverage: ok");
 }

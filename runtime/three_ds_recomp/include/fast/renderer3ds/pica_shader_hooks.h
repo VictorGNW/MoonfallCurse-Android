@@ -78,6 +78,7 @@ enum class PicaShaderSemantic : uint32_t {
     VertexLightingPoint = 1U << 13U,
     SecondaryFragmentColorConsumed = 1U << 14U,
     NativeFogFactor = 1U << 15U,
+    DirectMaterial = 1U << 16U,
 };
 
 enum class PicaTextureCoordinateOperation : uint8_t {
