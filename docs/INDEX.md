@@ -2,6 +2,8 @@
 
 Para instalar, consulte o [README](../README.md). Para investigar um problema, identifique a versão em [Estado por revisão](DEVELOPMENT_STATUS.md) e consulte os [problemas conhecidos](KNOWN_ISSUES.md). Para contribuir, leia as [instruções do projeto](../AGENTS.md).
 
+Comece por [Progresso, testes e limitações](PROGRESSO.md) para entender o que já funciona, como ler os números e quais problemas ainda estão em investigação.
+
 ## Guias por tarefa
 
 | Tarefa | Onde começar |

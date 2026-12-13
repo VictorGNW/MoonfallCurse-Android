@@ -56,4 +56,4 @@ No Edge 60 com Mali-G615 MC2, a revisão **d9b4fff7** registrou 9.360 quadros em
 
 Na revisão **b6901a47**, passaram a compilação ARM64, os testes de host da ponte Vulkan, a validação SPIR-V das variantes de composição e os testes de cache e de persistência do histórico. A instalação por ADB foi verificada pelo hash do APK. O save verificado manteve o mesmo conteúdo.
 
-A medição de gameplay de b6901a47 continua pendente. Ainda faltam uma comparação controlada entre revisões, testes prolongados e validação física em Adreno e Xclipse. Não há ganho de FPS confirmado para essa revisão.
+A [primeira medição de b6901a47](../PROGRESSO.md) abrange 7.440 quadros. A mediana dos P50 de GPU por janela foi de 21,778 ms. No quadro 6.264, a espera pela criação do pipeline passou de um segundo. Ainda faltam uma comparação controlada entre revisões, testes prolongados e validação física em Adreno e Xclipse. Não há ganho de FPS confirmado para essa revisão.
