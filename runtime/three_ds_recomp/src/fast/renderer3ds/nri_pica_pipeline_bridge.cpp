@@ -1,3 +1,4 @@
+#include "fast/renderer3ds/native_draw_state.h"
 #include "fast/renderer3ds/nri_pica_pipeline_bridge.h"
 #include "fast/renderer/preparation_host.h"
 #include <chrono>
@@ -264,6 +265,8 @@ struct NriPicaPipelineBridge::Impl {
     struct DrawState {
         nri::CommandBuffer* Command = nullptr;
         nri::Pipeline* Pipeline = nullptr;
+        NativeDynamicState Dynamic;
+        bool UsesBlend = false;
         VkViewport Viewport{};
         VkRect2D Scissor{};
         std::array<float, 8> Root{};
@@ -273,6 +276,7 @@ struct NriPicaPipelineBridge::Impl {
     struct {
         uint64_t Draws = 0, Native = 0, DirectMaterials = 0, ComplexMaterials = 0;
         uint64_t BindsSaved = 0, SetsSaved = 0, ViewsSaved = 0;
+        uint64_t DynamicSaved = 0, ImageLookupsSaved = 0;
         uint64_t Frame = 0;
     } Stats;
     struct FrameDescriptors {
@@ -1052,12 +1056,15 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
     if (desc.FrameId >= stats.Frame + 240) {
         std::fprintf(stderr,
             "TRIAEVUM_HNR frame=%llu draws=%llu native_geometry=%llu pipeline_binds_saved=%llu "
-            "descriptor_sets_saved=%llu uniform_views_saved=%llu direct_materials=%llu complex_materials=%llu\n",
+            "descriptor_sets_saved=%llu uniform_views_saved=%llu direct_materials=%llu complex_materials=%llu "
+            "dynamic_commands_saved=%llu image_lookups_saved=%llu\n",
             static_cast<unsigned long long>(desc.FrameId), static_cast<unsigned long long>(stats.Draws),
             static_cast<unsigned long long>(stats.Native), static_cast<unsigned long long>(stats.BindsSaved),
             static_cast<unsigned long long>(stats.SetsSaved), static_cast<unsigned long long>(stats.ViewsSaved),
             static_cast<unsigned long long>(stats.DirectMaterials),
-            static_cast<unsigned long long>(stats.ComplexMaterials));
+            static_cast<unsigned long long>(stats.ComplexMaterials),
+            static_cast<unsigned long long>(stats.DynamicSaved),
+            static_cast<unsigned long long>(stats.ImageLookupsSaved));
         stats = {};
         stats.Frame = desc.FrameId;
     }
@@ -1220,31 +1227,35 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
         seamBuffer = frame.SeamFallback;
     }
 
-    std::array<NriPicaTextureBindingDesc, kTextureSlotCount> textureSources{};
-    std::copy(desc.Textures.begin(), desc.Textures.end(),
-              textureSources.begin());
-    textureSources[3] = desc.DirectionalShadowTexture;
-    textureSources[4] = desc.LightingLutTexture;
-    std::copy(desc.PbrTextures.begin(), desc.PbrTextures.end(), textureSources.begin() + 5);
-    textureSources[9] = desc.PointShadowTexture;
-    textureSources[10] = desc.ContactShadowTexture;
+    // Borrow the draw's bindings instead of copying eleven descriptions.
+    static_assert(std::tuple_size_v<decltype(desc.PbrTextures)> == 4);
+    const std::array<const NriPicaTextureBindingDesc*, kTextureSlotCount> textureSources{
+        &desc.Textures[0], &desc.Textures[1], &desc.Textures[2],
+        &desc.DirectionalShadowTexture, &desc.LightingLutTexture,
+        &desc.PbrTextures[0], &desc.PbrTextures[1], &desc.PbrTextures[2], &desc.PbrTextures[3],
+        &desc.PointShadowTexture, &desc.ContactShadowTexture};
     std::array<nri::Descriptor*, kTextureSlotCount> textures{};
     std::array<nri::Descriptor*, kTextureSlotCount> samplers{};
     for (size_t index = 0; index < textures.size(); ++index) {
-        const auto& source = textureSources[index];
-        if (source.Image == VK_NULL_HANDLE ||
-            source.Format == VK_FORMAT_UNDEFINED ||
-            source.Width == 0U || source.Height == 0U ||
-            source.MipLevels == 0U ||
-            !mImpl->Interop->WrapTexture(
-                source.Image, source.Format, VK_IMAGE_TYPE_2D,
-                source.Usage, source.Width, source.Height,
-                source.MipLevels))
-            return false;
-        textures[index] =
-            mImpl->Interop->TextureView(source.Image, false);
-        if (textures[index] == nullptr)
-            return false;
+        const auto& source = *textureSources[index];
+        // Optional PBR and shadow slots often share the same fallback.
+        // Only reuse already validated views from this very descriptor set.
+        if (index && SameNativeSampledImage(source, *textureSources[index - 1])) {
+            textures[index] = textures[index - 1];
+        } else if (index >= 5 && SameNativeSampledImage(source, desc.DirectionalShadowTexture)) {
+            textures[index] = textures[3];
+        }
+        if (textures[index]) {
+            ++stats.ImageLookupsSaved;
+        } else {
+            if (source.Image == VK_NULL_HANDLE || source.Format == VK_FORMAT_UNDEFINED ||
+                !source.Width || !source.Height || !source.MipLevels ||
+                !mImpl->Interop->WrapTexture(source.Image, source.Format, VK_IMAGE_TYPE_2D,
+                                             source.Usage, source.Width, source.Height, source.MipLevels))
+                return false;
+            textures[index] = mImpl->Interop->TextureView(source.Image, false);
+            if (!textures[index]) return false;
+        }
         const NriPicaSamplerKey key{
             source.MinFilter, source.MagFilter, source.MipmapMode,
             source.AddressU, source.AddressV, source.MipBias,
@@ -1360,7 +1371,16 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
     } else {
         ++stats.BindsSaved;
     }
-    if (PicaVrs::Dynamic()) {
+    if (!samePipeline) {
+        const auto use = mImpl->OwnedPipelineUsesBlendConstants.find(desc.PipelineId);
+        last.UsesBlend = use != mImpl->OwnedPipelineUsesBlendConstants.end() && use->second;
+    }
+    const bool dynamicRate = PicaVrs::Dynamic();
+    const auto changed = last.Dynamic.Update(samePipeline, last.UsesBlend, desc.BlendConstants,
+                                             desc.StencilTest, desc.StencilReference, dynamicRate, desc.ShadingRate);
+    stats.DynamicSaved += (last.UsesBlend && !changed.Blend) + (desc.StencilTest && !changed.Stencil) +
+                          (dynamicRate && !changed.Rate);
+    if (changed.Rate) {
         const nri::ShadingRateDesc rate{
             desc.ShadingRate == PicaVrs::kRate4x4   ? nri::ShadingRate::FRAGMENT_SIZE_4X4
             : desc.ShadingRate == PicaVrs::kRate2x2 ? nri::ShadingRate::FRAGMENT_SIZE_2X2
@@ -1406,18 +1426,13 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
     last.Root = desc.RootConstants;
     last.Viewport = desc.Viewport;
     last.Scissor = desc.Scissor;
-    const auto usesBlendConstants =
-        mImpl->OwnedPipelineUsesBlendConstants.find(
-            desc.PipelineId);
-    if (usesBlendConstants !=
-            mImpl->OwnedPipelineUsesBlendConstants.end() &&
-        usesBlendConstants->second) {
+    if (changed.Blend) {
         const nri::Color32f blend{
             desc.BlendConstants[0], desc.BlendConstants[1],
             desc.BlendConstants[2], desc.BlendConstants[3]};
         core->CmdSetBlendConstants(*command, blend);
     }
-    if (desc.StencilTest) {
+    if (changed.Stencil) {
         core->CmdSetStencilReference(
             *command, desc.StencilReference,
             desc.StencilReference);

@@ -26,6 +26,7 @@ struct ComplexMaterial {
     std::array<ValueNode, 12> Nodes{};
     std::array<int, 2> Output{Zero, Zero};
     uint16_t Live = 0;
+    // Bits 0..2 are physical samplers. Bit 3 is the procedural LUT input.
     uint8_t Textures = 0;
     bool VertexColor = false, SecondaryColor = false;
 
@@ -80,7 +81,7 @@ struct ComplexMaterial {
             for (unsigned j = 0; j < node.Arity; ++j) {
                 const auto& in = node.Inputs[j];
                 mark(in.Value);
-                if (in.Source >= 3 && in.Source <= 5) m.Textures |= 1U << (in.Source - 3);
+                if (in.Source >= 3 && in.Source <= 6) m.Textures |= 1U << (in.Source - 3);
             }
         }
         return m;
@@ -90,7 +91,7 @@ struct ComplexMaterial {
     std::string Emit(Source source, bool& supported) const {
         using namespace TevExpressions;
         std::string code;
-        for (unsigned i = 0; i < 3; ++i)
+        for (unsigned i = 0; i < 4; ++i)
             if (Textures & (1U << i))
                 code += "    vec4 material_tex" + std::to_string(i) + " = " + source(i + 3, 0) + ";\n";
         const auto name = [](int i) { return "material_value" + std::to_string(i); };
@@ -107,7 +108,7 @@ struct ComplexMaterial {
                     else if (in.Value == InitialBuffer) v = "next_combiner_buffer";
                     else if (in.Value & 1) v = "vec4(" + name(in.Value) + ")";
                     else v = "vec4(" + name(in.Value) + ", 0.0)";
-                } else if (in.Source >= 3 && in.Source <= 5) {
+                } else if (in.Source >= 3 && in.Source <= 6) {
                     v = "material_tex" + std::to_string(in.Source - 3);
                 } else {
                     v = source(in.Source, i / 2);

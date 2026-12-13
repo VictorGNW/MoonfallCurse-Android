@@ -1,3 +1,4 @@
+#include "fast/renderer3ds/native_draw_state.h"
 #include "fast/backends/gpu_copy_image_pool.h"
 #include "fast/extension/gpu_profile_plan.h"
 
@@ -86,7 +87,43 @@ static void CheckMaterials() {
     assert(!PicaDirectMaterial::Decode({}, 7).Count);
 }
 
+static void CheckNativeDrawState() {
+    using namespace Fast::Renderer3ds;
+    NativeDynamicState state;
+    std::array<float, 4> color{};
+    auto changes = state.Update(false, true, color, true, 1, true, 0);
+    assert(changes.Blend && changes.Stencil && changes.Rate);
+    changes = state.Update(true, true, color, true, 1, true, 0);
+    assert(!changes.Blend && !changes.Stencil && !changes.Rate);
+    color[3] = -0.0f;
+    changes = state.Update(true, true, color, true, 1, true, 0);
+    assert(changes.Blend && !changes.Stencil && !changes.Rate);
+    changes = state.Update(true, true, color, true, 2, true, 1);
+    assert(!changes.Blend && changes.Stencil && changes.Rate);
+    changes = state.Update(true, false, color, false, 2, false, 1);
+    assert(!changes.Blend && !changes.Stencil && !changes.Rate);
+    changes = state.Update(true, true, color, true, 2, true, 1);
+    assert(changes.Blend && changes.Stencil && changes.Rate);
+    changes = state.Update(false, true, color, true, 2, true, 1);
+    assert(changes.Blend && changes.Stencil && changes.Rate);
+
+    struct Binding {
+        unsigned Image, Format, Usage, Width, Height, MipLevels, Anisotropy;
+    };
+    const Binding image{1, 2, 3, 4, 5, 6, 1};
+    auto other = image;
+    other.Anisotropy = 16;
+    assert(SameNativeSampledImage(image, other));
+    for (auto member : {&Binding::Image, &Binding::Format, &Binding::Usage,
+                        &Binding::Width, &Binding::Height, &Binding::MipLevels}) {
+        other = image;
+        ++(other.*member);
+        assert(!SameNativeSampledImage(image, other));
+    }
+}
+
 int main() {
+    CheckNativeDrawState();
     CheckLookahead();
     CheckMaterials();
     GpuProfileFramePlan plan;

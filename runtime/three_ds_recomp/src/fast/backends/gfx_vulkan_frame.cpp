@@ -764,9 +764,11 @@ void GfxRenderingAPIVulkan::StartFrame() {
         const auto n = [](uint64_t v) { return static_cast<unsigned long long>(v); };
         std::fprintf(stderr, "TRIAEVUM_MOBILE_DRAW frame=%llu nri=%llu direct_instrumented=%llu "
             "unclassified=%llu general=%llu alternate=%llu sampled_slots=%llu anisotropic=%llu "
-            "single_level=%llu shadow_barriers=%llu shadow_reused=%llu load_clears=%llu\n",
+            "single_level=%llu shadow_barriers=%llu shadow_reused=%llu load_clears=%llu "
+            "vk_fallback_sets=%llu general_world=%llu general_ui=%llu general_projected_shadows=%llu\n",
             n(mFrameCounter), n(s.Draws), n(s.Decorated), n(s.Unknown), n(s.General), n(s.Alternate),
-            n(s.Sampled), n(s.Anisotropic), n(s.SingleLevel), n(s.Barriers), n(s.Reused), n(s.LoadClears));
+            n(s.Sampled), n(s.Anisotropic), n(s.SingleLevel), n(s.Barriers), n(s.Reused), n(s.LoadClears),
+            n(s.VulkanSets), n(s.World), n(s.Ui), n(s.ProjectedShadows));
         mMobileDrawStats = {};
     }
     // A mobile process can exit without shutdown. Publish slow recipes on a worker.

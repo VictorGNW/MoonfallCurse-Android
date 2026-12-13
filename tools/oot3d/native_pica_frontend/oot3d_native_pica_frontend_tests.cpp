@@ -921,6 +921,26 @@ int main(int argc, char** argv) {
                         material.Source.find("material_tex0 = ") == material.Source.rfind("material_tex0 = ") &&
                         material.Source.find("material_tex0 = ") != std::string::npos,
                     "complex CMB material lost a sampler, lighting or alpha test");
+            for (const uint8_t type : {2U, 3U}) {
+                auto sampled = opaqueState;
+                sampled.Textures[0].Type = type;
+                using Coordinate = Oot3d::Renderer::PicaTextureCoordinateOperation;
+                const auto expected = type == 2 ? Coordinate::Shadow2DNative : Coordinate::ProjectedNativeVFlip;
+                const auto call = type == 2 ? "material_tex0 = pica_sample_shadow2d(pica_texcoord0, pica_texcoord0_w)"
+                                            : "material_tex0 = textureProj(pica_texture0, vec3(";
+                Require(GenerateOot3dPicaFragmentShader(layered, sampled, reference, &error) &&
+                            reference.Hooks.Has(Semantic::ComplexMaterial) &&
+                            reference.Hooks.ValidFor(reference.Source) &&
+                            reference.Hooks.TextureSample(0) &&
+                            reference.Hooks.TextureSample(0)->Operation == expected &&
+                            reference.Source.find(call) != std::string::npos &&
+                            reference.Source.find(call) == reference.Source.rfind(call) &&
+                            reference.StateKey != material.StateKey,
+                        "native material lost shadow comparison or homogeneous projection");
+                sampled.OutputMerger.FragmentOperationMode = 3;
+                Require(GenerateOot3dPicaFragmentShader(layered, sampled, reference, &error) &&
+                            !reference.Hooks.Has(direct), "shadow writer entered the material path");
+            }
             layered.Composition.NativeProjectedShadow = true;
             Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, reference, &error) &&
                         !reference.Hooks.Has(direct) && material.StateKey != reference.StateKey,
@@ -1229,6 +1249,28 @@ int main(int argc, char** argv) {
                 generatedFragment.Source.find(
                     "pica_proctex_color_lut[256]") != std::string::npos,
             "native PICA procedural texture shader was not generated");
+    {
+        using namespace Oot3dNativeGame;
+        auto owned = procTexPacket;
+        owned.Composition.Layer = Oot3dPicaCompositionLayer::Ui;
+        owned.Composition.Provenance = Oot3dPicaCompositionProvenance::NativeUiLifecycle;
+        Oot3dPicaGeneratedFragmentShader surface;
+        Require(GenerateOot3dPicaFragmentShader(owned, fragmentState, surface, &error) &&
+                    surface.Hooks.Has(Fast::Renderer3ds::PicaShaderSemantic::ComplexMaterial) &&
+                    surface.Hooks.ValidFor(surface.Source) && !surface.Hooks.SampledTextureMask &&
+                    surface.Source.find("material_tex3 = pica_sample_proctex();") != std::string::npos &&
+                    surface.Source.find("= pica_sample_proctex();") == surface.Source.rfind("= pica_sample_proctex();") &&
+                    surface.StateKey != procTexStateKey,
+                "procedural RGB and alpha did not share one LUT result");
+        const auto lutKey = surface.StateKey;
+        owned.ProcTexLuts.ColorMap[0] ^= 1U;
+        Require(GenerateOot3dPicaFragmentShader(owned, fragmentState, surface, &error) &&
+                    surface.StateKey != lutKey, "native procedural shader ignored a LUT edit");
+        owned.Registers[0xC8U] = 0x000E000EU;
+        Require(GenerateOot3dPicaFragmentShader(owned, fragmentState, surface, &error) &&
+                    surface.Source.find("material_tex3") == std::string::npos,
+                "overwritten procedural sample survived dependency pruning");
+    }
     procTexPacket.ProcTexLuts.ColorMap[0] ^= 1U;
     Require(Oot3dNativeGame::GenerateOot3dPicaFragmentShader(
                 procTexPacket, fragmentState, generatedFragment, &error),

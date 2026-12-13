@@ -2128,6 +2128,7 @@ public:
         uint64_t Draws = 0, Decorated = 0, Unknown = 0, General = 0, Alternate = 0;
         uint64_t Sampled = 0, Anisotropic = 0, SingleLevel = 0;
         uint64_t Barriers = 0, Reused = 0, LoadClears = 0;
+        uint64_t VulkanSets = 0, World = 0, Ui = 0, ProjectedShadows = 0;
     } mMobileDrawStats;
     std::optional<GfxNativePicaDisplayTransferView>
         mLastPresentedNativePicaDisplayTransfer;

@@ -95,10 +95,17 @@ DirectLayers ResolveDirectLayers(
     }
     simple = Fast::Renderer3ds::PicaDirectMaterial::Decode(packet.Registers, textures);
     if (simple.Count) return DirectLayers::Simple;
-    // Only normalized 2D color textures. Control[1] also marks procedural
-    // references and accounts for the stage-zero PREVIOUS alias.
+    // Keep the simple emitter restricted to color samplers. The complex
+    // emitter calls the original sampler for projection, read-only shadow
+    // comparison or procedural LUTs, once per live combiner input. Shadow
+    // writes and title-owned projected shadow draws are excluded above.
+    uint32_t supportedInputs = textures | disabled;
+    if (state.Textures[0].Type == 2U || state.Textures[0].Type == 3U)
+        supportedInputs |= 1U;
+    if (packet.Registers[0x080U] & (1U << 10U))
+        supportedInputs |= 1U << 3;
     if (Fast::Renderer3ds::DecodePicaTevProgram(packet.Registers, program) !=
-            Fast::Renderer3ds::PicaTevDecodeError::None || (program.Control[1] & ~uint32_t(textures | disabled)))
+            Fast::Renderer3ds::PicaTevDecodeError::None || (program.Control[1] & ~supportedInputs))
         return DirectLayers::None;
     return DirectLayers::Complex;
 }
@@ -840,7 +847,7 @@ bool GenerateOot3dPicaFragmentShader(
         if (material.SecondaryColor)
             hooks.Semantics |= Oot3d::Renderer::PicaShaderSemantic::SecondaryFragmentColorConsumed;
         source << material.Emit([&](uint8_t selector, uint8_t stage) {
-            return SourceExpression(selector, stage, state, false, supported);
+            return SourceExpression(selector, stage, state, procTexEnabled, supported);
         }, supported);
     } else if (route == DirectLayers::Simple) {
         hooks.SampledTextureMask |= layers.Textures;

@@ -3047,104 +3047,6 @@ bool GfxRenderingAPIVulkan::RecordWorldDraw(
         const VkDeviceSize seamSize = seamBytes.empty() ? 16U : seamBytes.size();
         finishCpuStage(cpuTimings.UploadMilliseconds);
 
-        const VkDescriptorSet descriptor = AllocateNativePicaDescriptorSet();
-        const VkDescriptorBufferInfo vertexUniform{
-            frame.UniformBuffer.Buffer, vertexUniformOffset,
-            draw.VertexUniformBytes.size()};
-        const VkDescriptorBufferInfo fragmentUniform{
-            frame.UniformBuffer.Buffer, fragmentUniformOffset,
-            draw.FragmentUniformBytes.size()};
-        const VkDescriptorBufferInfo previousVertexUniform{
-            frame.UniformBuffer.Buffer, previousVertexUniformOffset,
-            previousVertexUniformBytes.size()};
-        const VkDescriptorBufferInfo directionalShadowUniform{
-            frame.UniformBuffer.Buffer,
-            directionalShadowUniformOffset,
-            directionalShadowUniformSize};
-        const VkDescriptorBufferInfo toonUniform{
-            frame.UniformBuffer.Buffer, toonUniformOffset, toonUniformSize};
-        const VkDescriptorBufferInfo surfaceUniform{
-            frame.UniformBuffer.Buffer, surfaceUniformOffset, surfaceUniformSize};
-        const VkDescriptorBufferInfo pbrUniform{
-            frame.UniformBuffer.Buffer, pbrUniformOffset, pbrUniformSize};
-        const VkDescriptorBufferInfo seamBuffer{frame.UniformBuffer.Buffer, seamOffset, seamSize};
-        std::array<VkDescriptorImageInfo, Renderer3ds::kPicaPbrTextureCount> pbrImageInfos{};
-        for (size_t role = 0; role < pbrImageInfos.size(); ++role)
-            pbrImageInfos[role] = {pbrSampler, pbrTextures[role]->View, pbrTextures[role]->ImageLayout};
-        std::array<VkDescriptorImageInfo, 3> imageInfos{};
-        for (size_t slot = 0; slot < imageInfos.size(); ++slot) {
-            imageInfos[slot] = {nativeTextures[slot]->Sampler, textures[slot]->View,
-                                textures[slot]->ImageLayout};
-        }
-        const VkDescriptorImageInfo shadowStorage{
-            VK_NULL_HANDLE, renderTarget.ShadowView, VK_IMAGE_LAYOUT_GENERAL};
-        const VkDescriptorImageInfo directionalShadowImage{
-            directionalShadowHistoryBound
-                ? directionalShadowHistory.Sampler
-                : mFallbackTexture.Sampler,
-            directionalShadowHistoryBound
-                ? directionalShadowHistory.View
-                : mFallbackTexture.View,
-            directionalShadowHistoryBound
-                ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                : mFallbackTexture.ImageLayout};
-        const VkDescriptorImageInfo lightingLutImage{
-            lightingLutTexture->Sampler,
-            lightingLutTexture->View,
-            lightingLutTexture->ImageLayout};
-        std::array<VkWriteDescriptorSet, 14 + Renderer3ds::kPicaPbrTextureCount> writes{};
-        writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                     descriptor, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                     nullptr, &vertexUniform, nullptr};
-        for (uint32_t slot = 0; slot < 3; ++slot) {
-            writes[slot + 1U] = {
-                VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, descriptor,
-                slot + 1U, 0, 1,
-                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                &imageInfos[slot], nullptr, nullptr};
-        }
-        writes[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                     descriptor, 4, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                     nullptr, &fragmentUniform, nullptr};
-        writes[5] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                     descriptor, 5, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                     &shadowStorage, nullptr, nullptr};
-        writes[6] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                     descriptor, 6, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                     nullptr, &previousVertexUniform, nullptr};
-        writes[7] = {
-            VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-            descriptor, 10, 0, 1,
-            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            &directionalShadowImage, nullptr, nullptr};
-        writes[8] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                     descriptor, 12, 0, 1,
-                     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                     nullptr, &directionalShadowUniform, nullptr};
-        writes[9] = {
-            VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-            descriptor, 13, 0, 1,
-            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            &lightingLutImage, nullptr, nullptr};
-        writes[10] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                      descriptor, 15, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                      nullptr, &toonUniform, nullptr};
-        writes[11] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                      descriptor, 16, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                      nullptr, &surfaceUniform, nullptr};
-        writes[12] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                      descriptor, 17, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                      nullptr, &pbrUniform, nullptr};
-        for (uint32_t role = 0; role < pbrImageInfos.size(); ++role)
-            writes[13U + role] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                descriptor, 18U + role, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                &pbrImageInfos[role], nullptr, nullptr};
-        writes.back() = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-            descriptor, 26, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &seamBuffer, nullptr};
-        vkUpdateDescriptorSets(mDevice, static_cast<uint32_t>(writes.size() - (pbrOptions.SeamSoftening ? 0U : 1U)),
-                               writes.data(), 0, nullptr);
-        finishCpuStage(cpuTimings.DescriptorMilliseconds);
-
         const bool samplesLiveShadow = std::any_of(
             textures.begin(), textures.end(), [](const TextureRecord* texture) {
                 return texture != nullptr && texture->LiveRenderTargetAlias;
@@ -3205,6 +3107,112 @@ bool GfxRenderingAPIVulkan::RecordWorldDraw(
                 ", fragment_shader=" +
                 std::to_string(draw.FragmentShaderKey) +
                 ", packed_error=" + geometry.PackedError + "]");
+        }
+        // Ownership depends on the newly opened scope. NRI has its own
+        // descriptor pool and updates all bindings in BindOwnedDraw. Only
+        // the Vulkan fallback needs this set, shared by all scissor parts.
+        VkDescriptorSet descriptor = VK_NULL_HANDLE;
+        if (!nriOwnedDraw) {
+            finishCpuStage(cpuTimings.CommandMilliseconds);
+            descriptor = AllocateNativePicaDescriptorSet();
+            const VkDescriptorBufferInfo vertexUniform{
+                frame.UniformBuffer.Buffer, vertexUniformOffset,
+                draw.VertexUniformBytes.size()};
+            const VkDescriptorBufferInfo fragmentUniform{
+                frame.UniformBuffer.Buffer, fragmentUniformOffset,
+                draw.FragmentUniformBytes.size()};
+            const VkDescriptorBufferInfo previousVertexUniform{
+                frame.UniformBuffer.Buffer, previousVertexUniformOffset,
+                previousVertexUniformBytes.size()};
+            const VkDescriptorBufferInfo directionalShadowUniform{
+                frame.UniformBuffer.Buffer,
+                directionalShadowUniformOffset,
+                directionalShadowUniformSize};
+            const VkDescriptorBufferInfo toonUniform{
+                frame.UniformBuffer.Buffer, toonUniformOffset, toonUniformSize};
+            const VkDescriptorBufferInfo surfaceUniform{
+                frame.UniformBuffer.Buffer, surfaceUniformOffset, surfaceUniformSize};
+            const VkDescriptorBufferInfo pbrUniform{
+                frame.UniformBuffer.Buffer, pbrUniformOffset, pbrUniformSize};
+            const VkDescriptorBufferInfo seamBuffer{frame.UniformBuffer.Buffer, seamOffset, seamSize};
+            std::array<VkDescriptorImageInfo, Renderer3ds::kPicaPbrTextureCount> pbrImageInfos{};
+            for (size_t role = 0; role < pbrImageInfos.size(); ++role)
+                pbrImageInfos[role] = {pbrSampler, pbrTextures[role]->View, pbrTextures[role]->ImageLayout};
+            std::array<VkDescriptorImageInfo, 3> imageInfos{};
+            for (size_t slot = 0; slot < imageInfos.size(); ++slot) {
+                imageInfos[slot] = {nativeTextures[slot]->Sampler, textures[slot]->View,
+                                    textures[slot]->ImageLayout};
+            }
+            const VkDescriptorImageInfo shadowStorage{
+                VK_NULL_HANDLE, renderTarget.ShadowView, VK_IMAGE_LAYOUT_GENERAL};
+            const VkDescriptorImageInfo directionalShadowImage{
+                directionalShadowHistoryBound
+                    ? directionalShadowHistory.Sampler
+                    : mFallbackTexture.Sampler,
+                directionalShadowHistoryBound
+                    ? directionalShadowHistory.View
+                    : mFallbackTexture.View,
+                directionalShadowHistoryBound
+                    ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                    : mFallbackTexture.ImageLayout};
+            const VkDescriptorImageInfo lightingLutImage{
+                lightingLutTexture->Sampler,
+                lightingLutTexture->View,
+                lightingLutTexture->ImageLayout};
+            std::array<VkWriteDescriptorSet, 14 + Renderer3ds::kPicaPbrTextureCount> writes{};
+            writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                         descriptor, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                         nullptr, &vertexUniform, nullptr};
+            for (uint32_t slot = 0; slot < 3; ++slot) {
+                writes[slot + 1U] = {
+                    VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, descriptor,
+                    slot + 1U, 0, 1,
+                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    &imageInfos[slot], nullptr, nullptr};
+            }
+            writes[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                         descriptor, 4, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                         nullptr, &fragmentUniform, nullptr};
+            writes[5] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                         descriptor, 5, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                         &shadowStorage, nullptr, nullptr};
+            writes[6] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                         descriptor, 6, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                         nullptr, &previousVertexUniform, nullptr};
+            writes[7] = {
+                VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                descriptor, 10, 0, 1,
+                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                &directionalShadowImage, nullptr, nullptr};
+            writes[8] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                         descriptor, 12, 0, 1,
+                         VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                         nullptr, &directionalShadowUniform, nullptr};
+            writes[9] = {
+                VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                descriptor, 13, 0, 1,
+                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                &lightingLutImage, nullptr, nullptr};
+            writes[10] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                          descriptor, 15, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                          nullptr, &toonUniform, nullptr};
+            writes[11] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                          descriptor, 16, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                          nullptr, &surfaceUniform, nullptr};
+            writes[12] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                          descriptor, 17, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                          nullptr, &pbrUniform, nullptr};
+            for (uint32_t role = 0; role < pbrImageInfos.size(); ++role)
+                writes[13U + role] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                    descriptor, 18U + role, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    &pbrImageInfos[role], nullptr, nullptr};
+            writes.back() = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                descriptor, 26, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &seamBuffer, nullptr};
+            vkUpdateDescriptorSets(mDevice, static_cast<uint32_t>(writes.size() - (pbrOptions.SeamSoftening ? 0U : 1U)),
+                                   writes.data(), 0, nullptr);
+            finishCpuStage(cpuTimings.DescriptorMilliseconds);
+
+            ++mMobileDrawStats.VulkanSets;
         }
         // A UI-classified draw whose geometry covers the colour target this
         // frame's scene drew into is not a placed UI element but frame content
@@ -3537,7 +3545,12 @@ bool GfxRenderingAPIVulkan::RecordWorldDraw(
             else if (draw.FragmentShaderHooks.Has(Renderer3ds::PicaShaderSemantic::DirectMaterial))
                 audit.Decorated += !shaderVariant.IsCanonical();
             else if (draw.Composition.Layer == Renderer3ds::PicaCompositionLayer::Unknown) ++audit.Unknown;
-            else ++audit.General;
+            else {
+                ++audit.General;
+                audit.ProjectedShadows += draw.Composition.NativeProjectedShadow;
+                audit.World += Renderer3ds::PicaCompositionReceivesSurfaceLighting(draw.Composition.Layer);
+                audit.Ui += draw.Composition.Layer == Renderer3ds::PicaCompositionLayer::Ui;
+            }
             for (size_t slot = 0; slot < nriDraw.Textures.size(); ++slot) {
                 if (!draw.FragmentShaderHooks.SamplesTexture(slot)) continue;
                 ++audit.Sampled;

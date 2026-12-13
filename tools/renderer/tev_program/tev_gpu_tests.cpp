@@ -210,11 +210,8 @@ vec4 canonical(uint index, PicaTevInputs inputs) {
 )";
     for (unsigned i = 0; i < 64; ++i) {
         auto& p = tests[i].Program;
-        // Keep the seeded random modifiers, feedback, scales and operations,
-        // replacing procedural reads with a physical sampler.
-        for (auto& w : p.Stages)
-            for (unsigned shift : {0, 4, 8, 16, 20, 24})
-                if (((w[0] >> shift) & 15U) == 6) w[0] ^= 3U << shift;
+        // Input 3 models the procedural sampler result, including when
+        // both lanes reference it or stage-zero PREVIOUS aliases it.
         if (i < 16) {
             for (auto& w : p.Stages) w = {0x000f000f, 0, 0, 0};
             p.Control[0] = ((i & 3U) << 8) | ((i >> 2) << 12);
@@ -224,6 +221,10 @@ vec4 canonical(uint index, PicaTevInputs inputs) {
             p.Stages[3] = {0x00fd00df, 0, 0x00020004, 0};
         } else if (i < 24) {
             p.Stages[5] = {0x00310032, 0, 7, (i & 3U) | (((i + 1U) & 3U) << 16)};
+        } else if (i < 28) {
+            for (auto& w : p.Stages) w = {0x000f000f, 0, 0, 0};
+            p.Stages[0] = {0x063f064f, 0, 0x00010001, 0};
+            p.Stages[1] = {0x006f006f, 0, 0x00020001, (i & 3U) << 16};
         }
         const auto m = ComplexMaterial::Build(p);
         bool supported = true;
