@@ -7,6 +7,7 @@ Para instalar, consulte o [README](../README.md). Para investigar um problema, i
 | Tarefa | Onde começar |
 |---|---|
 | Compilar e verificar um APK | [Escolha da build](BUILD_ANDROID.md) · [Actions](ANDROID_ACTIONS_BUILD.md) · [Receita local](../ports/android/MM3D.md) · [Assinatura e auditoria](TRIAEVUM_ANDROID_RELEASE.md) |
+| Testar a base móvel ou iniciar um fork | [Validação, métricas e integração](renderer/MOBILE_VALIDATION.md) · [Renderizador híbrido](renderer/HNR.md) · [Memória UMA](optimization/MOBILE_UMA.md) |
 | Entender o port | [Arquitetura](ARCHITECTURE.md) · [Plataforma Android](../ports/android/README.md) · [Prioridades](ROADMAP.md) |
 | Investigar pausas | [Shaders e pipelines](optimization/PIPELINE_CACHE.md) · [Tempo de quadro](optimization/FRAME_TIME_TRIAGE.md) · [Metas](PERFORMANCE_BUDGET.md) |
 | Investigar uso de CPU | [Interpolação e threads](optimization/FRAME_GENERATION_SAFETY.md) · [Apresentação paralela](TRIAEVUM_PARALLEL_PRESENTATION.md) |

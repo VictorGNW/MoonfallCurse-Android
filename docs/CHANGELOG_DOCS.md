@@ -1,5 +1,10 @@
 # Histórico documental
 
+## 2026-12-13
+
+- Adicionado o [guia da base móvel](renderer/MOBILE_VALIDATION.md) com o procedimento para forks, testes e análise de logs.
+- Separadas as medições de jogo em `d9b4fff7` das verificações de compilação e instalação em `b6901a47`.
+
 ## 2026-12-12
 
 - Revisados os guias de instalação, compilação e assinatura por origem do APK.
