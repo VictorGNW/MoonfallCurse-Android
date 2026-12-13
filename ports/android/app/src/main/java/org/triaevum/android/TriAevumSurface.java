@@ -1,15 +1,49 @@
 package org.triaevum.android;
 
 import android.content.Context;
+import android.os.Build;
+import android.view.Surface;
 import android.util.Log;
 import android.view.SurfaceHolder;
 import android.view.ViewGroup;
 import org.libsdl.app.SDLSurface;
 import org.triaevum.android.diagnostics.StartupDiagnostics;
 
-/** SDL retains lifecycle/input ownership; only the Android buffer extent is constrained. */
+/** SDL retains lifecycle/input ownership; an optional developer limit constrains the Android buffer. */
 final class TriAevumSurface extends SDLSurface {
     private final int maximumShortEdge;
+    private int presentationRate;
+    private boolean frameRateHintActive;
+    private boolean surfaceReady;
+
+    void setPresentationRate(int hz) {
+        if (presentationRate == hz) return;
+        presentationRate = hz;
+        applyFrameRateHint();
+    }
+
+    void setFrameRateHintActive(boolean active) {
+        if (frameRateHintActive == active) return;
+        frameRateHintActive = active;
+        applyFrameRateHint();
+    }
+
+    private void applyFrameRateHint() {
+        if (Build.VERSION.SDK_INT < 30 || !surfaceReady) return;
+        Surface surface = getHolder().getSurface();
+        if (!surface.isValid()) return;
+        float rate = frameRateHintActive ? presentationRate : 0;
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                surface.setFrameRate(rate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                    Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
+            } else {
+                surface.setFrameRate(rate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+            }
+        } catch (IllegalArgumentException | IllegalStateException error) {
+            Log.w("TriAevum", "Android declined the presentation frame-rate hint", error);
+        }
+    }
 
     TriAevumSurface(Context context, int maximumShortEdge) {
         super(context);
@@ -25,12 +59,14 @@ final class TriAevumSurface extends SDLSurface {
     }
 
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
+        surfaceReady = false;
         StartupDiagnostics.stage(getContext(), "surface_destroyed");
         super.surfaceDestroyed(holder);
     }
 
     @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
         super.onSizeChanged(width, height, oldWidth, oldHeight);
+        if (maximumShortEdge == 0) return;
         int[] extent = SurfaceExtentPolicy.fit(width, height, maximumShortEdge);
         getHolder().setFixedSize(extent[0], extent[1]);
     }
@@ -39,7 +75,7 @@ final class TriAevumSurface extends SDLSurface {
         int viewWidth = getWidth() > 0 ? getWidth() : width;
         int viewHeight = getHeight() > 0 ? getHeight() : height;
         int[] extent = SurfaceExtentPolicy.fit(viewWidth, viewHeight, maximumShortEdge);
-        if (width != extent[0] || height != extent[1]) {
+        if (maximumShortEdge > 0 && (width != extent[0] || height != extent[1])) {
             holder.setFixedSize(extent[0], extent[1]);
             return; // Do not start Vulkan against the transient full-resolution buffer.
         }
@@ -51,5 +87,7 @@ final class TriAevumSurface extends SDLSurface {
         // not the independently sized SurfaceHolder buffer sent to Vulkan above.
         mWidth = viewWidth;
         mHeight = viewHeight;
+        surfaceReady = true;
+        applyFrameRateHint();
     }
 }

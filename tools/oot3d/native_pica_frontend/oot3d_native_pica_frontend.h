@@ -180,6 +180,36 @@ struct Oot3dPicaCompositionAttribution {
     bool operator==(const Oot3dPicaCompositionAttribution&) const = default;
 };
 
+// Layout words read from the title's vertex binding before PICA emission.
+// The first three describe the physical base and attribute formats, followed
+// by twelve three-word vertex loaders.
+using Oot3dPicaNativeVertexLayout = std::array<uint32_t, 39>;
+inline constexpr uint16_t kOot3dPicaNativeVertexLayoutBase = 0x200U;
+struct Oot3dPicaNativeVertexUpload {
+    uint32_t CommandAddress = 0;
+    std::shared_ptr<const Oot3dPicaNativeVertexLayout> Layout;
+};
+
+// A rigid CMB draw uses the first affine matrix in the palette at c20.
+using Oot3dPicaNativeModelRow = std::array<float, 4>;
+using Oot3dPicaNativeModelMatrix = std::array<Oot3dPicaNativeModelRow, 3>;
+inline constexpr uint8_t kOot3dPicaCmbModelFirstUniform = 20U;
+inline constexpr size_t kOot3dPicaCmbModelBatchRows = 30U;
+struct Oot3dPicaNativeModelUpload {
+    uint32_t CommandAddress = 0;
+    Oot3dPicaNativeModelMatrix Matrix{};
+    std::shared_ptr<const std::vector<Oot3dPicaNativeModelRow>> AdditionalRows;
+    uint8_t FirstUniform = kOot3dPicaCmbModelFirstUniform;
+};
+
+// Typed input observed before the title's indexed draw builder emits PICA.
+struct Oot3dPicaNativeIndexInput {
+    uint32_t ByteOffset = 0;
+    uint32_t IndexCount = 0;
+    uint8_t IndexElementBytes = 0;
+    bool operator==(const Oot3dPicaNativeIndexInput&) const = default;
+};
+
 // Absolute guest-memory byte range emitted by one demonstrated native pass.
 // The end is exclusive. Ranges are attached to exactly one subsequent GSP
 // command-list submission and never inferred from the resulting PICA state.
@@ -188,11 +218,17 @@ struct Oot3dPicaCommandListCompositionSpan {
     uint32_t EndAddress = 0;
     Oot3dPicaCompositionAttribution Attribution;
     Fast::Renderer3ds::PicaNativeLightBinding LightBinding;
+    std::optional<Oot3dPicaNativeIndexInput> NativeIndexInput;
+    std::shared_ptr<const Oot3dPicaNativeVertexLayout> NativeVertexLayout;
+    std::shared_ptr<const Oot3dPicaNativeModelMatrix> NativeModelMatrix;
+    std::optional<uint32_t> NativeOpaqueDepthColorMask;
 };
 
 class Oot3dPicaCommandListCompositionProvider {
   public:
     virtual ~Oot3dPicaCommandListCompositionProvider() = default;
+    virtual std::span<const Oot3dPicaNativeModelUpload> NativeModelUploads() const { return {}; }
+    virtual std::span<const Oot3dPicaNativeVertexUpload> NativeVertexUploads() const { return {}; }
     virtual bool TakeCommandListCompositionSpans(
         uint32_t commandListAddress, uint32_t commandListSize,
         std::vector<Oot3dPicaCommandListCompositionSpan>& spans,
@@ -310,6 +346,10 @@ struct Oot3dPicaDrawPacket {
         Oot3dPicaCompositionDomain::Unknown;
     Oot3dPicaCompositionAttribution Composition;
     Fast::Renderer3ds::PicaNativeLightBinding LightBinding;
+    // Each live input is proved independently at its exact command span.
+    // Serialized packets can still decode both inputs from the registers.
+    std::optional<Oot3dPicaNativeIndexInput> NativeIndexInput;
+    std::shared_ptr<const Oot3dPicaNativeVertexLayout> NativeVertexLayout;
     bool Indexed = false;
     std::array<uint32_t, 0x300> Registers{};
     Oot3dPicaShaderState VertexShader;
@@ -318,6 +358,7 @@ struct Oot3dPicaDrawPacket {
     Oot3dPicaProcTexLutState ProcTexLuts;
     std::shared_ptr<const Oot3dPicaLightingLutState> LightingLuts;
     std::array<std::array<float, 4>, 16> DefaultAttributes{};
+    std::optional<uint32_t> NativeOpaqueDepthColorMask;
 };
 
 class Oot3dPicaPacketSink {
@@ -358,6 +399,25 @@ class Oot3dPicaPacketSink {
     }
 };
 
+struct Oot3dPicaNativeIndexStats {
+    uint64_t Matches = 0;
+    uint64_t Mismatches = 0;
+    uint64_t VertexLayoutMatches = 0;
+    uint64_t VertexLayoutMismatches = 0;
+    uint64_t IndexMismatchesWithVertexLayout = 0;
+    uint64_t ModelMatrixMatches = 0;
+    uint64_t ModelMatrixMismatches = 0;
+    uint64_t OpaqueRasterMatches = 0;
+    uint64_t OpaqueRasterMismatches = 0;
+    uint64_t ModelUploadsMatched = 0;
+    uint64_t ModelPaletteUploadsMatched = 0;
+    uint64_t ModelContinuationUploadsMatched = 0;
+    uint64_t VertexUniformBulkWrites = 0;
+    uint64_t VertexLayoutBulkWrites = 0;
+    uint64_t VertexLayoutUploadsMatched = 0;
+    uint64_t VertexLayoutUploadDraws = 0;
+};
+
 class Oot3dNativePicaFrontend {
   public:
     explicit Oot3dNativePicaFrontend(
@@ -376,7 +436,9 @@ class Oot3dNativePicaFrontend {
     bool SetNextCommandListCompositionSpans(
         uint32_t commandListAddress, uint32_t commandListSize,
         std::span<const Oot3dPicaCommandListCompositionSpan> spans,
-        std::string* error = nullptr);
+        std::string* error = nullptr,
+        std::span<const Oot3dPicaNativeModelUpload> uploads = {},
+        std::span<const Oot3dPicaNativeVertexUpload> vertexUploads = {});
 
     bool WriteHardwareRegisters(uint32_t baseOffset,
                                 std::span<const uint32_t> values,
@@ -398,6 +460,7 @@ class Oot3dNativePicaFrontend {
     std::span<const Oot3dGspCommandPacket> PendingGspCommands() const;
     std::span<const Oot3dPicaRegisterWrite> PendingRegisterWrites() const;
     std::span<const Oot3dPicaDrawPacket> PendingDrawPackets() const;
+    [[nodiscard]] Oot3dPicaNativeIndexStats NativeIndexStats() const noexcept { return mNativeIndexStats; }
     std::vector<Oot3dPicaInterruptId> TakePendingInterrupts();
     nlohmann::json CaptureState() const;
     bool RestoreState(const nlohmann::json& state,
@@ -415,6 +478,9 @@ class Oot3dNativePicaFrontend {
         uint16_t registerId, uint32_t writeValue, uint16_t stageBase,
         Oot3dPicaShaderState& shader, PackedAttributeQueue& uniformQueue,
         bool mirrorToGeometryShader);
+    bool TryApplyVertexUniformBatch(uint16_t dataRegister, uint32_t firstWord,
+                                    std::span<const uint32_t> remainingWords,
+                                    const Oot3dPicaNativeModelUpload* candidate);
 
     Oot3dPicaPacketSink* mPacketSink = nullptr;
     CommandBufferReader mCommandBufferReader;
@@ -436,6 +502,7 @@ class Oot3dNativePicaFrontend {
     PackedAttributeQueue mGeometryUniformQueue;
     PackedAttributeQueue mDefaultAttributeQueue;
     size_t mHardwareWriteCount = 0;
+    Oot3dPicaNativeIndexStats mNativeIndexStats;
     bool mDiagnosticHistoryEnabled = true;
     Oot3dPicaCompositionDomain mCommandListCompositionDomain =
         Oot3dPicaCompositionDomain::Unknown;
@@ -443,6 +510,8 @@ class Oot3dNativePicaFrontend {
     uint32_t mCompositionSpanCommandListSize = 0;
     std::vector<Oot3dPicaCommandListCompositionSpan>
         mNextCommandListCompositionSpans;
+    std::vector<Oot3dPicaNativeModelUpload> mNextNativeModelUploads;
+    std::vector<Oot3dPicaNativeVertexUpload> mNextNativeVertexUploads;
 };
 
 } // namespace Oot3dNativeGame

@@ -37,6 +37,13 @@ class RecordingSink final : public Oot3dNativeGame::TriAevumOot3dPicaBatchSink {
         return true;
     }
 
+    bool SubmitMemoryFillPair(const Oot3dNativeGame::Oot3dPicaMemoryFillSubmission& first,
+                              const Oot3dNativeGame::Oot3dPicaMemoryFillSubmission& second, std::string*) override {
+        Events.push_back("pair:" + std::to_string(first.StartPhysicalAddress) + ":" +
+                         std::to_string(second.StartPhysicalAddress));
+        return true;
+    }
+
     bool QueueCompletion(std::uint64_t completionId, Oot3dNativeGame::Oot3dPicaInterruptId, std::string*) override {
         Events.push_back("complete:" + std::to_string(completionId));
         return true;
@@ -85,6 +92,26 @@ int main() {
     Require(dispatcher.Dispatch(std::move(continuation), sink, &error) &&
                 sink.Events[sink.Events.size() - 2U] == "transfer:16" && sink.Events.back() == "complete:16",
             "cross-batch draw dependency was not retained");
+
+    sink.Events.clear();
+    Oot3dPicaSubmissionBatch paired;
+    paired.Draws = {{3U, {}}};
+    paired.MemoryFills = {
+        {0U, 3U, 100U, 120U, 0U, 1U, std::nullopt, true},
+        {17U, 3U, 200U, 220U, 0U, 1U, Oot3dPicaInterruptId::Psc0},
+    };
+    Require(dispatcher.Dispatch(std::move(paired), sink, &error), error);
+    Require(sink.Events == std::vector<std::string>{"pair:100:200", "complete:17", "draw:3"} &&
+                dispatcher.Stats().MemoryFills == 4U,
+            "paired GSP fill changed draw or interrupt order");
+
+    TriAevumOot3dPicaBatchDispatcher truncatedDispatcher;
+    Oot3dPicaSubmissionBatch truncated;
+    truncated.MemoryFills = {{0U, 1U, 100U, 120U, 0U, 1U, std::nullopt, true}};
+    const auto eventsBefore = sink.Events.size();
+    Require(!truncatedDispatcher.Dispatch(std::move(truncated), sink, &error) &&
+                sink.Events.size() == eventsBefore,
+            "incomplete fill pair reached the backend");
 
     TriAevumOot3dPicaBatchDispatcher invalidDispatcher;
     Oot3dPicaSubmissionBatch invalid;

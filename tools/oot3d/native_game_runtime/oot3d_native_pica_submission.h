@@ -173,7 +173,14 @@ struct Oot3dPicaMemoryFillSubmission {
     uint32_t Value = 0;
     uint16_t Control = 0;
     std::optional<Oot3dPicaInterruptId> Interrupt;
+    bool FollowedBySameCommandFill = false;
 };
+
+[[nodiscard]] inline bool IsOot3dPicaMemoryFillPair(const Oot3dPicaMemoryFillSubmission& first,
+                                                   const Oot3dPicaMemoryFillSubmission& second) {
+    return first.FollowedBySameCommandFill && first.CompletionId == 0U &&
+           !second.FollowedBySameCommandFill && first.BeforeDrawSubmissionId == second.BeforeDrawSubmissionId;
+}
 
 struct Oot3dPicaSubmissionBatch {
     std::vector<Oot3dPicaDrawSubmission> Draws;
@@ -208,6 +215,7 @@ struct Oot3dPicaSubmissionRuntimeProfile {
     uint64_t GeometrySnapshotVersionMisses = 0;
     uint64_t GeometrySnapshotComparedBytes = 0;
     uint64_t GeometrySnapshotCopiedBytes = 0;
+    uint64_t IndexBoundsCacheHits = 0;
     uint64_t TextureCopyReferences = 0;
     uint64_t TextureCopyReferencedBytes = 0;
 };
@@ -317,6 +325,11 @@ class Oot3dNativePicaSubmissionQueue final : public Oot3dPicaPacketSink {
       uint64_t ContentVersion = 0;
       uint64_t SourceWriteGeneration = 0;
       uint64_t LastUsedSequence = 0;
+      // Derived from Bytes for the last index width. Rebuilt on content
+      // changes and after restoring the portable cache.
+      uint32_t MinimumIndex = 0;
+      uint32_t MaximumIndex = 0;
+      uint8_t IndexElementBytes = 0;
     };
 
     struct TextureSnapshotKey {
@@ -387,11 +400,10 @@ class Oot3dNativePicaSubmissionQueue final : public Oot3dPicaPacketSink {
 
     bool CaptureIndexAndVertexResources(Oot3dPicaDrawSubmission &submission,
                                         std::string *error);
-    bool CaptureGeometryResource(Oot3dPicaResourceKind kind, uint8_t slot,
-                                 uint32_t physicalAddress,
-                                 uint32_t firstElement, size_t byteCount,
-                                 Oot3dPicaResourceSnapshot &resource,
-                                 std::string *error);
+    GeometrySnapshotCacheEntry* CaptureGeometryResource(
+        Oot3dPicaResourceKind kind, uint8_t slot, uint32_t physicalAddress,
+        uint32_t firstElement, size_t byteCount,
+        Oot3dPicaResourceSnapshot &resource, std::string *error);
     bool CaptureTextureResources(Oot3dPicaDrawSubmission &submission,
                                  std::string *error);
 

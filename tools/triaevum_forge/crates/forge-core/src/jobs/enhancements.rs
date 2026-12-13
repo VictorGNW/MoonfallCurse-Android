@@ -9,7 +9,8 @@
 //! - `enhancements_status`: nothing -> the page's states;
 //! - `apply_enhancements`: `hud_layout?` -> the repair's result with
 //!   `status: "applied"` and `enhancements` (the states after);
-//! - `texture_import`: `source: {path}`, `flat_confirmed?` (bool);
+//! - `texture_import`: `source: {path|fd}`, `flat_confirmed?` (bool);
+//! - `romfs_import`: `source: {path|fd}`; import a replacement ZIP;
 //! - `enhancement_settings`: `hd_interface_pack?`, `mod?: {id, enabled}`,
 //!   `custom_textures?`, `use_managed_texture_folder?`, `custom_romfs?`
 //!   (bools) -> the states after.
@@ -18,14 +19,14 @@ use std::path::PathBuf;
 
 use serde_json::{json, Map, Value};
 
-use super::{android_job, android_services, optional_path, package_root, AndroidJob, Source, StageEvents};
+use super::{android_job, android_services, optional_path, package_root, AndroidJob, Source, SpoolCopy, StageEvents};
 use crate::abi::Job;
 use crate::error::{ForgeError, Result};
 use crate::install::InstallTarget;
 use crate::inventory::InventoryRequest;
 
-pub(super) const JOBS: [&str; 4] =
-    ["enhancements_status", "apply_enhancements", "texture_import", "enhancement_settings"];
+pub(super) const JOBS: [&str; 5] =
+    ["enhancements_status", "apply_enhancements", "texture_import", "romfs_import", "enhancement_settings"];
 
 fn flag(request: &Map<String, Value>, key: &str) -> Result<Option<bool>> {
     match request.get(key) {
@@ -80,18 +81,34 @@ pub(super) fn start(name: &str, request: &Map<String, Value>) -> Result<Job> {
         .filter(|_| name != "enhancements_status");
     match name {
         "enhancements_status" => Ok(Job::spawn(move |_, cancel| crate::enhancements::status(&target, cancel))),
-        "texture_import" => {
-            // A descriptor (Android) cannot be a folder: imports take paths.
-            #[cfg_attr(not(unix), allow(clippy::infallible_destructuring_match))]
-            let source = match Source::parse(request.get("source"))? {
-                Source::Path(path) => path,
-                #[cfg(unix)]
-                Source::Descriptor(_) => return Err(ForgeError::invalid("texture_import needs a source path")),
-            };
+        "texture_import" | "romfs_import" => {
+            let source = Source::parse(request.get("source"))?;
             let flat = flag(request, "flat_confirmed")?.unwrap_or(false);
+            let romfs = name == "romfs_import";
             Ok(Job::spawn_logged(log, move |sink, cancel| {
-                sink.stage("import", "Checking and copying your texture pack...");
-                crate::enhancements::import_textures(&target, &source, flat, cancel)
+                let _scratch;
+                let path = match source {
+                    Source::Path(path) => path,
+                    #[cfg(unix)]
+                    source @ Source::Descriptor(_) => {
+                        let cache = &android.as_ref().ok_or_else(|| {
+                            ForgeError::invalid("An Android cache directory is required for archive imports")
+                        })?.cache_dir;
+                        _scratch = tempfile::tempdir_in(cache)
+                            .map_err(|error| ForgeError::io("Cannot stage the archive", error))?;
+                        let destination = _scratch.path().join("import.zip");
+                        SpoolCopy { source, destination: destination.clone(),
+                            max_bytes: if romfs { 2 << 30 } else { 9 << 30 }, declared_bytes: None }
+                            .run(sink, cancel)?;
+                        destination
+                    }
+                };
+                sink.stage("import", "Checking and copying the enhancement...");
+                if romfs {
+                    crate::enhancements::import_romfs(&target, &path, cancel)
+                } else {
+                    crate::enhancements::import_textures(&target, &path, flat, cancel)
+                }
             }))
         }
         "enhancement_settings" => {

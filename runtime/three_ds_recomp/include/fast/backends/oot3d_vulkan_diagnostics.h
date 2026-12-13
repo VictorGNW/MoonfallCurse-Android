@@ -284,6 +284,8 @@ struct Oot3dVulkanFrameDiagnostics {
     uint32_t NativePicaDynamicRenderingCount = 0;
     bool NriPicaRenderingScopeOwned = false;
     uint32_t NriPicaGlobalBarrierCount = 0;
+    uint32_t NativePicaShadowReadBarrierCount = 0;
+    uint32_t NativePicaShadowReadReuseCount = 0;
     uint32_t NriPicaPipelineBindCount = 0;
     bool NriPicaPipelineWrapped = false;
     uint32_t NriPicaShaderContractCount = 0;
@@ -441,6 +443,8 @@ struct Oot3dVulkanFrameDiagnostics {
     uint32_t ScanoutCount = 0;
     uint32_t OverlayCount = 0;
     uint32_t MemoryFillCount = 0;
+    uint32_t PicaPairedClearCount = 0;
+    uint32_t PicaPairedLoadClearCount = 0;
     uint32_t ToonDrawCount = 0;
     uint32_t OutlineOcclusionDrawCount = 0;
     uint32_t PicaMaterialToonDrawCount = 0;
@@ -715,6 +719,7 @@ class Oot3dVulkanDiagnostics {
         uint32_t typedInstrumentationContractRejects = 0U);
     void RecordNativePicaDynamicRendering(bool nriOwned = false);
     void RecordNriPicaGlobalBarriers(uint32_t count);
+    void RecordNativePicaShadowRead(bool reused);
     void RecordNriPicaPipelineBind(bool wrapped);
     void RecordNriPicaShaderContract(bool ready,
                                      bool descriptorLayoutOwned);
@@ -801,6 +806,7 @@ class Oot3dVulkanDiagnostics {
                                 uint32_t internalTargetWidth,
                                 uint32_t internalTargetHeight);
     void RecordMemoryFill();
+    void RecordPairedPicaClear(bool clearedOnLoad);
     void RecordToonDraw(bool picaMaterialPath);
     void RecordOutlineOcclusionDraw();
     void RecordAmbientOcclusionPass(bool outputNriOwned = false,

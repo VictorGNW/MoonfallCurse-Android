@@ -1,7 +1,8 @@
-"""Read-only OOT3D shader/material census; emits metadata, never asset payloads.
+"""Read-only 3DS shader/material census; emits metadata, never asset payloads.
 
 DVLB/DVLP/DVLE layout: nihstro/include/nihstro/shader_binary.h.
-CMB layout: native 0x004C34AC / 0x003146E4 consumer contracts.
+For OOT3D v6, see native 0x004C34AC / 0x003146E4 consumer contracts.
+For MM3D v10, report the authored mesh/material bindings and blend state.
 This scans uncompressed embedded CMBs, not arbitrary compressed archives.
 """
 
@@ -105,11 +106,44 @@ def inspect_cmb(data):
     return count, lut_count, keyframes, ops, flags
 
 
-def census(root):
-    result = {"schema": 1, "scope": "uncompressed embedded CMB v6 in .zar/.zsi/.cmb",
+def inspect_mm3d_cmb(data):
+    if span(data, 0, 4) != b"cmb " or u32(data, 8) != 10:
+        raise ValueError("expected MM3D CMB version 10")
+    data = span(data, 0, u32(data, 4))
+    mats, tex, sklm = (u32(data, offset) for offset in (0x28, 0x2C, 0x30))
+    if (span(data, mats, 4), span(data, tex, 4), span(data, sklm, 4)) != (b"mats", b"tex ", b"sklm"):
+        raise ValueError("missing MATS/TEX/SKLM")
+    materials = span(data, mats, tex - mats)
+    count = u32(materials, 8)
+    records = span(materials, 12, count * 0x16C)
+    sklm_size = u32(data, sklm + 4)
+    mesh_offset = u32(data, sklm + 8)
+    meshes = span(span(data, sklm, sklm_size), mesh_offset, sklm_size - mesh_offset)
+    if span(meshes, 0, 4) != b"mshs":
+        raise ValueError("missing MSHS")
+    meshes = span(meshes, 0, u32(meshes, 4))
+    mesh_count = u32(meshes, 8)
+    bindings = span(meshes, 16, mesh_count * 12)
+    unblended = [u32(records, i * 0x16C + 0x138) == 0 for i in range(count)]
+    unblended_meshes = 0
+    for i in range(mesh_count):
+        material = bindings[i * 12 + 2]
+        if material >= count:
+            raise ValueError("mesh material index out of bounds")
+        unblended_meshes += unblended[material]
+    return count, sum(unblended), mesh_count, unblended_meshes
+
+
+def census(root, profile="oot3d"):
+    mm3d = profile == "mm3d"
+    version = 10 if mm3d else 6
+    result = {"schema": 1, "scope": f"uncompressed embedded CMB v{version} in .zar/.zsi/.cmb",
               "containers": 0, "cmb_occurrences": 0, "materials": 0,
               "lut_keyframes": 0, "errors": [], "shbin": {}}
     ops, flags, lut_counts = Counter(), Counter(), Counter()
+    if mm3d:
+        for field in ("unblended_materials", "meshes", "unblended_meshes"):
+            result[field] = 0
     for path in sorted(root.rglob("*")):
         if not path.is_file():
             continue
@@ -126,23 +160,34 @@ def census(root):
         while (offset := data.find(b"cmb ", offset)) >= 0:
             candidate = offset
             offset += 4
-            if candidate + 0x44 > len(data) or u32(data, candidate + 8) != 6:
+            if candidate + 0x44 > len(data) or u32(data, candidate + 8) != version:
                 continue
             try:
                 model = span(data, candidate, u32(data, candidate + 4))
-                count, lut_count, keys, local_ops, local_flags = inspect_cmb(model)
+                if mm3d:
+                    count, unblended, meshes, unblended_meshes = inspect_mm3d_cmb(model)
+                else:
+                    count, lut_count, keys, local_ops, local_flags = inspect_cmb(model)
             except ValueError as error:
                 result["errors"].append({"container": name, "offset": candidate,
                                          "error": str(error)})
                 continue
             result["cmb_occurrences"] += 1
             result["materials"] += count
+            if mm3d:
+                result["unblended_materials"] += unblended
+                result["meshes"] += meshes
+                result["unblended_meshes"] += unblended_meshes
+                continue
             result["lut_keyframes"] += keys
             lut_counts[str(lut_count)] += 1
             ops.update(local_ops)
             flags.update(local_flags)
-    result.update(tev_stage_occurrences=ops.total(), rgb_alpha_operations=dict(sorted(ops.items())),
-                  lighting_flags=dict(sorted(flags.items())), lut_counts=dict(sorted(lut_counts.items())))
+    if mm3d:
+        del result["lut_keyframes"]
+    else:
+        result.update(tev_stage_occurrences=ops.total(), rgb_alpha_operations=dict(sorted(ops.items())),
+                      lighting_flags=dict(sorted(flags.items())), lut_counts=dict(sorted(lut_counts.items())))
     return result
 
 
@@ -150,10 +195,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--romfs", type=Path, required=True)
     parser.add_argument("--code", type=Path)
+    parser.add_argument("--profile", choices=("oot3d", "mm3d"), default="oot3d")
     args = parser.parse_args()
     if not args.romfs.is_dir():
         parser.error("ROMFS must be an existing directory")
-    result = census(args.romfs)
+    result = census(args.romfs, args.profile)
     if args.code:
         result["code_sha256"] = hashlib.sha256(args.code.read_bytes()).hexdigest()
     print(json.dumps(result, indent=2))

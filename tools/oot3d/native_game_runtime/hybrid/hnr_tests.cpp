@@ -1,4 +1,5 @@
 #include "hnr_route.h"
+#include "fast/renderer3ds/native_world_geometry.h"
 #include "hnr_shadow.h"
 
 #include <cassert>
@@ -192,6 +193,46 @@ void TestShadow() {
 } // namespace
 
 int main() {
+    {
+        using namespace Fast::Renderer3ds;
+        WorldStream streams[] = {{0, 0, 36, 12}, {1, 36, 12, 4}};
+        NativeGeometryBindings bindings;
+        assert(bindings.Update(streams) && !bindings.Update(streams));
+        assert(bindings.UpdateIndex(0) && !bindings.UpdateIndex(0) && bindings.UpdateIndex(2));
+        streams[1].Offset += 4;
+        assert(bindings.Update(streams));
+        streams[1].Offset -= 4;
+        streams[0].Stride = 8;
+        assert(bindings.Update(streams));
+        streams[0].Stride = 12;
+        assert(bindings.Update(streams));
+        bindings.Reset();
+        assert(bindings.Update(streams) && bindings.UpdateIndex(2));
+        NativeWorldGeometry mesh{streams, 54, 48, 3, -1, true};
+        assert(mesh.CanEncode());
+        mesh.BufferSize = 53;
+        assert(!mesh.CanEncode());
+        mesh.Indexed = false;
+        assert(mesh.CanEncode());
+        unsigned calls = 0;
+        mesh.ForEachRun([&](auto run) { ++calls; assert(run.size() == 2); });
+        assert(calls == 1);
+        streams[1].Binding = 2;
+        assert(mesh.CanEncode());
+        calls = 0;
+        mesh.ForEachRun([&](auto run) {
+            assert(run.size() == 1 && run.front().Binding == calls * 2);
+            ++calls;
+        });
+        assert(calls == 2);
+        streams[1].Binding = 16;
+        assert(!mesh.CanEncode());
+        streams[1].Binding = 0;
+        assert(!mesh.CanEncode());
+        streams[1].Binding = 1;
+        streams[1].Offset = UINT64_MAX;
+        assert(!mesh.CanEncode());
+    }
     TestOrder();
     TestFailures();
     TestResources();

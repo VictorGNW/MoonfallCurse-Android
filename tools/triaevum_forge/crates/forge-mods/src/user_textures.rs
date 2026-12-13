@@ -221,15 +221,21 @@ fn select(entries: Vec<Entry>, source_name: Option<&str>, title_id: &str) -> Res
             let layout = if name == title_id { Layout::Title } else { Layout::OtherTitle(name) };
             return Ok((layout, entries));
         }
-        // Flat: drop the folders every file shares (a wrapper folder).
-        let mut common: Vec<String> = match entries.first() {
-            Some(first) => first.components[..first.components.len() - 1].to_vec(),
-            None => Vec::new(),
-        };
-        for entry in &entries {
+        // Choose a pack root using its manifest or texture files. Readmes and
+        // screenshots outside the pack must not keep a wrapper in the path.
+        let candidates: Vec<_> = entries.iter().filter(|entry| {
+            entry.components.last().is_some_and(|name| name.eq_ignore_ascii_case("pack.json") || is_texture_name(name))
+        }).collect();
+        let mut common = candidates.first()
+            .map(|entry| entry.components[..entry.components.len() - 1].to_vec())
+            .unwrap_or_default();
+        for entry in candidates {
             let parents = &entry.components[..entry.components.len() - 1];
             let shared = common.iter().zip(parents).take_while(|(left, right)| left == right).count();
             common.truncate(shared);
+        }
+        if let Some(index) = common.iter().rposition(|part| part.eq_ignore_ascii_case("textures")) {
+            common.truncate(index + 1);
         }
         return Ok((Layout::Flat, strip(entries, &common)));
     }
@@ -490,33 +496,8 @@ pub fn import(source: &mut Source, request: &ImportRequest<'_>, cancel: &CancelT
     if summary.textures == 0 {
         return Err(refuse("This does not look like a texture pack: it has no tex1_..._....png textures"));
     }
-    swap(staging, request.destination)?;
+    crate::util::swap_directory(staging, request.destination, || Ok(()))?;
     Ok(summary)
-}
-
-/// Puts the verified staging folder in place of `destination`.
-fn swap(staging: tempfile::TempDir, destination: &Path) -> Result<()> {
-    let previous = if destination.exists() {
-        let parent = destination.parent().unwrap_or(Path::new("."));
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let previous = parent.join(format!(".previous-{}-{stamp}", std::process::id()));
-        fs::rename(destination, &previous)
-            .map_err(|error| io_error(format!("Cannot replace {}", destination.display()), error))?;
-        Some(previous)
-    } else {
-        None
-    };
-    if let Err(error) = fs::rename(staging.path(), destination) {
-        if let Some(previous) = &previous {
-            let _ = fs::rename(previous, destination);
-        }
-        return Err(io_error(format!("Cannot store {}", destination.display()), error));
-    }
-    let _ = staging.keep();
-    if let Some(previous) = previous {
-        let _ = fs::remove_dir_all(previous);
-    }
-    Ok(())
 }
 
 /// Files below a folder (recursively), at most `limit` counted.
@@ -613,7 +594,11 @@ mod tests {
     fn a_flat_zip_needs_confirmation_and_loses_its_wrapper_folder() {
         let root = tempfile::tempdir().unwrap();
         let archive = root.path().join("flat.zip");
-        zip(&archive, &[(&format!("My pack/{TEXTURE}"), &png(32, 32)), ("My pack/notes.txt", b"x")]);
+        zip(&archive, &[
+            (&format!("wrapper/textures/{TEXTURE}"), &png(32, 32)),
+            ("wrapper/textures/notes.txt", b"x"),
+            ("readme.txt", b"Read before installing"),
+        ]);
         let destination = root.path().join("load").join(TITLE);
         let error = import_path(&archive, &destination, false).unwrap_err();
         assert!(error.message.contains("confirm"), "{}", error.message);

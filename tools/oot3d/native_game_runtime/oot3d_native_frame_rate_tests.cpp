@@ -155,6 +155,36 @@ void RunNativeFrameRateTests() {
         "delayed visual interpolation did not clamp its upper bound");
 
     // Fixed cadences end each transition on the completed source frame.
+    // An isolated hitch is not sustained overload. Once overloaded, the
+    // visual replay stays suspended through a short improvement and recovers
+    // after a clean interval. A resume or rate change clears old pressure.
+    {
+        using namespace std::chrono_literals;
+        Oot3dNativeGame::NativeInterpolationBudget budget;
+        auto now = std::chrono::steady_clock::time_point{};
+        budget.Observe(now, 60U);
+        const auto observe = [&](int count, std::chrono::milliseconds interval) {
+            for (int n = 0; n < count; ++n) {
+                now += interval;
+                budget.Observe(now, 60U);
+            }
+        };
+        observe(1, 80ms);
+        observe(11, 17ms);
+        if (!budget.ShouldInterpolate()) throw std::runtime_error("one hitch disabled interpolation");
+        observe(12, 33ms);
+        if (budget.ShouldInterpolate()) throw std::runtime_error("repeated misses did not suspend interpolation");
+        observe(70, 17ms);
+        observe(1, 30ms);
+        observe(89, 17ms);
+        if (budget.ShouldInterpolate()) throw std::runtime_error("interpolation recovered too soon");
+        observe(1, 17ms);
+        if (!budget.ShouldInterpolate()) throw std::runtime_error("interpolation did not recover");
+        observe(12, 33ms);
+        budget.Observe(now + 500ms, 60U);
+        if (!budget.ShouldInterpolate()) throw std::runtime_error("resume kept stale presentation pressure");
+    }
+
     Oot3dNativeGame::NativeVisualSampleCadence x2Cadence(2U);
     ExpectNear(x2Cadence.Resolve(false, 0.4F), 0.0,
                "x2 cadence sampled before its first source frame");

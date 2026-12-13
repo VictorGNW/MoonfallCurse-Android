@@ -82,9 +82,8 @@ PicaNriVertexInputLayout BuildPicaNriVertexInputLayout(
         const auto previous = attributes.first(index);
         if (binding == bindings.end() || attribute.ComponentCount == 0U ||
             attribute.ComponentCount > 4U || scalarSize == 0U ||
-            attribute.ByteOffset +
-                    scalarSize * attribute.ComponentCount >
-                binding->ByteStride ||
+            attribute.ByteOffset > binding->ByteStride ||
+            scalarSize * attribute.ComponentCount > binding->ByteStride - attribute.ByteOffset ||
             std::any_of(previous.begin(), previous.end(),
                         [&](const auto& other) {
                             return other.Location == attribute.Location;
@@ -136,6 +135,14 @@ bool RepackPicaNriVertexBinding(
     uint32_t packedStride, std::span<const uint8_t> source,
     std::vector<uint8_t>& packed, std::string* error) {
     packed.clear();
+    return AppendPackedPicaNriVertexBinding(sourceBinding, packedAttributes, packedStride, source, packed, error);
+}
+
+bool AppendPackedPicaNriVertexBinding(
+    const PicaNriSourceVertexBinding& sourceBinding,
+    std::span<const PicaNriPackedVertexAttribute> packedAttributes,
+    uint32_t packedStride, std::span<const uint8_t> source,
+    std::vector<uint8_t>& packed, std::string* error) {
     if (sourceBinding.ByteStride == 0U || packedStride == 0U ||
         source.empty() ||
         source.size() % sourceBinding.ByteStride != 0U) {
@@ -144,31 +151,39 @@ bool RepackPicaNriVertexBinding(
     }
     for (const auto& attribute : packedAttributes) {
         if (attribute.Binding != sourceBinding.Binding ||
-            attribute.ByteOffset + 4U * sizeof(float) > packedStride) {
+            attribute.ByteOffset > packedStride || 4U * sizeof(float) > packedStride - attribute.ByteOffset) {
             SetError(error, "packed PICA vertex attribute is out of bounds");
+            return false;
+        }
+        const uint32_t scalarSize = ScalarSize(attribute.SourceScalar);
+        if (!scalarSize || !attribute.SourceComponentCount || attribute.SourceComponentCount > 4 ||
+            attribute.SourceByteOffset > sourceBinding.ByteStride ||
+            scalarSize * attribute.SourceComponentCount > sourceBinding.ByteStride - attribute.SourceByteOffset) {
+            SetError(error, "source PICA vertex attribute is out of bounds");
             return false;
         }
     }
 
-    const size_t elementCount =
-        source.size() / sourceBinding.ByteStride;
-    packed.resize(elementCount * packedStride);
+    const size_t elementCount = source.size() / sourceBinding.ByteStride;
+    const size_t base = packed.size();
+    if (elementCount > (packed.max_size() - base) / packedStride) {
+        SetError(error, "PICA packed vertex stream is too large");
+        return false;
+    }
+    packed.resize(base + elementCount * packedStride);
     for (size_t element = 0; element < elementCount; ++element) {
         const uint8_t* sourceElement =
             source.data() + element * sourceBinding.ByteStride;
         uint8_t* packedElement =
-            packed.data() + element * packedStride;
+            packed.data() + base + element * packedStride;
         for (const auto& attribute : packedAttributes) {
             std::array<float, 4> value{0.0F, 0.0F, 0.0F, 1.0F};
             const uint32_t scalarSize = ScalarSize(attribute.SourceScalar);
-            if (scalarSize == 0U ||
-                attribute.SourceByteOffset +
-                        scalarSize * attribute.SourceComponentCount >
-                    sourceBinding.ByteStride) {
-                SetError(error,
-                         "source PICA vertex attribute is out of bounds");
-                packed.clear();
-                return false;
+            if (attribute.SourceScalar == PicaNriVertexScalar::Float) {
+                std::memcpy(value.data(), sourceElement + attribute.SourceByteOffset,
+                            sizeof(float) * attribute.SourceComponentCount);
+                std::memcpy(packedElement + attribute.ByteOffset, value.data(), sizeof(value));
+                continue;
             }
             for (uint32_t component = 0;
                  component < attribute.SourceComponentCount; ++component) {

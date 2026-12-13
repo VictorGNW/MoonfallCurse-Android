@@ -12,9 +12,21 @@
 #include <memory>
 #include <string>
 
+namespace Fast {
+class Oot3dVulkanGpuProfiler;
+}
+
 namespace Fast::Extension {
 
 class NriInteropContext;
+
+struct PicaAttachmentLoadClear {
+    std::array<float, 4> SceneColor{};
+    VkClearDepthStencilValue DepthStencil{};
+    bool Color = false;
+    bool Depth = false;
+    bool Stencil = false;
+};
 
 struct PicaDynamicRenderingTarget {
     std::array<VkImageView, kPicaColorAttachmentCount> Colors{};
@@ -94,7 +106,9 @@ class PicaDynamicRenderingScope final {
                     VkResolveModeFlagBits depthResolveMode,
                     bool dynamicRenderingEnabled);
     bool Begin(uint32_t frameIndex, VkCommandBuffer command,
-               const PicaDynamicRenderingTarget& target);
+               const PicaDynamicRenderingTarget& target,
+               const PicaAttachmentLoadClear* clear = nullptr,
+               Oot3dVulkanGpuProfiler* profiler = nullptr);
     void End(uint32_t frameIndex, VkCommandBuffer command);
     void Shutdown();
 

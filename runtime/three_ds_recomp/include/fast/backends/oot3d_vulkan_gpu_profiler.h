@@ -24,11 +24,12 @@ class Oot3dVulkanGpuProfiler {
     static constexpr uint32_t kFramesInFlight = 2;
 
     void Initialize(VkPhysicalDevice physicalDevice, VkDevice device,
-                    uint32_t queueFamily, bool enabled);
+                    uint32_t queueFamily, bool detailed, bool allowFrameTiming = false);
     void Shutdown();
 
     std::optional<Oot3dVulkanGpuTimings> BeginFrame(
-        uint32_t slot, uint64_t frameIndex, VkCommandBuffer commandBuffer);
+        uint32_t slot, uint64_t frameIndex, VkCommandBuffer commandBuffer, bool reportPassTimings = false);
+    void RecordReadbackWait(uint32_t slot, double milliseconds);
     void EndFrame(uint32_t slot, VkCommandBuffer);
 
     void BeginScope(uint32_t slot, Extension::GpuProfileScope scope,
@@ -61,7 +62,12 @@ class Oot3dVulkanGpuProfiler {
 
     struct FrameState {
         Extension::GpuProfileFramePlan Plan;
+        uint64_t FrameIndex = 0;
+        uint32_t Readbacks = 0;
+        double ReadbackWaitMs = 0;
+        bool SamplePasses = false;
         bool Pending = false;
+        bool ReportPassTimings = false;
         std::vector<TimelineMark> TimelineLabels;
     };
 
@@ -74,22 +80,30 @@ class Oot3dVulkanGpuProfiler {
 
     void ReadTimeline(uint32_t slot);
     void ReportTimeline();
+    void RecordPassWindow(uint64_t frameIndex);
 
     [[nodiscard]] uint32_t Query(
         uint32_t slot, Extension::GpuProfileScope scope,
         bool end) const;
-    [[nodiscard]] std::optional<double> ReadMilliseconds(
-        uint32_t slot, Extension::GpuProfileScope scope) const;
+    struct Coverage {
+        double Covered = 0, Uncovered = 0, Overlap = 0, ReadbackWaitMs = 0;
+        uint32_t Frames = 0, Dropped = 0, Readbacks = 0;
+        std::array<uint32_t, Extension::kGpuProfileScopeCount> Calls{};
+    } mCoverage;
 
     // Developer trace (TRIAEVUM_GPU_GAP_TRACE=1): the GPU's busy time per
     // frame and its idle time between consecutive frames.
-    void TraceFrameGap(uint32_t slot);
+    void TraceFrameGap(const uint64_t* ticks);
 
     VkDevice mDevice = VK_NULL_HANDLE;
     Renderer3ds::VulkanBreadcrumbTrail* mBreadcrumbs = nullptr;
     VkQueryPool mPool = VK_NULL_HANDLE;
     double mNanosecondsPerTick = 0.0;
     std::array<FrameState, kFramesInFlight> mFrames{};
+    bool mDetailed = false;
+    bool mTimingFrame = false;
+    uint64_t mTimestampMask = UINT64_MAX;
+    std::array<std::vector<double>, Extension::kGpuProfileScopeCount> mPassSamples;
     bool mGapTrace = false;
     uint64_t mGapTraceLastEnd = 0;
     double mGapTraceBusy = 0.0;

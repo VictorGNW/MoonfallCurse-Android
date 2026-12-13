@@ -22,11 +22,20 @@ namespace Fast::Extension {
 // in their own order (BuiltInGraphicsPresets).
 enum class GraphicsPreset : uint8_t { Authentic, Enhanced, Toon, Custom, EnhancedForMobile };
 enum class WindowMode : uint8_t { Windowed, Borderless, ExclusiveFullscreen };
+#if defined(__ANDROID__)
+inline constexpr WindowMode kDefaultWindowMode = WindowMode::Borderless;
+#else
+inline constexpr WindowMode kDefaultWindowMode = WindowMode::Windowed;
+#endif
 // The picture's aspect ratio: the original top screen (5:3), 16:9, 21:9 (7:3)
 // or Free (the output's own ratio: the window as the user shapes it, the
 // whole screen in a fullscreen mode).
 enum class AspectRatioMode : uint8_t { Native3ds, Wide16x9, Ultrawide21x9, Free };
 enum class AntiAliasingMode : uint8_t { Off, Fxaa, Smaa1x, Msaa, Taa, Upscaler };
+#if defined(__ANDROID__)
+enum class PerformanceHudMode : uint8_t { Off, Simple, Complete };
+#endif
+
 enum class FrameRateMode : uint8_t {
     Original30,
     Interpolated2x,
@@ -36,6 +45,25 @@ enum class FrameRateMode : uint8_t {
     // fixed-60 presentation mode. Persistence emits Interpolated2x.
     Fixed60 = Interpolated2x,
 };
+[[nodiscard]] constexpr FrameRateMode PlatformFrameRateMode(FrameRateMode mode) {
+#if defined(__ANDROID__)
+    if (mode == FrameRateMode::Interpolated3x) return FrameRateMode::Interpolated2x;
+#endif
+    return mode;
+}
+
+#if defined(__ANDROID__)
+inline constexpr std::array kAndroidFrameRateModes{
+    FrameRateMode::Original30, FrameRateMode::Interpolated2x, FrameRateMode::Uncapped,
+};
+
+[[nodiscard]] constexpr int AndroidFrameRateChoice(FrameRateMode mode) {
+    mode = PlatformFrameRateMode(mode);
+    return mode == FrameRateMode::Uncapped ? 2 :
+           mode == FrameRateMode::Interpolated2x ? 1 : 0;
+}
+#endif
+
 enum class AmbientOcclusionMode : uint8_t { Off, Gtao, Cacao, Mxao };
 // iMMERSE MXAO estimators: ground-truth horizons, solid angle, and the
 // visibility bitmask with a cosine-weighted or solid-angle integral.
@@ -374,7 +402,7 @@ struct TexturePackSettings {
 
 struct GraphicsSettings {
     GraphicsPreset Preset = GraphicsPreset::Authentic;
-    WindowMode Window = WindowMode::Windowed;
+    WindowMode Window = kDefaultWindowMode;
     uint32_t DisplayIndex = 0;
     uint32_t OutputWidth = 1280;
     uint32_t OutputHeight = 720;
@@ -389,6 +417,7 @@ struct GraphicsSettings {
     // screen. Host-owned, like the window and the output size.
     AspectRatioMode Aspect = AspectRatioMode::Wide16x9;
     float InternalResolutionScale = 1.0F;
+    bool SgsrEdgeDir = false;
     AntiAliasingMode AntiAliasing = AntiAliasingMode::Off;
     uint8_t MsaaSamples = 1;
     float TaaHistoryWeight = 0.90F;
@@ -408,6 +437,7 @@ struct GraphicsSettings {
     // (off), 2, 4, 8 or 16 samples, clamped to the device's maximum. Only
     // linearly minified textures use it; 1 leaves every sampler as before.
     uint8_t Anisotropy = 1;
+    uint8_t TextureMipLimit = 0; // 0 uses the title's full mip range.
     InteractiveGrassSettings Grass;
     InteractiveGrassSettings GrassSavedPreset;
     // Unedited grass rule sets another title removed from this configuration
@@ -417,6 +447,9 @@ struct GraphicsSettings {
     std::vector<std::string> RemovedTitleGrassRules;
     EffectsSettings Effects;
     TexturePackSettings TexturePacks;
+#if defined(__ANDROID__)
+    PerformanceHudMode PerformanceHud = PerformanceHudMode::Off;
+#endif
 };
 
 struct GraphicsSettingsIssue {

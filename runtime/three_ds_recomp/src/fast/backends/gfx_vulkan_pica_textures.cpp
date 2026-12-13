@@ -2,7 +2,9 @@
 #ifdef ENABLE_OOT3D_VULKAN
 #include "gfx_vulkan_pica_internal.h"
 #include "fast/extension/grass_gpu_memory.h"
+#include "oot3d/renderer/azahar_texture_pack.h"
 #include <chrono>
+#include "fast/extension/pica_color_upload.h"
 
 namespace Fast {
 
@@ -181,6 +183,11 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
         key.MinMipLevel = texture.MinMipLevel;
         key.MaxMipLevel = texture.MaxMipLevel;
         const bool shadow2d = texture.NativeType == 2U;
+#if defined(__ANDROID__)
+        // Keep nearest base-only UI textures and GPU-produced copies on their guest sampling path.
+        key.EnhancedFiltering = mTextureMipLimit == 4U && !shadow2d && texture.CopyReferences.empty() &&
+            (texture.MinLinear || texture.MaxMipLevel > 0U);
+#endif
         if (shadow2d && !texture.CopyReferences.empty()) {
             throw std::runtime_error(
                 "GPU-produced PICA copies require an RGBA sampler, not a packed shadow sampler");
@@ -189,6 +196,41 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
         // Ownership comes from the producer references the view carries, never
         // from a missing content hash: a view with references is served by the
         // immutable copy that producer captured at its internal resolution.
+        // Repeated single-producer snapshots can bypass tile planning, span
+        // sorting and hashing of the reference list. Resolve the live version
+        // first. A canonical import or a retired version takes the normal path.
+        GpuCopyMapping mapping;
+        const bool single = texture.CopyReferences.size() == 1 && NativePicaMipLevelCount(texture) == 1;
+        const auto contentHash = [&] {
+            return precomputedContentHash ? *precomputedContentHash : HashNativeBytes(texture.NativeBytes);
+        };
+        if (single) {
+            const auto& ref = texture.CopyReferences.front();
+            mapping = {renderTargetNamespace, ref.CompletionId, ref.AfterDrawSubmissionId,
+                       texture.PhysicalAddress, ref.PhysicalAddress, ref.ByteCount,
+                       texture.Width, texture.Height, texture.NativeFormat};
+            const auto producer = mGpuTextureCopyProducers.find(
+                {renderTargetNamespace, ref.CompletionId, ref.AfterDrawSubmissionId});
+            if (producer != mGpuTextureCopyProducers.end()) {
+                auto surface = mGpuTextureCopySurfaces.find(producer->second);
+                if (surface != mGpuTextureCopySurfaces.end() && surface->second.Image &&
+                    surface->second.MappedIdentity && surface->second.LastMapping == mapping) {
+                    auto& owner = surface->second;
+                    auto cached = key;
+                    cached.GpuCopyIdentity = owner.MappedIdentity;
+                    cached.WholeCapture = owner.MappedWholeCapture;
+                    cached.ContentHash = owner.MappedFullLayout ? 0U : contentHash();
+                    const auto hit = mNativePicaTextures.find(cached);
+                    if (hit != mNativePicaTextures.end() && hit->second.CopyProducerIdentities.size() == 1 &&
+                        hit->second.CopyProducerIdentities.front() == owner.Identity) {
+                        owner.LastReferencedFrame = mFrameCounter;
+                        ++mGpuTextureCopySamplerCost.MappingHits;
+                        ++mGpuTextureCopySamplerCost.DeriveHits;
+                        return &hit->second;
+                    }
+                }
+            }
+        }
         GpuTextureCopyDerivation derivation;
         GpuTextureCopyFallback copyFallback = GpuTextureCopyFallback::None;
         std::string derivationError;
@@ -240,15 +282,38 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                     (key.GpuCopyIdentity ^ group.SurfaceIdentity) * 1099511628211ULL;
             }
             if (key.GpuCopyIdentity == 0U) key.GpuCopyIdentity = 1U;
+            // For a single complete untranslated rectangle, identity of the
+            // immutable storage replaces the guest completion/order key.
+            if (derivation.CoversDeclaredLayout && derivation.Groups.size() == 1 &&
+                derivation.Groups.front().Regions.size() == 1) {
+                const auto& group = derivation.Groups.front();
+                const auto& r = group.Regions.front();
+                const auto& owner = mGpuTextureCopySurfaces.at(group.SurfaceIdentity);
+                if (owner.CaptureVersion.Write && !r.SourceX && !r.SourceY &&
+                    !r.DestinationX && !r.DestinationY && r.Width == texture.Width &&
+                    r.Height == texture.Height) {
+                    key.WholeCapture = true;
+                    key.GpuCopyIdentity = owner.SharedCapture ? *owner.SharedCapture : owner.Identity;
+                }
+            }
         }
         key.ContentHash = derivesCopy && derivation.CoversDeclaredLayout
             ? 0U
-            : (precomputedContentHash != nullptr
-                   ? *precomputedContentHash
-                   : HashNativeBytes(texture.NativeBytes));
+            : contentHash();
         if (derivesCopy) {
+            if (single) {
+                auto& owner = mGpuTextureCopySurfaces.at(derivation.Groups.front().SurfaceIdentity);
+                owner.LastMapping = mapping;
+                owner.MappedIdentity = key.GpuCopyIdentity;
+                owner.MappedWholeCapture = key.WholeCapture;
+                owner.MappedFullLayout = derivation.CoversDeclaredLayout;
+            }
             const auto exact = mNativePicaTextures.find(key);
             if (exact != mNativePicaTextures.end()) {
+                ++mGpuTextureCopySamplerCost.DeriveHits;
+                if (key.WholeCapture && !exact->second.CopyProducerIdentities.empty() &&
+                    exact->second.CopyProducerIdentities.front() != derivation.Groups.front().SurfaceIdentity)
+                    ++mGpuTextureCopySamplerCost.WholeHits;
                 for (const auto identity : exact->second.CopyProducerIdentities) {
                     const auto producer = mGpuTextureCopySurfaces.find(identity);
                     if (producer != mGpuTextureCopySurfaces.end())
@@ -256,7 +321,7 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                 }
                 return &exact->second;
             }
-            // A partial view gets a base fill over the whole image; a fully
+            // A partial view fills all texels outside its producer strips. A fully
             // owned one is written only by its regions, so it may reuse an
             // image only when their union is exactly the declared layout.
             bool allowPooledImage = !derivation.CoversDeclaredLayout;
@@ -266,12 +331,20 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                     for (const auto& region : group.Regions)
                         rects.push_back({region.DestinationX, region.DestinationY,
                                          region.Width, region.Height});
-                allowPooledImage =
-                    Fast::GpuCopyRectsCoverExactly(texture.Width, texture.Height, rects);
+                const bool disjoint = Fast::GpuCopyDisjointCover(texture.Width, texture.Height, rects);
+                allowPooledImage = disjoint || Fast::GpuCopyRectsCoverExactly(texture.Width, texture.Height, rects);
+                if (disjoint && mBatchCopyRegions && rects.size() > 1)
+                    derivation.BatchedRegions = rects.size();
             }
             TextureRecord* record = CreateGpuCopiedTextureRecord(
                 key, texture, derivation.ImageWidth, derivation.ImageHeight,
                 allowPooledImage);
+            const auto finishDerivation = [&] {
+                mGpuProfiler.EndScope(mCurrentFrame, Extension::GpuProfileScope::TextureDerive,
+                                      mCommandBuffers[mCurrentFrame]);
+            };
+            mGpuProfiler.BeginScope(mCurrentFrame, Extension::GpuProfileScope::TextureDerive,
+                                    mCommandBuffers[mCurrentFrame]);
             try {
                 // Only CPU-owned (uncovered) bytes are initialized from the
                 // snapshot, at the declared native size: the expand into the
@@ -319,7 +392,9 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                     throw std::runtime_error(
                         "native PICA copy derivation recorded no region");
                 }
+                finishDerivation();
             } catch (...) {
+                finishDerivation();
                 const auto created = mNativePicaTextures.find(key);
                 if (created != mNativePicaTextures.end()) {
                     DestroyTexture(created->second);
@@ -367,7 +442,7 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                 VkFormat format, uint64_t replacementHash,
                 bool replacement, bool* insertedResult = nullptr,
                 uint64_t replacementPixelHash = 0U,
-                std::span<const uint8_t> lowerLevels = {}) {
+                std::span<const uint8_t> lowerLevels = {}, bool bcnSource = false) {
                 auto [inserted, wasInserted] =
                     mNativePicaTextures.emplace(
                         textureKey, TextureRecord{});
@@ -404,10 +479,22 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                     record.SamplerState.MinMipLevel = 0U;
                     record.SamplerState.MaxMipLevel = static_cast<uint8_t>(mipLevels - 1U);
                 }
+                record.EnhancedFiltering = textureKey.EnhancedFiltering;
+                if (record.EnhancedFiltering) {
+                    record.SamplerState.MinFilter = NativePicaMinFilter(true, true, mipLevels);
+                    record.SamplerState.MinMipLevel = 0U;
+                    record.SamplerState.MaxMipLevel = static_cast<uint8_t>(mipLevels - 1U);
+                }
                 record.CustomReplacementHash = replacementHash;
                 record.CustomReplacementPixelHash = replacementPixelHash;
                 record.CustomReplacementApplied = replacement;
                 record.CustomReplacementReady = replacement;
+#ifdef __ANDROID__
+                if (bcnSource && TryUploadBcnAsAstc(record, pixels, lowerLevels, width, height, mipLevels, format))
+                    return &record;
+#else
+                (void)bcnSource;
+#endif
                 CreateNativePicaTextureImage(
                     record, pixels, width, height, mipLevels, format,
                     /*storageView=*/false, lowerLevels);
@@ -518,10 +605,10 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                         picture.Width,
                         picture.Height,
                         picture.MipsRgba8 != nullptr ? picture.MipLevels : 1U,
-                        VK_FORMAT_R8G8B8A8_UNORM,
+                        picture.Srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM,
                         resolved.NativeHash, true, &inserted, picture.PixelContentHash,
                         picture.MipsRgba8 != nullptr ? std::span<const uint8_t>(*picture.MipsRgba8)
-                                                     : std::span<const uint8_t>{});
+                                                     : std::span<const uint8_t>{}, picture.BcnSource);
                     if (inserted) {
                         mCustomTextureUploadBytesThisFrame +=
                             replacementBytes;
@@ -626,6 +713,16 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                     throw std::runtime_error(
                         "native PICA mip chain is truncated");
                 }
+#if defined(__ANDROID__) && defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)
+                if (Extension::AppendColorMip(texture.NativeFormat, mipWidth, mipHeight,
+                        texture.NativeBytes.subspan(nativeOffset, *encodedBytes), pixels, mPreparationQueue.get(),
+                        &mMobileDrawStats.SplitMips)) {
+                    ++mMobileDrawStats.ColorMips;
+                    if (!level) baseNativeBytes = *encodedBytes;
+                    nativeOffset += *encodedBytes;
+                    continue;
+                }
+#endif
                 std::vector<uint8_t> decodedMip;
                 if (!Extension::DecodePicaTextureRgba8(
                         texture.NativeFormat,
@@ -642,8 +739,8 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                     baseNativeBytes = *encodedBytes;
                     baseDecodedBytes = decodedMip.size();
                 }
-                pixels.insert(pixels.end(), decodedMip.begin(),
-                              decodedMip.end());
+                if (!level) pixels = std::move(decodedMip);
+                else pixels.insert(pixels.end(), decodedMip.begin(), decodedMip.end());
                 nativeOffset += *encodedBytes;
             }
             Extension::GrassTextureSourceCache::Instance().ObserveDecoded(
@@ -699,11 +796,11 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                         picture.Width,
                         picture.Height,
                         picture.MipsRgba8 != nullptr ? picture.MipLevels : 1U,
-                        VK_FORMAT_R8G8B8A8_UNORM,
+                        picture.Srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM,
                         replacementResult.NativeHash, true,
                         &inserted, picture.PixelContentHash,
                         picture.MipsRgba8 != nullptr ? std::span<const uint8_t>(*picture.MipsRgba8)
-                                                     : std::span<const uint8_t>{});
+                                                     : std::span<const uint8_t>{}, picture.BcnSource);
                     if (inserted) {
                         mCustomTextureUploadBytesThisFrame +=
                             replacementBytes;
@@ -711,6 +808,17 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                     return promoted;
                 }
             }
+        }
+        if (key.EnhancedFiltering && mipLevels < 4U) {
+            const uint32_t lastMip = mipLevels - 1U;
+            const uint32_t width = std::max(1U, uploadWidth >> lastMip);
+            const uint32_t height = std::max(1U, uploadHeight >> lastMip);
+            const size_t bytes = static_cast<size_t>(width) * height * 4U;
+            uint32_t generatedLevels = 1U;
+            const auto missingMips = ::Oot3d::Renderer::BuildAzaharReplacementMipChain(
+                std::span<const uint8_t>(pixels).last(bytes), width, height, generatedLevels, 4U - lastMip);
+            pixels.insert(pixels.end(), missingMips.begin(), missingMips.end());
+            mipLevels += generatedLevels - 1U;
         }
         TextureRecord* record = createTexture(
             key, pixels, uploadWidth, uploadHeight, mipLevels, imageFormat,

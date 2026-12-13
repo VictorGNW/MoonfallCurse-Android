@@ -13,6 +13,10 @@ class TriAevumOot3dPicaBatchSink {
     virtual bool SubmitDraw(Oot3dPicaDrawSubmission& draw, std::string* error) = 0;
     virtual bool SubmitDisplayTransfer(const Oot3dPicaDisplayTransferSubmission& transfer, std::string* error) = 0;
     virtual bool SubmitMemoryFill(const Oot3dPicaMemoryFillSubmission& fill, std::string* error) = 0;
+    virtual bool SubmitMemoryFillPair(const Oot3dPicaMemoryFillSubmission& first,
+                                      const Oot3dPicaMemoryFillSubmission& second, std::string* error) {
+        return SubmitMemoryFill(first, error) && SubmitMemoryFill(second, error);
+    }
     virtual bool QueueCompletion(std::uint64_t completionId, Oot3dPicaInterruptId interrupt, std::string* error) = 0;
 };
 

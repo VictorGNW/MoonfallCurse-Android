@@ -1,11 +1,12 @@
 # Estado do Moonfall Curse Android
 
-Revisão documental de 12/12/2026. Os identificadores abaixo fixam o código analisado antes desta atualização. Para identificar uma instalação, consulte o manifesto do APK e o SHA registrado na build.
+Revisão documental de 13/12/2026. Os identificadores abaixo fixam o código analisado antes desta atualização. Para identificar uma instalação, consulte o manifesto do APK e o SHA registrado na build.
 
 ## Onde está cada mudança
 
 | Base de código | Estado verificado | O que falta |
 |---|---|---|
+| [Base móvel · b6901a47](https://github.com/VictorGNW/MoonfallCurse-Android/commit/b6901a47af680636ddc514aeedca09de82e3633c) | Variante mc, ARM64, 0.5.0-alpha.2. Materiais nativos, memória UMA, SGSR, FXAA e histórico de pipelines. APK assinado e instalado no Edge 60. [7.440 quadros medidos em jogo](PROGRESSO.md). | [Comparar partidas](renderer/MOBILE_VALIDATION.md) e validar outros dispositivos. |
 | [MM3D-Android · 3654d34](https://github.com/VictorGNW/MoonfallCurse-Android/tree/3654d34549ef5d0cb086940f366791c6b56d1acf) | Gradle usa `mc`, ARM64, API mínima 29. [Metadados](../titles/mm3d/android.json) em `0.5.0-alpha.1`. Catálogo EUR. O backend moderno solicita Vulkan 1.2. | Verificar a versão e a assinatura antes de instalar sobre um APK publicado. |
 | [PR #12](https://github.com/VictorGNW/MoonfallCurse-Android/pull/12) | Integrado. Diagnóstico híbrido, trabalho em shaders e pipelines, captura e interpolação com auxiliares adaptativas. | Medir latência, consumo e regularidade dos quadros com o mesmo SHA. |
 | [PR #11](https://github.com/VictorGNW/MoonfallCurse-Android/pull/11) | Integrado. O workflow de artefato usa `3386942` por padrão. | Informar a revisão de teste em [source_ref](ANDROID_ACTIONS_BUILD.md). |

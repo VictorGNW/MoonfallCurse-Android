@@ -60,6 +60,7 @@ struct NativeA32WindowSummaryInputs {
     Oot3dNativeGame::NativeVisualSampleCadence &visualSampleCadence;
     uint64_t &visualContinuityEpoch;
     NativeA32PicaSubmissionStats &picaStats;
+    Oot3dNativeGame::Oot3dPicaNativeIndexStats nativeIndexStats;
     NativeA32VisualStats &visualStats;
     Oot3dNativeGame::Oot3dPicaVisualInterpolationTiming &visualInterpolationTiming;
     uint64_t &vblankCount;

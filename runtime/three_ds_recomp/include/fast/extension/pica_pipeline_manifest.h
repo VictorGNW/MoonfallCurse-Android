@@ -143,12 +143,12 @@ bool WritePicaGraphicsPipelineManifest(
     const std::filesystem::path& path,
     uint32_t descriptorSchemaVersion,
     std::span<const PicaGraphicsPipelineManifestEntry> entries,
-    std::string* error = nullptr);
+    std::string* error = nullptr, bool preserveOrder = false);
 
 class PicaGraphicsPipelineManifest final {
   public:
     bool Load(const std::filesystem::path& path,
-              std::string* error = nullptr);
+              std::string* error = nullptr, bool preserveOrder = false);
     void Clear();
 
     [[nodiscard]] bool Loaded() const noexcept;

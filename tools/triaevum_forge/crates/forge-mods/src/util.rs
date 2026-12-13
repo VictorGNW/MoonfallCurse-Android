@@ -59,6 +59,40 @@ pub(crate) fn publish_directory(staging: TempDir, destination: &Path) -> Result<
     Ok(())
 }
 
+/// Puts the verified staging folder in place of `destination`.
+pub(crate) fn swap_directory(staging: tempfile::TempDir, destination: &Path, commit: impl FnOnce() -> Result<()>) -> Result<()> {
+    let previous = if destination.exists() {
+        let parent = destination.parent().unwrap_or(Path::new("."));
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let previous = parent.join(format!(".previous-{}-{stamp}", std::process::id()));
+        fs::rename(destination, &previous)
+            .map_err(|error| io_error(format!("Cannot replace {}", destination.display()), error))?;
+        Some(previous)
+    } else {
+        None
+    };
+    if let Err(error) = fs::rename(staging.path(), destination) {
+        if let Some(previous) = &previous {
+            let _ = fs::rename(previous, destination);
+        }
+        return Err(io_error(format!("Cannot store {}", destination.display()), error));
+    }
+    if let Err(error) = commit() {
+        fs::rename(destination, staging.path())
+            .map_err(|error| io_error("Cannot roll back the imported folder", error))?;
+        if let Some(previous) = &previous {
+            fs::rename(previous, destination)
+                .map_err(|error| io_error("Cannot restore the previous folder", error))?;
+        }
+        return Err(error);
+    }
+    let _ = staging.keep();
+    if let Some(previous) = previous {
+        let _ = fs::remove_dir_all(previous);
+    }
+    Ok(())
+}
+
 /// Joins a `/`-separated catalogue path onto a directory.
 pub(crate) fn join_slash(base: &Path, relative: &str) -> PathBuf {
     relative.split('/').fold(base.to_path_buf(), |path, part| path.join(part))

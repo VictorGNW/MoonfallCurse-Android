@@ -43,6 +43,13 @@ NativeInputAdmissionController::NativeInputAdmissionController(
     mHold = mTuning.InitialHoldPresentations;
 }
 
+void NativeInputAdmissionController::SetMode(NativeInputAdmissionMode mode) noexcept {
+    if (mMode == mode) return;
+    const auto stats = mStats;
+    *this = NativeInputAdmissionController(mode, mTuning);
+    mStats = stats;
+}
+
 bool NativeInputAdmissionController::Admitting() const noexcept {
     switch (mMode) {
         case NativeInputAdmissionMode::On: return true;

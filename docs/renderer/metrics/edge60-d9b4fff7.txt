@@ -1,0 +1,18 @@
+pass windows samples median_p50_ms median_p95_ms median_p99_ms
+anti_aliasing 20 524 3.135 4.234 4.465
+display_transfer 39 1093 1.413 1.772 1.833
+frame 39 9360 25.628 30.601 33.833
+grass 20 485 0.001 0.002 0.002
+native_pica 39 1093 11.719 16.875 18.087
+overlay 39 1336 0.194 0.300 0.343
+scanout 39 1336 1.365 2.258 2.536
+scene_composite 18 366 3.072 3.905 4.196
+texture_capture 20 592 2.035 2.504 2.835
+texture_derive 20 592 3.420 4.483 4.914
+upscaler 18 366 3.054 3.873 4.165
+block_pixels 209610240
+general_projected_shadows 40127
+general_world 40127
+scene_materials 1167534
+split_mips 0
+logged_slow_pipelines 28 max_ms 859.1

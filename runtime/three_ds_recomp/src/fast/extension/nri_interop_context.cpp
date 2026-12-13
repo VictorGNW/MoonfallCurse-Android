@@ -10,6 +10,7 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
@@ -434,8 +435,12 @@ bool NriInteropAccess::CmdTextureBarriers(
         return result;
     };
 
-    std::vector<nri::TextureBarrierDesc> textureBarriers;
-    textureBarriers.reserve(transitionNum);
+    // Most copies transition one or two images. Retain the overflow path for large batches.
+    std::array<nri::TextureBarrierDesc, 4> local;
+    std::vector<nri::TextureBarrierDesc> overflow;
+    if (transitionNum > local.size()) overflow.resize(transitionNum);
+    auto* textureBarriers = overflow.empty() ? local.data() : overflow.data();
+    uint32_t count = 0;
     for (uint32_t i = 0; i < transitionNum; ++i) {
         const auto& requested = transitions[i];
         if (!requested.Transition.Required()) continue;
@@ -451,12 +456,11 @@ bool NriInteropAccess::CmdTextureBarriers(
         barrier.mipNum = static_cast<nri::Dim_t>(requested.MipNum);
         barrier.layerNum = nri::REMAINING;
         barrier.planes = nri::PlaneBits::ALL;
-        textureBarriers.push_back(barrier);
+        textureBarriers[count++] = barrier;
     }
-    if (textureBarriers.empty()) return true;
+    if (!count) return true;
     const nri::BarrierDesc barrier{
-        nullptr, 0, nullptr, 0, textureBarriers.data(),
-        static_cast<uint32_t>(textureBarriers.size())};
+        nullptr, 0, nullptr, 0, textureBarriers, count};
     context.mImpl->Core.CmdBarrier(*command->second, barrier);
     return true;
 }
@@ -543,6 +547,9 @@ bool NriInteropContext::Initialize(VkInstance instance, VkPhysicalDevice physica
     queueFamily.familyIndex = graphicsQueueFamily;
 
     nri::DeviceCreationVKDesc desc{};
+#if defined(__ANDROID__)
+    desc.libraryPath = std::getenv("TRIAEVUM_ANDROID_TURNIP_LOADER");
+#endif
     nri::CallbackInterface callback{};
     if (validationTelemetry != nullptr) {
         callback.MessageCallback = Impl::ValidationMessage;

@@ -65,5 +65,8 @@ bool SubmitOot3dPicaVulkanMemoryFill(
     const Oot3dPicaMemoryFillSubmission& fill,
     std::string* error = nullptr,
     uint64_t renderTargetNamespace = 0);
+bool SubmitOot3dPicaVulkanMemoryFillPair(
+    Oot3d::Renderer::PicaRenderBackend& renderingApi, const Oot3dPicaMemoryFillSubmission& first,
+    const Oot3dPicaMemoryFillSubmission& second, std::string* error, uint64_t renderTargetNamespace);
 
 } // namespace Oot3dNativeGame

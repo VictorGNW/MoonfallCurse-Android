@@ -4,7 +4,65 @@
 #include <utility>
 namespace Oot3dNativeGame {
 struct Mm3dLightingHookSite { uint32_t Pc; std::array<uint32_t, 4> Words; };
+inline constexpr Mm3dLightingHookSite kMm3dCmbMaterialEntry{
+    0x005EA250U, {0xE92D47F0U, 0xE1A04000U, 0xE1A05002U, 0xE1A06001U}};
+inline constexpr Mm3dLightingHookSite kMm3dCmbRasterWriter{
+    0x001565E4U, {0xE92D4FF0U, 0xE1A04001U, 0xE1A05000U, 0xED2D8B02U}};
+inline constexpr uint32_t kMm3dCmbRasterWriterReturn = 0x005EA3B0U;
+inline constexpr std::array<std::pair<uint32_t, uint32_t>, 14> kMm3dCmbRasterGuards{{
+    {0x0063BD40U, 0x005EA250U},
+    {0x005EA3A0U, 0xE5900008U}, {0x005EA3A8U, 0xE1A00005U}, {0x005EA3ACU, 0xEBEDB08CU},
+    {0x00156624U, 0xE1D510D3U}, {0x0015662CU, 0xE1D500D2U}, {0x00156634U, 0xE5D52001U},
+    {0x0015665CU, 0xE1802202U}, {0x00156674U, 0xE38CCC0FU}, {0x00156680U, 0xE182B00CU},
+    {0x00156868U, 0x00010107U}, {0x00156870U, 0x00020107U}, {0x00156874U, 0x00030107U},
+    {0x005EA3B0U, 0xE1A01000U},
+}};
 // code.bin SHA256 6eec27b1827eab2c87744ac38066d569ffe6fe75790b1eb3300bd91f5099038d
+// Optional vertex binding entry. Kept separate so older revisions retain the
+// existing index/lighting hooks if this entry cannot be verified.
+inline constexpr Mm3dLightingHookSite kMm3dCmbVertexLayoutHook{
+    0x00157548U, {0xE92D4010U, 0xE1A04000U, 0xE1A00001U, 0xE1A00000U}};
+
+inline constexpr uint32_t kMm3dCmbVertexUploadPc = 0x001575CCU;
+inline constexpr std::array<uint32_t, 8> kMm3dCmbVertexUploadWords{
+    0xE2840F65U, 0xE58D0004U, 0xE58D7000U, 0xE5950000U, 0xE3A03001U,
+    0xE3A02027U, 0xE3A01C02U, 0xEB003FB7U};
+// The four CMB renderers bind shape r5 from the array at [r4 + 0x1C].
+// Verify the argument loads and the branch before associating a descriptor
+// with that shape. Other calls to the same binding function are unqualified.
+inline constexpr std::array<uint32_t, 4> kMm3dCmbShapeLayoutArguments{
+    0xE594101CU, 0xE0852085U, 0xE5940014U, 0xE0811402U};
+inline constexpr std::array<std::pair<uint32_t, uint32_t>, 4> kMm3dCmbShapeLayoutCalls{{
+    {0x005E312CU, 0xEBEDD105U},
+    {0x005E4124U, 0xEBEDCD07U},
+    {0x005E9044U, 0xEBEDB93FU},
+    {0x005EA0D8U, 0xEBEDB51AU},
+}};
+
+// r0 = draw builder, r1 = matrix rows, r2 = row count. The first batch
+// starts at c20. Larger uploads write up to 30 rows per batch.
+inline constexpr Mm3dLightingHookSite kMm3dCmbMatrixUploadHook{
+    0x001259B4U, {0xE1A00000U, 0xE92D41F0U, 0xE352001EU, 0xE1A04002U}};
+inline constexpr std::array<std::pair<uint32_t, uint32_t>, 10> kMm3dCmbMatrixUploadGuards{{
+    {0x001259C4U, 0xE1A06001U}, {0x001259CCU, 0xE3A05014U},
+    {0x001259D0U, 0xDA000009U}, {0x001259FCU, 0xE5970000U},
+    {0x00125A00U, 0xE1A03006U}, {0x00125A04U, 0xE1A02004U},
+    {0x00125A08U, 0xE1A01005U}, {0x00125A10U, 0xEA007007U},
+    {0x00141A48U, 0xE3815102U}, {0x00141AD8U, 0x000F02C0U},
+}};
+// The loop calls the same writer with 30 more uniforms and 480 more
+// source bytes. The writer advances the cursor past both headers and
+// one padding word in addition to the payload.
+inline constexpr std::array<std::pair<uint32_t, uint32_t>, 15> kMm3dCmbMatrixSequenceGuards{{
+    {0x001259D4U, 0xE5970000U}, {0x001259D8U, 0xE1A03006U},
+    {0x001259DCU, 0xE3A0201EU}, {0x001259E0U, 0xE1A01005U},
+    {0x001259E4U, 0xEB007012U}, {0x001259E8U, 0xE244401EU},
+    {0x001259ECU, 0xE354001EU}, {0x001259F0U, 0xE285501EU},
+    {0x001259F4U, 0xE2866E1EU}, {0x001259F8U, 0xCAFFFFF5U},
+    {0x00141A40U, 0xE590C008U}, {0x00141A4CU, 0xE1A01102U},
+    {0x00141AC4U, 0xE3A01000U}, {0x00141AC8U, 0xE48C1004U},
+    {0x00141ACCU, 0xE580C008U},
+}};
 inline constexpr std::array kMm3dLightingHookSites{
     Mm3dLightingHookSite{0x00110D88U, {0xE320F000U, 0xE320F000U, 0xEB01624CU, 0xE59D2048U}},
     Mm3dLightingHookSite{0x00110DB8U, {0xE320F000U, 0xE320F000U, 0xEB016240U, 0xE59D2048U}},

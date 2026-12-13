@@ -31,6 +31,7 @@ struct PicaPreparedGeometry {
     bool Indexed = false;
     bool PackedValid = false;
     std::string PackedError;
+    std::shared_ptr<const PicaNriVertexInputLayout> Layout;
 };
 
 struct PicaGeometryRequest {
@@ -55,6 +56,7 @@ struct PicaGeometryRegistryStats {
     uint64_t Evictions = 0;
     uint64_t PackedBuildFailures = 0;
     size_t Entries = 0;
+    uint64_t LayoutHits = 0, LayoutMisses = 0;
 };
 
 struct PicaGeometryResolveResult {

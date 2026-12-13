@@ -286,9 +286,13 @@ fn build_overlay(
         .tempfile_in(parent)
         .map_err(|error| io_error(format!("Cannot write in {}", parent.display()), error))?;
     write_overlay(&mut temporary, &patches, &tail_layout, service_size, view_size, tail_offset, cancel)?;
-    let size = temporary.as_file().metadata().map_err(|error| io_error("Cannot stat the overlay", error))?.len();
-    if size != tail_offset + (view_size - service_size) {
-        return value("The RomFS overlay was not written completely");
+    // Close the writable handle before checking and publishing the file.
+    // Android's emulated external storage can report a stale size on it.
+    let temporary = temporary.into_temp_path();
+    let size = fs::metadata(&temporary).map_err(|error| io_error("Cannot stat the overlay", error))?.len();
+    let expected_size = tail_offset + (view_size - service_size);
+    if size != expected_size {
+        return value(format!("The RomFS overlay was not written completely ({size} of {expected_size} bytes)"));
     }
     temporary.persist(output).map_err(|error| io_error(format!("Cannot replace {}", output.display()), error.error))?;
     Ok(OverlaySummary {
@@ -340,7 +344,10 @@ fn write_overlay(
         out.write_all(&vec![0u8; (view_offset - position) as usize]).map_err(write)?;
         let mut payload =
             File::open(source).map_err(|error| io_error(format!("Cannot read {}", source.display()), error))?;
-        std::io::copy(&mut payload, &mut out).map_err(write)?;
+        let copied = std::io::copy(&mut (&mut payload).take(length + 1), &mut out).map_err(write)?;
+        if copied != length {
+            return value(format!("The RomFS replacement changed size while being read: {}", source.display()));
+        }
         position = view_offset + length;
     }
     out.flush().map_err(write)?;

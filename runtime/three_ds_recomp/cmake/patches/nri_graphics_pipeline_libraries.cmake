@@ -48,10 +48,13 @@ patch_nri("Source/VK/CommandBufferVK.hpp"
     "    vk.CmdBindPipeline(m_Handle, pipelineVK.GetBindPoint(), pipelineVK);"
     "    vk.CmdBindPipeline(m_Handle, pipelineVK.GetBindPoint(), pipelineVK);\n    pipelineVK.m_LibraryDynamicState.Apply(m_Handle);")
 patch_nri("Include/NRIDescs.h" "#pragma once" "#pragma once\n#define TRIAEVUM_NRI_GPL_ABI 1")
+file(READ "${NRI_SOURCE_DIR}/Include/NRIDescs.h" nri_descriptors)
+if(NOT nri_descriptors MATCHES "USE_GRAPHICS_PIPELINE_LIBRARY = NriBit")
 patch_nri("Include/NRIDescs.h"
     [=[    FAIL_ON_CACHE_MISS  = NriBit(0) // "CreateGraphicsPipeline" returns "FAILURE" if the pipeline is not found in the supplied cache (requires "features.pipelineCacheControl")]=]
     [=[    FAIL_ON_CACHE_MISS  = NriBit(0), // "CreateGraphicsPipeline" returns "FAILURE" if the pipeline is not found in the supplied cache (requires "features.pipelineCacheControl")
     USE_GRAPHICS_PIPELINE_LIBRARY = NriBit(1) // TriAevum ABI v1: caller enabled VK_EXT_graphics_pipeline_library]=])
+endif()
 patch_nri("Source/VK/PipelineLayoutVK.h" "#pragma once"
     "#pragma once\n#include \"GraphicsPipelineLibrariesVK.h\"")
 patch_nri("Source/VK/PipelineLayoutVK.h" "    ~PipelineLayoutVK();"
@@ -77,3 +80,18 @@ patch_nri("Source/VK/PipelineVK.hpp"
         flags |= VK_PIPELINE_CREATE_RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR;]=]
     [=[    if (r.shadingRate && m_Device.m_IsSupported.dynamicRendering && false) // TriAevum: no rate attachment
         flags |= VK_PIPELINE_CREATE_RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR;]=])
+
+# Vulkan core hint used by the opt-in fast monolithic PICA factory.
+patch_nri("Include/NRIDescs.h"
+    [=[    USE_GRAPHICS_PIPELINE_LIBRARY = NriBit(1) // TriAevum ABI v1: caller enabled VK_EXT_graphics_pipeline_library]=]
+    [=[    USE_GRAPHICS_PIPELINE_LIBRARY = NriBit(1), // TriAevum ABI v1: caller enabled VK_EXT_graphics_pipeline_library
+    DISABLE_OPTIMIZATION = NriBit(2) // Prefer shorter Vulkan graphics pipeline compilation]=])
+patch_nri("Source/VK/PipelineVK.hpp"
+    [=[        flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+
+    const PipelineLayoutVK&]=]
+    [=[        flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+    if (graphicsPipelineDesc.flags & GraphicsPipelineBits::DISABLE_OPTIMIZATION)
+        flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+
+    const PipelineLayoutVK&]=])

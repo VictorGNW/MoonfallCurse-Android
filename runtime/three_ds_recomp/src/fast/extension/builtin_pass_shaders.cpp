@@ -85,6 +85,8 @@ std::vector<BuiltinPassShader> BuildBuiltinPassShaders() {
          BuildPicaScanoutFragmentShader(true, std::nullopt, PicaScanoutOrientation::PhysicalScreen), {}},
         {"oot3d_nri_pica_scanout_surface.frag", Fragment,
          BuildPicaScanoutFragmentShader(true, std::nullopt, PicaScanoutOrientation::Surface), {}},
+        {"oot3d_nri_pica_scanout_sgsr.frag", Fragment,
+         BuildPicaScanoutFragmentShader(true, std::nullopt, PicaScanoutOrientation::Surface, true), {}},
         {"oot3d_pica_texture_copy_derive.comp", Compute, std::string(Renderer3ds::PicaTextureCopyDeriveComputeSource), {}},
         {"brixelizer_gi_prepare.comp", Compute, std::string(kBrixelizerGiPrepareShader), {}},
     };

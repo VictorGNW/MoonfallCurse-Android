@@ -399,6 +399,8 @@ nlohmann::json FrameToJson(const Oot3dVulkanFrameDiagnostics& frame) {
         { "native_pica_dynamic_rendering_count", frame.NativePicaDynamicRenderingCount },
         { "nri_pica_rendering_scope_owned", frame.NriPicaRenderingScopeOwned },
         { "nri_pica_global_barrier_count", frame.NriPicaGlobalBarrierCount },
+        { "native_pica_shadow_read_barriers", frame.NativePicaShadowReadBarrierCount },
+        { "native_pica_shadow_read_reuses", frame.NativePicaShadowReadReuseCount },
         { "nri_pica_pipeline_bind_count", frame.NriPicaPipelineBindCount },
         { "nri_pica_pipeline_wrapped", frame.NriPicaPipelineWrapped },
         { "nri_pica_shader_contract_count", frame.NriPicaShaderContractCount },
@@ -626,6 +628,8 @@ nlohmann::json FrameToJson(const Oot3dVulkanFrameDiagnostics& frame) {
         { "scanout_count", frame.ScanoutCount },
         { "overlay_count", frame.OverlayCount },
         { "memory_fill_count", frame.MemoryFillCount },
+        { "pica_paired_clear_count", frame.PicaPairedClearCount },
+        { "pica_paired_load_clear_count", frame.PicaPairedLoadClearCount },
         { "toon_draw_count", frame.ToonDrawCount },
         { "outline_occlusion_draw_count", frame.OutlineOcclusionDrawCount },
         { "pica_material_toon_draw_count",
@@ -1114,6 +1118,15 @@ void Oot3dVulkanDiagnostics::RecordNriPicaGlobalBarriers(
     uint32_t count) {
     if (mActiveFrame.has_value())
         mActiveFrame->NriPicaGlobalBarrierCount += count;
+}
+
+void Oot3dVulkanDiagnostics::RecordNativePicaShadowRead(bool reused) {
+    if (!mActiveFrame.has_value()) return;
+    if (reused) {
+        ++mActiveFrame->NativePicaShadowReadReuseCount;
+    } else {
+        ++mActiveFrame->NativePicaShadowReadBarrierCount;
+    }
 }
 
 void Oot3dVulkanDiagnostics::RecordNriPicaPipelineBind(
@@ -2130,6 +2143,12 @@ void Oot3dVulkanDiagnostics::RecordMemoryFill() {
     if (mActiveFrame.has_value()) {
         ++mActiveFrame->MemoryFillCount;
     }
+}
+
+void Oot3dVulkanDiagnostics::RecordPairedPicaClear(bool clearedOnLoad) {
+    if (!mActiveFrame) return;
+    ++mActiveFrame->PicaPairedClearCount;
+    mActiveFrame->PicaPairedLoadClearCount += clearedOnLoad ? 1U : 0U;
 }
 
 void Oot3dVulkanDiagnostics::RecordOutlineOcclusionDraw() {

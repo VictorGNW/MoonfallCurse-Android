@@ -266,6 +266,7 @@ fn missing_gpu_report_or_failed_job_is_not_success() {
     set_plan(&fixture.helper, &json!({"exit": 1, "stderr": "NRI pipeline preparation: no Vulkan device\n"}));
     let result = fixture.prepare().unwrap();
     assert_eq!(result["device_pipeline_prewarm"], "failed");
+    assert_eq!(result["helper_exit_status"], 1);
     assert!(result["error"].as_str().unwrap().starts_with("[Errno 2] No such file or directory: "));
     assert_eq!(result["diagnostics"], "NRI pipeline preparation: no Vulkan device\n");
     assert!(result.get("cache_sha256").is_none());
@@ -274,10 +275,17 @@ fn missing_gpu_report_or_failed_job_is_not_success() {
 #[test]
 fn partial_result_does_not_activate_a_success_receipt() {
     let fixture = Fixture::new();
-    set_plan(&fixture.helper, &helper_plan("partial", 3));
+    let mut plan = helper_plan("partial", 3);
+    let report = plan["write"][1]["content"].as_str().unwrap();
+    let report = report.replace("\"failed\": 0", "\"failed\": 1, \"error\": \"recipe rejected\"");
+    plan["write"][1]["content"] = json!(report);
+    set_plan(&fixture.helper, &plan);
     let result = fixture.prepare().unwrap();
     assert_eq!(result["device_pipeline_prewarm"], "failed");
     assert_eq!(result["error"], "Device pipeline preparation was incomplete");
+    assert_eq!(result["helper_exit_status"], 3);
+    assert_eq!(result["failed"], 1);
+    assert_eq!(result["helper_error"], "recipe rejected");
     set_plan(&fixture.helper, &helper_plan("complete", 3));
     assert_eq!(fixture.prepare().unwrap()["device_pipeline_prewarm"], "failed");
 }

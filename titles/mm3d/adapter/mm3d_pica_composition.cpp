@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <string_view>
 #include <utility>
 
 namespace Oot3dNativeGame {
@@ -86,8 +87,13 @@ constexpr std::array kScopes{
 };
 
 constexpr auto BuildHookPcs() {
-    std::array<uint32_t, kMm3dLightingHookSites.size()> pcs{};
-    for (size_t i = 0; i < pcs.size(); ++i) pcs[i] = kMm3dLightingHookSites[i].Pc;
+    std::array<uint32_t, kMm3dLightingHookSites.size() + 5U> pcs{};
+    for (size_t i = 0; i < kMm3dLightingHookSites.size(); ++i) pcs[i] = kMm3dLightingHookSites[i].Pc;
+    pcs[kMm3dLightingHookSites.size()] = kMm3dCmbVertexLayoutHook.Pc;
+    pcs[kMm3dLightingHookSites.size() + 1U] = kMm3dCmbVertexUploadPc;
+    pcs[kMm3dLightingHookSites.size() + 2U] = kMm3dCmbMatrixUploadHook.Pc;
+    pcs[kMm3dLightingHookSites.size() + 3U] = kMm3dCmbMaterialEntry.Pc;
+    pcs.back() = kMm3dCmbRasterWriter.Pc;
     return pcs;
 }
 constexpr auto kHookPcs = BuildHookPcs();
@@ -95,6 +101,7 @@ constexpr auto kHookPcs = BuildHookPcs();
 // Spans older than this many scene frames are dropped: the GPU runs a list
 // one guest frame after it is built.
 constexpr uint64_t kSpanLifetimeSceneFrames = 2U;
+constexpr uint64_t kSceneOwnerBit = 1ULL << 63U;
 
 bool ReadModelResources(uint32_t model, oot3d::recomp::a32::MemoryBus& memory,
                         std::array<uint32_t, 7>& resources) {
@@ -106,9 +113,44 @@ bool ReadModelResources(uint32_t model, oot3d::recomp::a32::MemoryBus& memory,
     return true;
 }
 
+std::optional<Oot3dPicaNativeIndexInput> CaptureCmbIndexInput(
+    const oot3d::recomp::a32::GuestState& state, uint32_t record,
+    oot3d::recomp::a32::MemoryBus& memory) {
+    // In the guarded CMB callers, r2 is the record's signed index count and
+    // the fifth argument is its halfword offset converted to bytes. The
+    // builder adds its index base before writing the PICA index config.
+    constexpr uint32_t kIndexArrayLimit = 0x10000000U;
+    constexpr uint32_t kUnsignedByte = 0x1401U;
+    constexpr uint32_t kUnsignedShort = 0x1403U;
+    if (state.r[1] != 4U || state.r[2] < 3U || state.r[2] > 0x7FFFU ||
+        (state.r[3] != kUnsignedByte && state.r[3] != kUnsignedShort) ||
+        state.r[0] > UINT32_MAX - 7U || state.r[13] == 0U || (state.r[13] & 3U) != 0U) {
+        return std::nullopt;
+    }
+    uint16_t recordOffset = 0;
+    uint32_t suppliedOffset = 0;
+    uint32_t indexBase = 0;
+    if (!memory.Read16(record + 6U, &recordOffset) ||
+        !memory.Read32(state.r[13], &suppliedOffset) ||
+        suppliedOffset != 2U * recordOffset ||
+        !memory.Read32(state.r[0] + 4U, &indexBase)) {
+        return std::nullopt;
+    }
+    const uint8_t indexBytes = state.r[3] == kUnsignedShort ? 2U : 1U;
+    const uint64_t offset = uint64_t{indexBase} + suppliedOffset;
+    if (offset % indexBytes != 0U || offset + uint64_t{state.r[2]} * indexBytes > kIndexArrayLimit)
+        return std::nullopt;
+    return Oot3dPicaNativeIndexInput{static_cast<uint32_t>(offset), state.r[2], indexBytes};
+}
+
 bool WorldLayer(Oot3dPicaCompositionLayer layer) {
     return layer == Oot3dPicaCompositionLayer::OpaqueWorld ||
            layer == Oot3dPicaCompositionLayer::TransparentWorld;
+}
+
+bool NativeCmbWorld(const Oot3dPicaCompositionAttribution& attribution) {
+    return WorldLayer(attribution.Layer) &&
+        !attribution.NativeProjectedShadow && !attribution.IsolatedLighting;
 }
 
 } // namespace
@@ -120,6 +162,16 @@ std::span<const uint32_t> Mm3dNativePicaCompositionHookPcs() noexcept {
 bool Mm3dNativePicaCompositionTracker::VerifyHooks(oot3d::recomp::a32::MemoryBus& memory,
     const oot3d::recomp::a32::Registry* registry) {
     mHooksVerified = false;
+    mVerifiedCmbLayoutCallers = 0;
+    mCmbVertexUploadVerified = false;
+    mCmbVertexBinding = {};
+    mVertexUploads.clear();
+    mPublishedVertexUploads.clear();
+    mCmbMatrixUploadVerified = false;
+    mCmbMatrixSequenceVerified = false;
+    mCmbRasterVerified = false;
+    mCmbRasterBinding = {};
+    mCmbModelMatrices = {};
     for (const auto& hook : kMm3dLightingHookSites) {
         if (registry && !oot3d::recomp::a32::FindBlock(*registry, hook.Pc)) return false;
         for (uint32_t i = 0; i < hook.Words.size(); ++i) {
@@ -136,6 +188,50 @@ bool Mm3dNativePicaCompositionTracker::VerifyHooks(oot3d::recomp::a32::MemoryBus
     // Data guards only: a mismatch leaves the environment group Unknown.
     if (!mLighting.VerifyEnvironmentGroupGuards(memory))
         std::fprintf(stderr, "MM3D environment group: writer guard words differ; group stays unknown\n");
+    const auto wordsMatch = [&](uint32_t pc, std::span<const uint32_t> expected) {
+        for (const auto word : expected) {
+            uint32_t actual = 0;
+            if (!memory.Read32(pc, &actual) || actual != word) return false;
+            pc += 4U;
+        }
+        return true;
+    };
+    const auto& vertexHook = kMm3dCmbVertexLayoutHook;
+    if ((!registry || oot3d::recomp::a32::FindBlock(*registry, vertexHook.Pc)) &&
+        wordsMatch(vertexHook.Pc, vertexHook.Words) &&
+        wordsMatch(kMm3dCmbVertexUploadPc, kMm3dCmbVertexUploadWords)) {
+        for (size_t i = 0; i < kMm3dCmbShapeLayoutCalls.size(); ++i) {
+            const auto [pc, word] = kMm3dCmbShapeLayoutCalls[i];
+            if (wordsMatch(pc - 16U, kMm3dCmbShapeLayoutArguments) && wordsMatch(pc, {&word, 1}))
+                mVerifiedCmbLayoutCallers |= 1U << i;
+        }
+    }
+    mCmbVertexUploadVerified = mVerifiedCmbLayoutCallers != 0U &&
+        (!registry || oot3d::recomp::a32::FindBlock(*registry, kMm3dCmbVertexUploadPc));
+    std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_VERTEX_LAYOUT callers=%u/%zu upload_verified=%u\n",
+                 unsigned(std::popcount(mVerifiedCmbLayoutCallers)), kMm3dCmbShapeLayoutCalls.size(),
+                 unsigned(mCmbVertexUploadVerified));
+    const auto& matrixHook = kMm3dCmbMatrixUploadHook;
+    mCmbMatrixUploadVerified = (!registry || oot3d::recomp::a32::FindBlock(*registry, matrixHook.Pc)) &&
+        wordsMatch(matrixHook.Pc, matrixHook.Words) &&
+        std::all_of(kMm3dCmbMatrixUploadGuards.begin(), kMm3dCmbMatrixUploadGuards.end(),
+                    [&](const auto& guard) { return wordsMatch(guard.first, {&guard.second, 1}); });
+    mCmbMatrixSequenceVerified = mCmbMatrixUploadVerified &&
+        std::all_of(kMm3dCmbMatrixSequenceGuards.begin(), kMm3dCmbMatrixSequenceGuards.end(),
+                    [&](const auto& guard) { return wordsMatch(guard.first, {&guard.second, 1}); });
+    const char* ab = std::getenv("TRIAEVUM_AB_SWITCH");
+    if (ab && std::string_view(ab) == "cmb_opaque_raster") {
+        const auto verified = [&](const auto& site) {
+            return (!registry || oot3d::recomp::a32::FindBlock(*registry, site.Pc)) &&
+                   wordsMatch(site.Pc, site.Words);
+        };
+        mCmbRasterVerified = verified(kMm3dCmbMaterialEntry) && verified(kMm3dCmbRasterWriter) &&
+            std::all_of(kMm3dCmbRasterGuards.begin(), kMm3dCmbRasterGuards.end(),
+                        [&](const auto& guard) { return wordsMatch(guard.first, {&guard.second, 1}); });
+        std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_RASTER verified=%u\n", unsigned(mCmbRasterVerified));
+    }
+    std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_MODEL_MATRIX verified=%u sequence_verified=%u\n",
+                 unsigned(mCmbMatrixUploadVerified), unsigned(mCmbMatrixSequenceVerified));
     mHooksVerified = true;
     return true;
 }
@@ -191,6 +287,8 @@ Mm3dNativePicaCompositionTracker::ObserveBlockEntry(
             memory.Read16(play + 0x148U, &scene) && memory.Read32(play + 0x138U, &frame);
         if (!valid || play != mPlay || scene != mScene || frame < mPlayFrame) {
             mActorLifetimes.clear(); mModelLifetimes.clear(); mSpans.clear();
+            mModelUploads.clear();
+            mVertexUploads.clear();
             if (!valid || scene != mScene) mShadowResources.clear();
             ++mStats.LifecycleInvalidations;
         }
@@ -326,7 +424,7 @@ Mm3dNativePicaCompositionTracker::ObserveBlockEntry(
             // than masquerading as actors. Their model destructor and scene
             // reset provide the same lifetime boundaries as actor models.
             const uint64_t temporalOwner = liveActor ? owner.Actor :
-                mActorDrawStack.empty() && mPlay ? (1ULL << 63U) | (uint64_t{mScene} << 32U) | mPlay : 0U;
+                mActorDrawStack.empty() && mPlay ? kSceneOwnerBit | (uint64_t{mScene} << 32U) | mPlay : 0U;
             const uint64_t ownerEpoch = liveActor ? actor->second.Lifetime : 0U;
             // Semantic ownership belongs to the guarded actor callback, not
             // the CMB temporal ABI: effects and 2D models may have other vtables.
@@ -487,6 +585,9 @@ Mm3dNativePicaCompositionTracker::ObserveBlockEntry(
                 child.Lighting = mLighting.CaptureRenderer(primary, memory);
         }
         mActive->BeginAddress = begin;
+        mCmbVertexBinding = {};
+        mCmbModelMatrices = {};
+        mCmbRasterBinding = {};
         mModelScope = std::move(child);
         return Event::None;
     }
@@ -613,6 +714,12 @@ Mm3dNativePicaCompositionTracker::ObserveBlockEntry(
             });
         mStats.ExpiredSpans += static_cast<uint64_t>(mSpans.end() - expired);
         mSpans.erase(expired, mSpans.end());
+        std::erase_if(mModelUploads, [frame](const auto& entry) {
+            return entry.second.SceneFrame + kSpanLifetimeSceneFrames < frame;
+        });
+        std::erase_if(mVertexUploads, [frame](const auto& entry) {
+            return entry.second.SceneFrame + kSpanLifetimeSceneFrames < frame;
+        });
         return Event::OpaqueWorldBegins;
     }
     return Event::None;
@@ -746,6 +853,42 @@ bool Mm3dNativePicaCompositionTracker::ObserveQuads(
 bool Mm3dNativePicaCompositionTracker::ObservePrimitive(
     uint32_t pc, const oot3d::recomp::a32::GuestState& state,
     oot3d::recomp::a32::MemoryBus& memory) {
+    if (pc == kMm3dCmbMaterialEntry.Pc) {
+        mCmbRasterBinding = {};
+        if (!mCmbRasterVerified || !mModelScope ||
+            mModelScope->Attribution.Layer != Oot3dPicaCompositionLayer::OpaqueWorld ||
+            !NativeCmbWorld(mModelScope->Attribution)) return true;
+        auto& attribution = mModelScope->Attribution;
+        ValidateTemporalAttribution(attribution, memory);
+        const auto& identity = attribution.TemporalIdentity;
+        const uint32_t renderer = state.r[0];
+        uint32_t primary = 0, secondary = 0, builder = 0, context = 0;
+        if (!identity.Available() || !renderer || renderer > UINT32_MAX - 0x14U ||
+            !memory.Read32(uint32_t(identity.Instance) + 0xA0U, &primary) ||
+            !memory.Read32(uint32_t(identity.Instance) + 0xA4U, &secondary) ||
+            (renderer != primary && renderer != secondary) ||
+            !memory.Read32(renderer + 0x14U, &builder) || !builder ||
+            !memory.Read32(builder, &context) || !context || context > UINT32_MAX - 8U) return true;
+        mCmbRasterBinding = {renderer, context, 0U, identity.Lifetime, {}};
+        return true;
+    }
+    if (pc == kMm3dCmbRasterWriter.Pc) {
+        auto& binding = mCmbRasterBinding;
+        binding.DepthColorMask.reset();
+        if (!mCmbRasterVerified || !binding.Renderer || state.r[14] != kMm3dCmbRasterWriterReturn ||
+            state.r[4] != binding.Context || !state.r[1] || (state.r[1] & 7U) != 0U ||
+            !state.r[0] || state.r[0] > UINT32_MAX - 3U) return true;
+        uint32_t cursor = 0;
+        uint8_t compare = 0, test = 0, write = 0;
+        if (!memory.Read32(binding.Context + 8U, &cursor) || cursor != state.r[1] ||
+            !memory.Read8(state.r[0] + 1U, &compare) || compare > 7U ||
+            !memory.Read8(state.r[0] + 2U, &test) || test != 1U ||
+            !memory.Read8(state.r[0] + 3U, &write) || write != 1U) return true;
+        // Both bytes of 0x107 are written on this depth-tested, depth-writing path.
+        binding.Cursor = cursor;
+        binding.DepthColorMask = 0x1F01U | (uint32_t{compare} << 4U);
+        return true;
+    }
     if (pc == 0x001565BCU) {
         if (!mPrimitiveScope) return true;
         auto primitive = *mPrimitiveScope;
@@ -757,9 +900,167 @@ bool Mm3dNativePicaCompositionTracker::ObservePrimitive(
             ++mStats.InvalidPrimitives;
             return true;
         }
-        mPendingPrimitives.push_back({primitive.Begin, end, primitive.Attribution, primitive.Lighting});
+        mPendingPrimitives.push_back({
+            {primitive.Begin, end, primitive.Attribution, primitive.Lighting,
+             primitive.NativeIndexInput, primitive.NativeVertexLayout, primitive.NativeModelMatrix,
+             primitive.NativeOpaqueDepthColorMask},
+            primitive.NativeOwner,
+        });
         ++mStats.PrimitiveSpans;
         if (primitive.Attribution.TemporalIdentity.Available()) ++mStats.TemporalPrimitiveSpans;
+        return true;
+    }
+    if (pc == kMm3dCmbMatrixUploadHook.Pc) {
+        if (!mCmbMatrixUploadVerified || !mModelScope ||
+            !NativeCmbWorld(mModelScope->Attribution))
+            return true;
+        ValidateTemporalAttribution(mModelScope->Attribution, memory);
+        const auto& owner = mModelScope->Attribution.TemporalIdentity;
+        const uint32_t builder = state.r[0];
+        if (!owner.Available() || builder == 0U)
+            return true;
+        // These are the only two renderers that can submit the model. Uploads
+        // sent to other builders must not clear either renderer's matrix.
+        uint32_t primary = 0, secondary = 0;
+        const uint32_t model = static_cast<uint32_t>(owner.Instance);
+        if (model > UINT32_MAX - 0xA4U ||
+            !memory.Read32(model + 0xA0U, &primary) ||
+            !memory.Read32(model + 0xA4U, &secondary))
+            return true;
+        const auto usesBuilder = [&](uint32_t renderer) {
+            uint32_t current = 0;
+            return renderer != 0U && renderer <= UINT32_MAX - 0x14U &&
+                   memory.Read32(renderer + 0x14U, &current) && current == builder;
+        };
+        const bool usePrimary = usesBuilder(primary);
+        if (!usePrimary && !usesBuilder(secondary)) return true;
+        auto& binding = mCmbModelMatrices[usePrimary ? 0U : 1U];
+        binding = {};
+        const uint32_t source = state.r[1];
+        Oot3dPicaNativeModelMatrix matrix;
+        const uint32_t rows = state.r[2];
+        // Keep the first matrix for rigid draw matching and stage the
+        // palette at the exact command ranges written by the title.
+        constexpr uint32_t maxRows = 96U - kOot3dPicaCmbModelFirstUniform;
+        if (rows < matrix.size() || rows > maxRows || rows % matrix.size() != 0U ||
+            source == 0U || (source & 3U) != 0U || source > UINT32_MAX - sizeof(matrix) + 1U)
+            return true;
+        const auto readRow = [&](size_t index, Oot3dPicaNativeModelRow& row) {
+            for (size_t column = 0; column < row.size(); ++column) {
+                uint32_t bits = 0;
+                if (!memory.Read32(source + static_cast<uint32_t>((index * row.size() + column) * 4U), &bits))
+                    return false;
+                row[column] = std::bit_cast<float>(bits);
+                if (!std::isfinite(row[column])) return false;
+            }
+            return true;
+        };
+        for (size_t row = 0; row < matrix.size(); ++row) {
+            if (!readRow(row, matrix[row])) return true;
+        }
+        binding = {builder, std::make_shared<const Oot3dPicaNativeModelMatrix>(matrix)};
+        if (++mStats.CmbMatricesCaptured == 1U)
+            std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_MODEL_MATRIX captured\n");
+
+        uint32_t context = 0, firstCommand = 0;
+        if (!memory.Read32(builder, &context) || !context || context > UINT32_MAX - 8U ||
+            !memory.Read32(context + 8U, &firstCommand) || !firstCommand || (firstCommand & 7U) != 0U)
+            return true;
+
+        constexpr size_t rowBytes = sizeof(Oot3dPicaNativeModelRow);
+        constexpr size_t commandOverhead = 4U * sizeof(uint32_t);
+        const size_t capturedRows = mCmbMatrixSequenceVerified ? rows
+            : std::min<size_t>(rows, kOot3dPicaCmbModelBatchRows);
+        uint64_t command = firstCommand;
+        for (size_t firstRow = 0; firstRow < capturedRows; firstRow += kOot3dPicaCmbModelBatchRows) {
+            const size_t batchRows = std::min(capturedRows - firstRow, kOot3dPicaCmbModelBatchRows);
+            const size_t commandBytes = batchRows * rowBytes + commandOverhead;
+            if (uint64_t{source} + (firstRow + batchRows) * rowBytes - 1U > UINT32_MAX ||
+                command + commandBytes - 1U > UINT32_MAX)
+                break;
+            const uint32_t address = static_cast<uint32_t>(command);
+            if (mModelUploads.size() >= 4096U && !mModelUploads.contains(address)) break;
+            command += commandBytes;
+            Oot3dPicaNativeModelUpload upload{
+                address, matrix, {}, static_cast<uint8_t>(kOot3dPicaCmbModelFirstUniform + firstRow)};
+            if (firstRow != 0U) {
+                for (size_t i = 0; i < upload.Matrix.size(); ++i) {
+                    if (!readRow(firstRow + i, upload.Matrix[i])) {
+                        mModelUploads.erase(address);
+                        return true;
+                    }
+                }
+            }
+            if (batchRows > upload.Matrix.size()) {
+                auto tail = std::make_shared<std::vector<Oot3dPicaNativeModelRow>>(batchRows - upload.Matrix.size());
+                for (size_t i = 0; i < tail->size(); ++i) {
+                    if (!readRow(firstRow + upload.Matrix.size() + i, (*tail)[i])) {
+                        mModelUploads.erase(address);
+                        return true;
+                    }
+                }
+                upload.AdditionalRows = std::move(tail);
+            }
+            mModelUploads.insert_or_assign(address, RecordedModelUpload{std::move(upload), mStats.SceneFrames});
+        }
+        return true;
+    }
+    if (pc == kMm3dCmbVertexLayoutHook.Pc) {
+        mCmbVertexBinding = {};
+        if (++mStats.CmbLayoutEntries == 1U)
+            std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_VERTEX_LAYOUT entered\n");
+        const auto caller = std::find_if(kMm3dCmbShapeLayoutCalls.begin(), kMm3dCmbShapeLayoutCalls.end(),
+            [&](const auto& call) { return call.first + 4U == state.r[14]; });
+        if (caller == kMm3dCmbShapeLayoutCalls.end() ||
+            !(mVerifiedCmbLayoutCallers & (1U << (caller - kMm3dCmbShapeLayoutCalls.begin()))) ||
+            !mModelScope || !NativeCmbWorld(mModelScope->Attribution))
+            return true;
+        auto& attribution = mModelScope->Attribution;
+        ValidateTemporalAttribution(attribution, memory);
+        const auto& owner = attribution.TemporalIdentity;
+        if (!owner.Available()) return true;
+
+        // The upload at 0x1575E8 writes 39 consecutive words from the selected
+        // shape descriptor + 0x194, starting at PICA register 0x200.
+        const uint32_t renderer = state.r[4];
+        const uint32_t shape = state.r[5];
+        const uint32_t descriptor = state.r[1];
+        uint32_t primary = 0, secondary = 0, builder = 0, shapeTable = 0;
+        if (!renderer || renderer > UINT32_MAX - 0x1FU || !state.r[0] ||
+            descriptor == 0 || (descriptor & 3U) != 0 || descriptor > UINT32_MAX - 0x22FU ||
+            !memory.Read32(static_cast<uint32_t>(owner.Instance) + 0xA0U, &primary) ||
+            !memory.Read32(static_cast<uint32_t>(owner.Instance) + 0xA4U, &secondary) ||
+            (renderer != primary && renderer != secondary) ||
+            !memory.Read32(renderer + 0x14U, &builder) || builder != state.r[0] ||
+            !memory.Read32(renderer + 0x1CU, &shapeTable) || shapeTable == 0U ||
+            uint64_t{shapeTable} + uint64_t{shape} * 0x300U != descriptor) return true;
+
+        Oot3dPicaNativeVertexLayout layout{};
+        for (uint32_t i = 0; i < layout.size(); ++i)
+            if (!memory.Read32(descriptor + 0x194U + 4U * i, &layout[i])) return true;
+        mCmbVertexBinding = {builder, renderer, descriptor, owner.Lifetime,
+            std::make_shared<const Oot3dPicaNativeVertexLayout>(layout)};
+        if (++mStats.CmbLayoutsCaptured == 1U)
+            std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_VERTEX_LAYOUT captured shape=%u caller=0x%08X\n",
+                         shape, caller->first);
+        return true;
+    }
+    if (pc == kMm3dCmbVertexUploadPc) {
+        const auto& binding = mCmbVertexBinding;
+        // r4/r5 carry the same shape descriptor and builder after the two
+        // preceding setup writes. Read the cursor at the grouped upload.
+        if (!mCmbVertexUploadVerified || !binding.Layout ||
+            state.r[4] != binding.Descriptor || state.r[5] != binding.Builder)
+            return true;
+        uint32_t context = 0, command = 0;
+        if (!memory.Read32(binding.Builder, &context) || !context || context > UINT32_MAX - 8U ||
+            !memory.Read32(context + 8U, &command) || !command || (command & 7U) != 0U ||
+            (mVertexUploads.size() >= 4096U && !mVertexUploads.contains(command)))
+            return true;
+        mVertexUploads.insert_or_assign(command, RecordedVertexUpload{
+            {command, binding.Layout}, mStats.SceneFrames});
+        if (++mStats.CmbVertexUploadsCaptured == 1U)
+            std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_VERTEX_LAYOUT upload captured\n");
         return true;
     }
     if (pc != 0x001565ACU) return false;
@@ -798,24 +1099,47 @@ bool Mm3dNativePicaCompositionTracker::ObservePrimitive(
     // never an identity fabricated from the builder or destination address.
     const bool mixed = state.r[14] == 0x005E320CU || state.r[14] == 0x005E9124U;
     const uint32_t group = state.r[mixed ? 8 : 7], index = state.r[mixed ? 6 : 5];
+    const uint64_t record = uint64_t{group} + 0x10U + uint64_t{index} * 8U;
     uint32_t model = 0, primary = 0, secondary = 0, builder = 0, count = 0;
-    uint16_t vertices = 0;
+    uint16_t indexCount = 0;
     if (mModelScope && ownerIdentity.Available() && WorldLayer(primitive.Attribution.Layer) &&
-        state.r[14] >= 0x005E0000U && group && index < 0xFFFFU &&
-        uint64_t{group} + 0x16U + uint64_t{index} * 8U <= UINT32_MAX &&
-        memory.Read32(group + 8U, &count) && count <= 0xFFFFU && index < count &&
-        memory.Read16(group + 0x14U + index * 8U, &vertices) && vertices == state.r[2] &&
+        state.r[14] >= 0x005E0000U &&
         memory.Read32(mModelScope->Slot, &model) && model == ownerIdentity.Instance && model <= UINT32_MAX - 0xA4U &&
         memory.Read32(model + 0xA0U, &primary) && memory.Read32(model + 0xA4U, &secondary) &&
         state.r[4] && (state.r[4] == primary || state.r[4] == secondary) &&
         state.r[4] <= UINT32_MAX - 0x14U && memory.Read32(state.r[4] + 0x14U, &builder) &&
         builder == state.r[0]) {
-        primitive.Attribution.TemporalIdentity = ownerIdentity;
-        primitive.Attribution.TemporalIdentity.Part = group;
-        primitive.Attribution.TemporalIdentity.Slot = (ownerIdentity.Slot & 0xFFFFFFFF00000000ULL) |
-            ((uint64_t{index} + 1U) << 16U);
-        primitive.Attribution.TemporalPacketBeginAddress = primitive.Begin;
-        primitive.Attribution.TemporalPacketSourceRelative = true;
+        const bool recordVerified = group && index < 0xFFFFU && record + 7U <= UINT32_MAX &&
+            memory.Read32(group + 8U, &count) && count <= 0xFFFFU && index < count &&
+            memory.Read16(static_cast<uint32_t>(record) + 4U, &indexCount) && indexCount == state.r[2];
+        if (recordVerified) {
+            primitive.Attribution.TemporalIdentity = ownerIdentity;
+            primitive.Attribution.TemporalIdentity.Part = group;
+            primitive.Attribution.TemporalIdentity.Slot = (ownerIdentity.Slot & 0xFFFFFFFF00000000ULL) |
+                ((uint64_t{index} + 1U) << 16U);
+            primitive.Attribution.TemporalPacketBeginAddress = primitive.Begin;
+            primitive.Attribution.TemporalPacketSourceRelative = true;
+        }
+        if (NativeCmbWorld(primitive.Attribution)) {
+            if (recordVerified)
+                primitive.NativeIndexInput = CaptureCmbIndexInput(state, static_cast<uint32_t>(record), memory);
+            if (mCmbVertexBinding.Builder == builder &&
+                mCmbVertexBinding.Renderer == state.r[4] &&
+                mCmbVertexBinding.ModelLifetime == ownerIdentity.Lifetime) {
+                primitive.NativeVertexLayout = mCmbVertexBinding.Layout;
+            }
+            const auto matrix = std::find_if(mCmbModelMatrices.begin(), mCmbModelMatrices.end(),
+                [builder](const auto& binding) { return binding.Builder == builder; });
+            if (matrix != mCmbModelMatrices.end()) primitive.NativeModelMatrix = matrix->Matrix;
+            const auto& raster = mCmbRasterBinding;
+            if (recordVerified && primitive.Attribution.Layer == Oot3dPicaCompositionLayer::OpaqueWorld &&
+                raster.DepthColorMask && raster.Renderer == state.r[4] && raster.Context == primitive.Context &&
+                raster.ModelLifetime == ownerIdentity.Lifetime && primitive.Begin > raster.Cursor &&
+                primitive.Begin - raster.Cursor < 0x10000U)
+                primitive.NativeOpaqueDepthColorMask = raster.DepthColorMask;
+            if (primitive.NativeIndexInput || primitive.NativeVertexLayout || primitive.NativeModelMatrix)
+                primitive.NativeOwner = ownerIdentity;
+        }
     }
     mPrimitiveScope = std::move(primitive);
     return true;
@@ -855,20 +1179,26 @@ void Mm3dNativePicaCompositionTracker::CommitQuadQueueMoves(
     for (const auto& move : moves) if (move.NativeUi) ++mStats.NativeUiQuadMoves;
 }
 
-void Mm3dNativePicaCompositionTracker::ValidateTemporalAttribution(
-    Oot3dPicaCompositionAttribution& attribution, oot3d::recomp::a32::MemoryBus& memory) {
-    const auto& identity = attribution.TemporalIdentity;
-    if (!identity.Available()) return;
+bool Mm3dNativePicaCompositionTracker::ValidateModelLifetime(
+    const Fast::Renderer3ds::PicaTemporalIdentity& identity, oot3d::recomp::a32::MemoryBus& memory) {
+    if (!identity.Available()) return false;
     const auto found = mModelLifetimes.find(uint32_t(identity.Instance));
     if (found != mModelLifetimes.end() && found->second.Lifetime == identity.Lifetime &&
         found->second.Owner == identity.Owner) {
         std::array<uint32_t, 7> resources{};
         if (ReadModelResources(uint32_t(identity.Instance), memory, resources) &&
-            resources == found->second.Resources) return;
+            resources == found->second.Resources) return true;
         // Retire the observed epoch: an A -> B -> A binding must not revive A.
         mModelLifetimes.erase(found);
         ++mStats.LifecycleInvalidations;
     }
+    return false;
+}
+
+void Mm3dNativePicaCompositionTracker::ValidateTemporalAttribution(
+    Oot3dPicaCompositionAttribution& attribution, oot3d::recomp::a32::MemoryBus& memory) {
+    if (!attribution.TemporalIdentity.Available() ||
+        ValidateModelLifetime(attribution.TemporalIdentity, memory)) return;
     attribution.TemporalIdentity = {};
     attribution.TemporalCommandBufferIdentity = false;
     attribution.TemporalPacketSourceRelative = false;
@@ -879,9 +1209,38 @@ void Mm3dNativePicaCompositionTracker::FlushPrimitives(oot3d::recomp::a32::Memor
     // A coarse closing scope must not overwrite its already-observed children.
     // Pending packets are not immutable publication yet: a destruction/rebind
     // after the builder returns must still revoke their temporal claim.
-    for (auto& span : mPendingPrimitives) {
-        ValidateTemporalAttribution(span.Attribution, memory);
-        Record(span.BeginAddress, span.EndAddress, span.Attribution, span.LightBinding);
+    for (auto& [span, nativeOwner] : mPendingPrimitives) {
+        auto& attribution = span.Attribution;
+        ValidateTemporalAttribution(attribution, memory);
+        const auto& identity = attribution.TemporalIdentity;
+        if (!identity.Available() && !ValidateModelLifetime(nativeOwner, memory)) {
+            span.NativeVertexLayout.reset();
+            span.NativeModelMatrix.reset();
+        }
+        if (!identity.Available()) {
+            span.NativeIndexInput.reset();
+            span.NativeOpaqueDepthColorMask.reset();
+        }
+        if (span.NativeVertexLayout && ++mStats.CmbLayoutsPublished == 1U)
+            std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_VERTEX_LAYOUT published temporal=%u\n",
+                         unsigned(identity.Available()));
+        if (span.NativeModelMatrix && ++mStats.CmbMatricesPublished == 1U)
+            std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_MODEL_MATRIX published temporal=%u\n",
+                         unsigned(identity.Available()));
+        if (attribution.Layer == Oot3dPicaCompositionLayer::OpaqueWorld &&
+            !attribution.NativeProjectedShadow && !attribution.IsolatedLighting &&
+            identity.Available() && (identity.Owner & kSceneOwnerBit) != 0U) {
+            // Slot bits 16..31 hold the one-based record index proved at the
+            // builder, before the PICA command buffer is decoded.
+            const uint32_t recordIndex = static_cast<uint16_t>(identity.Slot >> 16U) - 1U;
+            ++mStats.SceneOpaquePrimitiveSamples;
+            mStats.LastSceneOpaquePrimitive = Mm3dSceneOpaquePrimitiveSample{
+                mStats.SceneFrames, identity.Lifetime,
+                static_cast<uint32_t>(identity.Instance), static_cast<uint32_t>(identity.Part),
+                recordIndex, span.BeginAddress, span.EndAddress, span.NativeIndexInput, span.NativeVertexLayout};
+        }
+        Record(span.BeginAddress, span.EndAddress, attribution, span.LightBinding,
+               span.NativeIndexInput, span.NativeVertexLayout, span.NativeModelMatrix, span.NativeOpaqueDepthColorMask);
     }
     mPendingPrimitives.clear();
 }
@@ -941,7 +1300,11 @@ void Mm3dNativePicaCompositionTracker::CaptureSceneLighting(
 void Mm3dNativePicaCompositionTracker::Record(
     uint32_t begin, uint32_t end,
     const Oot3dPicaCompositionAttribution& attribution,
-    const Fast::Renderer3ds::PicaNativeLightBinding& lightBinding) {
+    const Fast::Renderer3ds::PicaNativeLightBinding& lightBinding,
+    const std::optional<Oot3dPicaNativeIndexInput>& nativeIndexInput,
+    const std::shared_ptr<const Oot3dPicaNativeVertexLayout>& nativeVertexLayout,
+    const std::shared_ptr<const Oot3dPicaNativeModelMatrix>& nativeModelMatrix,
+    std::optional<uint32_t> nativeOpaqueDepthColorMask) {
     // Clip old coverage around a precise child range. A model must neither
     // erase the rest of its pass nor be erased by a closing parent scope.
     if (begin >= end) return;
@@ -949,10 +1312,34 @@ void Mm3dNativePicaCompositionTracker::Record(
     for (const auto& old : mSpans) {
         if (old.Span.EndAddress <= begin || old.Span.BeginAddress >= end) { kept.push_back(old); continue; }
         ++mStats.ReplacedSpans;
-        if (old.Span.BeginAddress < begin) { auto left = old; left.Span.EndAddress = begin; kept.push_back(left); }
-        if (old.Span.EndAddress > end) { auto right = old; right.Span.BeginAddress = end; kept.push_back(right); }
+        if (old.Span.NativeVertexLayout && !mStats.CmbLayoutOverwritten && !mStats.CmbLayoutOffered) {
+            mStats.CmbLayoutOverwritten = true;
+            std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_VERTEX_LAYOUT replaced before offer "
+                "span=0x%08X..0x%08X replacement=0x%08X..0x%08X source_pc=0x%08X\n",
+                old.Span.BeginAddress, old.Span.EndAddress, begin, end, attribution.SourcePc);
+        }
+        if (old.Span.BeginAddress < begin) {
+            auto left = old;
+            left.Span.EndAddress = begin;
+            left.Span.NativeIndexInput.reset();
+            left.Span.NativeVertexLayout.reset();
+            left.Span.NativeModelMatrix.reset();
+            left.Span.NativeOpaqueDepthColorMask.reset();
+            kept.push_back(std::move(left));
+        }
+        if (old.Span.EndAddress > end) {
+            auto right = old;
+            right.Span.BeginAddress = end;
+            right.Span.NativeIndexInput.reset();
+            right.Span.NativeVertexLayout.reset();
+            right.Span.NativeModelMatrix.reset();
+            right.Span.NativeOpaqueDepthColorMask.reset();
+            kept.push_back(std::move(right));
+        }
     }
-    kept.push_back({{begin, end, attribution, lightBinding}, mStats.SceneFrames});
+    kept.push_back({{begin, end, attribution, lightBinding, nativeIndexInput, nativeVertexLayout, nativeModelMatrix,
+                     nativeOpaqueDepthColorMask},
+                    mStats.SceneFrames});
     std::sort(kept.begin(), kept.end(), [](const auto& a, const auto& b) { return a.Span.BeginAddress < b.Span.BeginAddress; });
     mSpans = std::move(kept);
     ++mStats.RecordedSpans;
@@ -961,12 +1348,31 @@ void Mm3dNativePicaCompositionTracker::Record(
 }
 
 bool Mm3dNativePicaCompositionTracker::TakeCommandListCompositionSpans(
-    uint32_t, uint32_t,
+    uint32_t commandAddress, uint32_t commandSize,
     std::vector<Oot3dPicaCommandListCompositionSpan>& spans, std::string*) {
     spans.clear();
     spans.reserve(mSpans.size());
+    mPublishedModelUploads.clear();
+    mPublishedModelUploads.reserve(mModelUploads.size());
+    for (const auto& [address, recorded] : mModelUploads)
+        mPublishedModelUploads.push_back(recorded.Upload);
+    mPublishedVertexUploads.clear();
+    mPublishedVertexUploads.reserve(mVertexUploads.size());
+    for (const auto& [address, recorded] : mVertexUploads)
+        mPublishedVertexUploads.push_back(recorded.Upload);
     for (const auto& recorded : mSpans) {
         spans.push_back(recorded.Span);
+        const auto& span = recorded.Span;
+        if (!mStats.CmbMatrixOffered && span.NativeModelMatrix) {
+            mStats.CmbMatrixOffered = true;
+            std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_MODEL_MATRIX offered span=0x%08X..0x%08X "
+                "list=0x%08X size=0x%X\n", span.BeginAddress, span.EndAddress, commandAddress, commandSize);
+        }
+        if (!mStats.CmbLayoutOffered && span.NativeVertexLayout) {
+            mStats.CmbLayoutOffered = true;
+            std::fprintf(stderr, "TRIAEVUM_NATIVE_CMB_VERTEX_LAYOUT offered span=0x%08X..0x%08X "
+                "list=0x%08X size=0x%X\n", span.BeginAddress, span.EndAddress, commandAddress, commandSize);
+        }
     }
     return true;
 }
@@ -996,11 +1402,18 @@ void Mm3dNativePicaCompositionTracker::Reset() noexcept {
     mPlay = mPlayFrame = 0; mScene = 0; mRooms = {};
     mActive.reset();
     mSpans.clear();
+    mModelUploads.clear();
+    mPublishedModelUploads.clear();
+    mVertexUploads.clear();
+    mPublishedVertexUploads.clear();
     mSceneLighting = {};
     mLighting.Reset();
     mActorDrawStack.clear(); mQueueOwners.clear(); mModelSubmit.reset(); mModelScope.reset();
     mOverlaySubmit.reset();
     mPrimitiveScope.reset(); mPendingPrimitives.clear();
+    mCmbVertexBinding = {};
+    mCmbModelMatrices = {};
+    mCmbRasterBinding = {};
     mEnvironmentProducers.clear(); mQuadOwners.clear(); mQuadScope.reset(); mQuadSortMoves.clear(); ++mQuadGeneration;
     mFineSuppressed = false;
     ++mQueueGeneration;

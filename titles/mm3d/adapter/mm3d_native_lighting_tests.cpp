@@ -42,6 +42,19 @@ struct Fixture {
         }
         for (const auto& hook : kMm3dLightingHookSites)
             for (uint32_t i = 0; i < 4; ++i) W32(hook.Pc + 4U * i, hook.Words[i]);
+        for (uint32_t i = 0; i < kMm3dCmbVertexLayoutHook.Words.size(); ++i)
+            W32(kMm3dCmbVertexLayoutHook.Pc + i * 4U, kMm3dCmbVertexLayoutHook.Words[i]);
+        for (uint32_t i = 0; i < kMm3dCmbVertexUploadWords.size(); ++i)
+            W32(kMm3dCmbVertexUploadPc + i * 4U, kMm3dCmbVertexUploadWords[i]);
+        for (uint32_t i = 0; i < kMm3dCmbMatrixUploadHook.Words.size(); ++i)
+            W32(kMm3dCmbMatrixUploadHook.Pc + i * 4U, kMm3dCmbMatrixUploadHook.Words[i]);
+        for (const auto [pc, word] : kMm3dCmbMatrixUploadGuards) W32(pc, word);
+        for (const auto [pc, word] : kMm3dCmbMatrixSequenceGuards) W32(pc, word);
+        for (const auto [pc, word] : kMm3dCmbShapeLayoutCalls) {
+            for (uint32_t i = 0; i < kMm3dCmbShapeLayoutArguments.size(); ++i)
+                W32(pc - 16U + 4U * i, kMm3dCmbShapeLayoutArguments[i]);
+            W32(pc, word);
+        }
         for (const auto& guard : kMm3dRoomEmitterGuards) W32(guard[0], guard[1]);
         W8(Play + 0xC2C4U, 0xFF);
         for (const auto [pc, word] : kMm3dCompositionOwnerGuards) W32(pc, word);
@@ -412,22 +425,54 @@ void TestPrimitiveOwnership() {
     auto& s = f.State;
     Require(tracker.VerifyHooks(f.Memory), "primitive hook guards");
     const auto observe = [&](uint32_t pc) { tracker.ObserveBlockEntry(pc, s, f.Memory); };
-    const auto run = [&](bool validRenderer, uint32_t index, uint32_t size, uint32_t rebindPhase = 0U) {
+    const auto run = [&](bool validRenderer, uint32_t index, uint32_t size, uint32_t rebindPhase = 0U,
+                         bool actor = true, uint32_t passReturn = 0x11EF3CU,
+                         uint32_t indexArgument = 0x20U, uint32_t layoutReturn = 0x005EA0DCU,
+                         uint32_t shapeIndex = 1U, uint32_t matrixRows = 3U) {
         tracker.Reset();
         f.W32(f.Model + 0x90U, f.Context);
         s.r[0] = f.Play; observe(0x15E9ECU);
-        s.r[0] = f.Actor; s.r[2] = 0x1F8E28U; observe(0x182C44U);
+        if (actor) {
+            s.r[0] = f.Actor; s.r[2] = 0x1F8E28U; observe(0x182C44U);
+        }
         f.W32(f.Queue + 4U, 0);
         s.r[0] = f.Queue; s.r[1] = f.Model; s.r[14] = 0x20A8F8U; observe(0x224104U);
-        f.W32(f.Queue + 4U, 1); f.W32(f.Queue + 8U, f.Model); observe(0x182C48U);
+        f.W32(f.Queue + 4U, 1); f.W32(f.Queue + 8U, f.Model);
+        if (actor) observe(0x182C48U);
         f.W32(kMm3dCommandListCursorAddress, 0x14000000U);
-        s.r[0] = f.Queue; s.r[14] = 0x11EF3CU; observe(kMm3dRenderListVisitEntry);
+        s.r[0] = f.Queue; s.r[14] = passReturn; observe(kMm3dRenderListVisitEntry);
         s.r[0] = f.Model; s.r[5] = f.Queue + 8U; observe(0x5EF0CCU);
         f.W32(f.Renderer + 0x14U, f.Owner); f.W32(f.Owner, f.Owner + 0x100U);
         f.W32(f.Owner + 0x108U, 0x15000000U);
         f.W32(f.Nodes + 8U, 2); f.W16(f.Nodes + 0x1CU, 12);
-        s.r[0] = f.Owner; s.r[2] = 12; s.r[4] = validRenderer ? f.Renderer : 0U;
-        s.r[7] = f.Nodes; s.r[5] = index; s.r[14] = 0x5E32F8U;
+        f.W16(f.Nodes + 0x1EU, 0x10U); f.W32(f.Owner + 4U, 0x1200U);
+        f.W32(f.Params, indexArgument);
+        f.W32(f.Context + 0x194U, 0x04000000U);
+        f.W32(f.Context + 0x194U + 38U * 4U, 0x00030201U);
+        // Exercise the additional CMB renderer and a nonzero shape index.
+        f.W32(f.Renderer + 0x1CU, f.Context - 0x300U);
+        s.r[0] = f.Owner; s.r[1] = f.Context; s.r[4] = f.Renderer; s.r[5] = shapeIndex;
+        s.r[14] = layoutReturn;
+        observe(kMm3dCmbVertexLayoutHook.Pc);
+        f.W32(f.Owner + 0x108U, 0x15000110U);
+        s.r[4] = f.Context;
+        s.r[5] = f.Owner + 4U;
+        observe(kMm3dCmbVertexUploadPc);
+        f.W32(f.Owner + 0x108U, 0x15000010U);
+        s.r[5] = f.Owner;
+        observe(kMm3dCmbVertexUploadPc);
+        f.W32(f.Owner + 0x108U, 0x15000000U);
+        const uint32_t matrixAddress = f.Params + 0x80U;
+        for (uint32_t i = 0; i < 4U * matrixRows; ++i)
+            f.W32(matrixAddress + 4U * i, std::bit_cast<uint32_t>(float(i + 1U)));
+        s.r[0] = f.Owner; s.r[1] = matrixAddress; s.r[2] = matrixRows;
+        observe(kMm3dCmbMatrixUploadHook.Pc);
+        s.r[0] = f.Owner + 0x200U; s.r[2] = 6U;
+        observe(kMm3dCmbMatrixUploadHook.Pc);
+        f.W32(matrixAddress, 0U);
+        s.r[0] = f.Owner; s.r[1] = 4U; s.r[2] = 12U; s.r[3] = 0x1403U;
+        s.r[4] = validRenderer ? f.Renderer : 0U;
+        s.r[7] = f.Nodes; s.r[5] = index; s.r[13] = f.Params; s.r[14] = 0x5E32F8U;
         if (rebindPhase == 1U) f.W32(f.Model + 0x90U, f.Context + 0x100U);
         observe(0x1565ACU);
         if (rebindPhase == 2U) f.W32(f.Model + 0x90U, f.Context + 0x100U);
@@ -435,7 +480,7 @@ void TestPrimitiveOwnership() {
         if (rebindPhase == 3U) f.W32(f.Model + 0x90U, f.Context + 0x100U);
         if (rebindPhase == 4U) { s.r[0] = f.Model; observe(0x5EC220U); }
         f.W32(kMm3dCommandListCursorAddress, 0x14000040U);
-        s.r[5] = f.Queue + 8U; observe(0x5EF0D0U); observe(0x11EF3CU);
+        s.r[5] = f.Queue + 8U; observe(0x5EF0D0U); observe(passReturn);
         std::vector<Oot3dPicaCommandListCompositionSpan> spans;
         tracker.TakeCommandListCompositionSpans(0, 0, spans);
         return spans;
@@ -449,6 +494,9 @@ void TestPrimitiveOwnership() {
             a.TemporalIdentity.Instance == f.Model && a.TemporalIdentity.Owner == f.Actor &&
             a.TemporalIdentity.Slot == ((uint64_t{0x11EF3CU} << 32U) | (2U << 16U)),
             "primitive did not use guarded native group/record identity");
+    Require(!tracker.Stats().LastSceneOpaquePrimitive && spans.back().NativeIndexInput &&
+                spans.back().NativeVertexLayout && spans.back().NativeModelMatrix,
+            "verified actor inputs changed ownership or lost the CMB descriptors");
     const auto lifetime = a.TemporalIdentity.Lifetime;
     spans = run(true, 1U, 0x80U);
     Require(spans.back().Attribution.TemporalIdentity.Lifetime != lifetime, "restore reused primitive epoch");
@@ -468,6 +516,106 @@ void TestPrimitiveOwnership() {
                     span.Attribution.TemporalPacketBeginAddress == 0,
                     "primitive/pending/model span survived resource invalidation");
     }
+    spans = run(true, 1U, 0x80U, 0U, false);
+    const auto& sample = tracker.Stats().LastSceneOpaquePrimitive;
+    Require(spans.size() == 2U && tracker.Stats().SceneOpaquePrimitiveSamples == 1U &&
+            sample && sample->Model == f.Model && sample->Group == f.Nodes &&
+            sample->RecordIndex == 1U && sample->CommandBegin == 0x15000000U &&
+            sample->CommandEnd == 0x15000080U &&
+            sample->NativeIndexInput && sample->NativeIndexInput->ByteOffset == 0x1220U &&
+            sample->NativeIndexInput->IndexCount == 12U && sample->NativeIndexInput->IndexElementBytes == 2U &&
+            sample->NativeVertexLayout &&
+            sample->NativeVertexLayout->front() == 0x04000000U &&
+            sample->NativeVertexLayout->back() == 0x00030201U &&
+            spans.back().NativeIndexInput == sample->NativeIndexInput &&
+            spans.back().NativeVertexLayout == sample->NativeVertexLayout,
+            "proved CMB scene primitive did not retain the native indexed input");
+    Require(spans.back().NativeModelMatrix && tracker.Stats().CmbMatricesCaptured == 1U &&
+                tracker.Stats().CmbMatricesPublished == 1U &&
+                (*spans.back().NativeModelMatrix)[0][0] == 1.0F &&
+                (*spans.back().NativeModelMatrix)[2][3] == 12.0F,
+            "CMB matrix was not copied in native row order before guest memory changed");
+    const auto uploads = tracker.NativeModelUploads();
+    Require(uploads.size() == 1U && uploads.front().CommandAddress == 0x15000000U &&
+                !uploads.front().AdditionalRows && uploads.front().Matrix[2][3] == 12.0F,
+            "native matrix upload did not retain the writer's exact command address");
+    const auto vertexUploads = tracker.NativeVertexUploads();
+    Require(vertexUploads.size() == 1U && vertexUploads.front().CommandAddress == 0x15000010U &&
+                vertexUploads.front().Layout == spans.back().NativeVertexLayout &&
+                tracker.Stats().CmbVertexUploadsCaptured == 1U,
+            "native vertex upload did not retain the verified builder cursor");
+    for (const auto [pc, word] : kMm3dCmbShapeLayoutCalls) {
+        spans = run(true, 1U, 0x80U, 0U, false, 0x11EF3CU, 0x20U, pc + 4U);
+        Require(spans.back().NativeIndexInput && spans.back().NativeVertexLayout &&
+                    tracker.Stats().CmbLayoutsPublished == 1U,
+                "verified CMB caller did not publish its shape");
+    }
+    const auto [guardedCall, branch] = kMm3dCmbShapeLayoutCalls.back();
+    f.W32(guardedCall, branch ^ 1U);
+    Require(tracker.VerifyHooks(f.Memory), "optional CMB caller disabled the composition tracker");
+    spans = run(true, 1U, 0x80U, 0U, false);
+    Require(spans.back().NativeIndexInput && !spans.back().NativeVertexLayout,
+            "unverified caller provided a native vertex layout");
+    Require(tracker.NativeVertexUploads().empty(), "unverified caller provided a vertex upload");
+    f.W32(guardedCall, branch);
+    Require(tracker.VerifyHooks(f.Memory), "restored CMB caller guard was rejected");
+    spans = run(true, 1U, 0x80U, 0U, false, 0x11EF3CU, 0x20U, guardedCall + 4U, 2U);
+    Require(spans.back().NativeIndexInput && !spans.back().NativeVertexLayout,
+            "descriptor for a different CMB shape provided a native vertex layout");
+    spans = run(true, 1U, 0x80U, 0U, false, 0x11EF3CU, 0x24U);
+    Require(tracker.Stats().LastSceneOpaquePrimitive && !spans.back().NativeIndexInput &&
+                spans.back().NativeVertexLayout && spans.back().NativeModelMatrix,
+            "a mismatched index argument discarded validated CMB vertices or matrix");
+    spans = run(true, 2U, 0x80U, 0U, false);
+    Require(!spans.back().Attribution.TemporalIdentity.Available() && !spans.back().NativeIndexInput &&
+                spans.back().NativeVertexLayout && spans.back().NativeModelMatrix,
+            "an unavailable group record discarded independently validated CMB inputs");
+    spans = run(true, 2U, 0x80U, 3U, false);
+    Require(!spans.back().NativeVertexLayout && !spans.back().NativeModelMatrix,
+            "input without a group record survived a model resource change");
+    spans = run(true, 1U, 0x80U, 0U, false, 0x11EF58U);
+    Require(!tracker.Stats().LastSceneOpaquePrimitive && spans.back().NativeIndexInput &&
+                spans.back().NativeVertexLayout && spans.back().NativeModelMatrix &&
+                spans.back().Attribution.Layer == Oot3dPicaCompositionLayer::TransparentWorld,
+            "verified transparent CMB inputs changed the primitive's composition layer");
+    spans = run(true, 1U, 0x80U, 3U, false);
+    Require(!tracker.Stats().LastSceneOpaquePrimitive && !spans.back().NativeIndexInput &&
+                !spans.back().NativeVertexLayout && !spans.back().NativeModelMatrix,
+            "rebound scene primitive entered opaque sample");
+    spans = run(true, 1U, 0x80U, 0U, false, 0x11EF3CU, 0x20U, guardedCall + 4U, 1U, 6U);
+    Require(spans.back().NativeVertexLayout && spans.back().NativeModelMatrix &&
+                (*spans.back().NativeModelMatrix)[2][3] == 12.0F,
+            "the first affine matrix was lost when the game uploaded a palette");
+    const auto palette = tracker.NativeModelUploads();
+    Require(palette.size() == 1U && palette.front().AdditionalRows &&
+                palette.front().AdditionalRows->size() == 3U &&
+                palette.front().AdditionalRows->front().front() == 13.0F &&
+                palette.front().AdditionalRows->back().back() == 24.0F,
+            "the complete native matrix batch was not preserved");
+    const auto uploadLongPalette = [&] {
+        run(true, 1U, 0x80U, 0U, false, 0x11EF3CU, 0x20U, guardedCall + 4U, 1U, 75U);
+        return tracker.NativeModelUploads();
+    };
+    const auto batches = uploadLongPalette();
+    Require(batches.size() == 3U &&
+                batches[0].FirstUniform == 20U && batches[0].CommandAddress == 0x15000000U &&
+                batches[1].FirstUniform == 50U && batches[1].CommandAddress == 0x150001F0U &&
+                batches[1].Matrix[0][0] == 121.0F &&
+                batches[2].FirstUniform == 80U && batches[2].CommandAddress == 0x150003E0U &&
+                batches[2].AdditionalRows && batches[2].AdditionalRows->size() == 12U &&
+                batches[2].AdditionalRows->back().back() == 300.0F,
+            "continuation batches did not retain the verified uniform offsets and rows");
+    const auto [sequencePc, sequenceWord] = kMm3dCmbMatrixSequenceGuards.back();
+    f.W32(sequencePc, sequenceWord ^ 1U);
+    Require(tracker.VerifyHooks(f.Memory), "unrecognized continuation disabled composition hooks");
+    const auto unverifiedPalette = uploadLongPalette();
+    Require(unverifiedPalette.size() == 1U && unverifiedPalette.front().FirstUniform == 20U,
+            "unrecognized continuation affected the verified first matrix batch");
+    f.W32(sequencePc, sequenceWord);
+    Require(tracker.VerifyHooks(f.Memory), "restored continuation guard was rejected");
+    spans = run(true, 1U, 0x80U, 0U, false, 0x11EF3CU, 0x20U, guardedCall + 4U, 1U, 4U);
+    Require(spans.back().NativeVertexLayout && !spans.back().NativeModelMatrix,
+            "an incomplete affine upload was accepted");
     spans = run(true, 1U, 3U);
     Require(spans.size() == 1 && tracker.Stats().InvalidPrimitives == 1,
             "invalid primitive cursor range was published");

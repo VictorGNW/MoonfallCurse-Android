@@ -205,6 +205,20 @@ enum SeedMode {
     Compiled { transferable: Option<(String, Vec<PathBuf>, PathBuf)>, compiler: PathBuf, inventories: Vec<PathBuf> },
 }
 
+// Android binds the in-process renderer compiler to the runtime library.
+// It consumes the portable pack later and never produces its bytes. Binding
+// that library here makes each runtime update copy the exact same pack.
+// Keep the original contract for renderer and device preparation.
+fn seed_identity(seed: &Value, recipe: &Value, hashes: &[String], android: bool) -> Value {
+    let mut identity = json!({"contract": seed, "recipe": recipe, "artifact_hashes": hashes});
+    if android && seed["mode"] == "portable_pack" {
+        if let Some(contract) = identity["contract"].as_object_mut() {
+            contract.remove("compiler");
+        }
+    }
+    identity
+}
+
 /// `prepare_shader_seed(root, data_root, title)`: the verified portable
 /// shader pack for this recipe at `shader-seeds/<key>/portable.o3ps`, copied
 /// from the catalog or compiled once from verified inputs. The key binds the
@@ -232,11 +246,14 @@ pub fn prepare_shader_seed(
     };
     let cancel = CancelToken::new();
     let mode = get(seed_map, "mode").as_str().unwrap_or_default();
-    let (mode_data, artifacts) = match mode {
+    let (mode_data, artifact_hashes) = match mode {
         "portable_pack" => {
-            let pack = checked_file(root, index(seed, "pack")?, &cancel)?;
+            let record = index(seed, "pack")?;
+            let pack = checked_file(root, record, &cancel)?;
             pack_header(&pack, schema)?;
-            (SeedMode::Portable { pack: pack.clone() }, vec![pack])
+            // checked_file already verified the complete pack against this digest.
+            let digest = index(record, "sha256")?.as_str().ok_or_else(|| contract("Shader pack requires a SHA-256"))?;
+            (SeedMode::Portable { pack }, vec![digest.to_owned()])
         }
         "citra_transferable" | "source_inventories" => {
             let mut transferable = None;
@@ -265,12 +282,17 @@ pub fn prepare_shader_seed(
             artifacts.push(compiler.clone());
             artifacts.extend(inventories.iter().cloned());
             artifacts.extend(dependencies);
-            (SeedMode::Compiled { transferable, compiler, inventories }, artifacts)
+            let artifact_hashes = artifacts.iter().map(|path| file_sha256(path)).collect::<Result<Vec<_>>>()?;
+            (SeedMode::Compiled { transferable, compiler, inventories }, artifact_hashes)
         }
         _ => return Err(contract("Unsupported shader preparation mode")),
     };
-    let artifact_hashes = artifacts.iter().map(|path| file_sha256(path)).collect::<Result<Vec<_>>>()?;
-    let identity = json!({"contract": seed, "recipe": index(&Value::Object(title.clone()), "recipe")?, "artifact_hashes": artifact_hashes});
+    let identity = seed_identity(
+        seed,
+        index(&Value::Object(title.clone()), "recipe")?,
+        &artifact_hashes,
+        cfg!(target_os = "android"),
+    );
     let key = forge_base::hashing::sha256_hex(dumps(&identity, Options::SPACED).as_bytes());
     let directory = resolve(data_root)?.join("shader-seeds").join(&key);
     let pack_path = directory.join("portable.o3ps");
@@ -279,6 +301,7 @@ pub fn prepare_shader_seed(
         let reusable = (|| -> Result<bool> {
             let receipt = load_json_object(&receipt_path)?;
             if py_eq(get(&receipt, "identity"), &identity)
+                && (mode != "portable_pack" || eq_str(get(&receipt, "pack_sha256"), &artifact_hashes[0]))
                 && eq_str(get(&receipt, "pack_sha256"), &file_sha256(&pack_path)?)
             {
                 pack_header(&pack_path, schema)?;
@@ -348,4 +371,28 @@ pub fn prepare_shader_seed(
     drop(stage);
     report("shaders", &format!("Prepared {count} portable shader modules."));
     Ok(Some(pack_path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn android_portable_pack_ignores_only_the_pass_compiler() {
+        let mut seed = json!({"mode": "portable_pack", "compiler": "old", "descriptor_schema_version": 3});
+        let previous = seed.clone();
+        let key = |s: &Value, android| seed_identity(s, &json!("recipe"), &["pack".into()], android);
+        seed["compiler"] = json!("new");
+        assert_eq!(key(&previous, true), key(&seed, true));
+        assert_ne!(key(&previous, false), key(&seed, false));
+        assert_eq!(seed["compiler"], "new");
+        assert_ne!(key(&seed, true), seed_identity(&seed, &json!("other"), &["pack".into()], true));
+        assert_ne!(key(&seed, true), seed_identity(&seed, &json!("recipe"), &["other".into()], true));
+        seed["descriptor_schema_version"] = json!(4);
+        assert_ne!(key(&previous, true), key(&seed, true));
+        for mode in ["source_inventories", "citra_transferable"] {
+            seed["mode"] = json!(mode);
+            assert_eq!(key(&seed, true), key(&seed, false));
+        }
+    }
 }

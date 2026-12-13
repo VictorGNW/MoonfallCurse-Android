@@ -14,6 +14,8 @@ constexpr uint16_t kVertexFormatHighRegister = 0x202U;
 constexpr uint16_t kVertexLoaderBeginRegister = 0x203U;
 constexpr uint16_t kIndexArrayRegister = 0x227U;
 constexpr uint16_t kVertexCountRegister = 0x228U;
+constexpr uint32_t kIndexArrayOffsetMask = 0x0FFFFFFFU;
+constexpr uint32_t kIndexArray16BitFlag = 0x80000000U;
 constexpr uint16_t kUseGeometryShaderRegister = 0x229U;
 constexpr uint16_t kVertexOffsetRegister = 0x22AU;
 constexpr uint16_t kTriangleTopologyRegister = 0x25EU;
@@ -200,23 +202,49 @@ std::optional<size_t> Oot3dPicaTextureMipChainByteSize(
     return total;
 }
 
+bool MatchesOot3dPicaNativeIndexInput(
+    const Oot3dPicaDrawPacket& packet, const Oot3dPicaNativeIndexInput& nativeInput) noexcept {
+    const uint32_t config = packet.Registers[kIndexArrayRegister];
+    const uint8_t indexBytes = (config & kIndexArray16BitFlag) != 0U ? 2U : 1U;
+    return packet.Indexed && nativeInput.IndexCount >= 3U &&
+        nativeInput.IndexCount == packet.Registers[kVertexCountRegister] &&
+        nativeInput.IndexElementBytes == indexBytes &&
+        nativeInput.ByteOffset == (config & kIndexArrayOffsetMask);
+}
+
+bool MatchesOot3dPicaNativeVertexLayout(const Oot3dPicaDrawPacket& packet,
+                                     const Oot3dPicaNativeVertexLayout& layout) noexcept {
+    for (size_t index = 0; index < layout.size(); ++index) {
+        if (layout[index] != packet.Registers[kOot3dPicaNativeVertexLayoutBase + index]) return false;
+    }
+    return true;
+}
+
 bool DecodeOot3dPicaDrawState(const Oot3dPicaDrawPacket& packet,
                               Oot3dPicaDecodedDrawState& state,
                               std::string* error) {
     const auto& registers = packet.Registers;
     Oot3dPicaDecodedDrawState decoded;
     auto& vertex = decoded.VertexInput;
+    const auto& nativeIndex = packet.NativeIndexInput;
+    const bool useNativeIndex = nativeIndex && MatchesOot3dPicaNativeIndexInput(packet, *nativeIndex);
+    const auto& nativeLayout = packet.NativeVertexLayout;
+    const auto* layout = nativeLayout && MatchesOot3dPicaNativeVertexLayout(packet, *nativeLayout)
+        ? nativeLayout.get() : nullptr;
+    const auto geometryRegister = [&](uint16_t reg) {
+        return layout ? (*layout)[reg - kOot3dPicaNativeVertexLayoutBase] : registers[reg];
+    };
     vertex.PhysicalBaseAddress =
-        ((registers[kVertexBaseRegister] >> 1U) & 0x0FFFFFFFU) * 16U;
+        ((geometryRegister(kVertexBaseRegister) >> 1U) & 0x0FFFFFFFU) * 16U;
     vertex.AttributeCount = static_cast<uint8_t>(
-        ((registers[kVertexFormatHighRegister] >> 28U) & 0xFU) + 1U);
+        ((geometryRegister(kVertexFormatHighRegister) >> 28U) & 0xFU) + 1U);
     const uint32_t attributeMask =
-        (registers[kVertexFormatHighRegister] >> 16U) & 0xFFFU;
+        (geometryRegister(kVertexFormatHighRegister) >> 16U) & 0xFFFU;
     for (size_t index = 0; index < vertex.Attributes.size(); ++index) {
         const uint32_t descriptor =
             index < 8U
-                ? registers[kVertexFormatLowRegister] >> (index * 4U)
-                : registers[kVertexFormatHighRegister] >> ((index - 8U) * 4U);
+                ? geometryRegister(kVertexFormatLowRegister) >> (index * 4U)
+                : geometryRegister(kVertexFormatHighRegister) >> ((index - 8U) * 4U);
         auto& attribute = vertex.Attributes[index];
         attribute.Format =
             static_cast<Oot3dPicaVertexFormat>(descriptor & 3U);
@@ -230,23 +258,23 @@ bool DecodeOot3dPicaDrawState(const Oot3dPicaDrawPacket& packet,
         const uint16_t base = static_cast<uint16_t>(
             kVertexLoaderBeginRegister + loaderIndex * 3U);
         auto& loader = vertex.Loaders[loaderIndex];
-        loader.DataOffset = registers[base] & 0x0FFFFFFFU;
+        loader.DataOffset = geometryRegister(base) & 0x0FFFFFFFU;
         if (!AddAddress(vertex.PhysicalBaseAddress, loader.DataOffset,
                         loader.PhysicalAddress)) {
             SetError(error, "PICA vertex loader address overflows");
             return false;
         }
         loader.ByteStride =
-            static_cast<uint8_t>((registers[base + 2U] >> 16U) & 0xFFU);
+            static_cast<uint8_t>((geometryRegister(base + 2U) >> 16U) & 0xFFU);
         loader.ComponentCount =
-            static_cast<uint8_t>((registers[base + 2U] >> 28U) & 0xFU);
+            static_cast<uint8_t>((geometryRegister(base + 2U) >> 28U) & 0xFU);
         if (loader.ComponentCount > loader.Components.size()) {
             SetError(error, "PICA vertex loader component count exceeds hardware limit");
             return false;
         }
         const uint64_t componentMap =
-            static_cast<uint64_t>(registers[base + 1U]) |
-            (static_cast<uint64_t>(registers[base + 2U] & 0xFFFFU) << 32U);
+            static_cast<uint64_t>(geometryRegister(base + 1U)) |
+            (static_cast<uint64_t>(geometryRegister(base + 2U) & 0xFFFFU) << 32U);
         for (size_t component = 0; component < loader.Components.size();
              ++component) {
             loader.Components[component] =
@@ -254,15 +282,16 @@ bool DecodeOot3dPicaDrawState(const Oot3dPicaDrawPacket& packet,
         }
     }
     vertex.Indexed = packet.Indexed;
-    vertex.IndicesAre16Bit =
-        (registers[kIndexArrayRegister] & 0x80000000U) != 0U;
-    if (!AddAddress(vertex.PhysicalBaseAddress,
-                    registers[kIndexArrayRegister] & 0x0FFFFFFFU,
-                    vertex.IndexPhysicalAddress)) {
+    const uint32_t indexConfig = registers[kIndexArrayRegister];
+    vertex.IndicesAre16Bit = useNativeIndex
+        ? nativeIndex->IndexElementBytes == 2U
+        : (indexConfig & kIndexArray16BitFlag) != 0U;
+    const uint32_t indexOffset = useNativeIndex ? nativeIndex->ByteOffset : indexConfig & kIndexArrayOffsetMask;
+    if (!AddAddress(vertex.PhysicalBaseAddress, indexOffset, vertex.IndexPhysicalAddress)) {
         SetError(error, "PICA index buffer address overflows");
         return false;
     }
-    vertex.VertexCount = registers[kVertexCountRegister];
+    vertex.VertexCount = useNativeIndex ? nativeIndex->IndexCount : registers[kVertexCountRegister];
     vertex.VertexOffset = registers[kVertexOffsetRegister];
 
     for (size_t index = 0; index < decoded.Textures.size(); ++index) {
@@ -376,6 +405,10 @@ bool DecodeOot3dPicaDrawState(const Oot3dPicaDrawPacket& packet,
                                 : 0U;
 
     const uint32_t depthColorMask = registers[kDepthColorMaskRegister];
+    if (const auto native = packet.NativeOpaqueDepthColorMask;
+        native && *native == (depthColorMask & 0x1F71U) &&
+        framebuffer.ColorWriteEnabled && framebuffer.DepthStencilWriteEnabled)
+        decoded.NativeOpaqueDepthColorMask = native;
     const bool requestedDepthTest = (depthColorMask & 1U) != 0U;
     const bool requestedDepthWrite = (depthColorMask & (1U << 12U)) != 0U;
     output.Depth.TestEnabled = requestedDepthTest || requestedDepthWrite;

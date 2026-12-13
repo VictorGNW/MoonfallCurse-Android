@@ -299,7 +299,8 @@ bool Oot3dNativePicaSubmissionQueue::SubmitHardwareRegisterWrite(
     return true;
 }
 
-bool Oot3dNativePicaSubmissionQueue::CaptureGeometryResource(
+Oot3dNativePicaSubmissionQueue::GeometrySnapshotCacheEntry*
+Oot3dNativePicaSubmissionQueue::CaptureGeometryResource(
     Oot3dPicaResourceKind kind, uint8_t slot, uint32_t physicalAddress,
     uint32_t firstElement, size_t byteCount,
     Oot3dPicaResourceSnapshot &resource, std::string *error) {
@@ -308,7 +309,7 @@ bool Oot3dNativePicaSubmissionQueue::CaptureGeometryResource(
     SetError(error, kind == Oot3dPicaResourceKind::IndexBuffer
                         ? "PICA index buffer is outside mapped guest memory"
                         : "PICA vertex loader is outside mapped guest memory");
-    return false;
+    return nullptr;
   }
 
   const GeometrySnapshotKey key{kind, slot, physicalAddress, byteCount};
@@ -388,7 +389,7 @@ bool Oot3dNativePicaSubmissionQueue::CaptureGeometryResource(
   resource.SharedBytes = cached->second.Bytes;
   resource.ContentVersion = cached->second.ContentVersion;
   resource.ContentVersionAvailable = true;
-  return true;
+  return &cached->second;
 }
 
 bool Oot3dNativePicaSubmissionQueue::CaptureIndexAndVertexResources(
@@ -407,30 +408,34 @@ bool Oot3dNativePicaSubmissionQueue::CaptureIndexAndVertexResources(
   uint32_t minimumIndex = vertex.VertexOffset;
   uint32_t maximumIndex = 0;
   if (vertex.Indexed) {
-    const size_t indexSize = vertex.IndicesAre16Bit ? 2U : 1U;
+    const uint8_t indexSize = vertex.IndicesAre16Bit ? 2U : 1U;
     if (vertex.VertexCount > std::numeric_limits<size_t>::max() / indexSize) {
       SetError(error, "PICA index buffer size overflows");
       return false;
     }
     Oot3dPicaResourceSnapshot indices;
-    if (!CaptureGeometryResource(
-            Oot3dPicaResourceKind::IndexBuffer, 0U, vertex.IndexPhysicalAddress,
-            0U, static_cast<size_t>(vertex.VertexCount) * indexSize, indices,
-            error)) {
+    auto* indexSnapshot = CaptureGeometryResource(
+        Oot3dPicaResourceKind::IndexBuffer, 0U, vertex.IndexPhysicalAddress,
+        0U, static_cast<size_t>(vertex.VertexCount) * indexSize, indices, error);
+    if (indexSnapshot == nullptr) {
       return false;
     }
-    const auto indexBytes = indices.ResolvedBytes();
-    minimumIndex = std::numeric_limits<uint32_t>::max();
-    maximumIndex = 0U;
-    for (size_t index = 0; index < vertex.VertexCount; ++index) {
-      const uint32_t value =
-          vertex.IndicesAre16Bit
-              ? static_cast<uint32_t>(indexBytes[index * 2U]) |
-                    (static_cast<uint32_t>(indexBytes[index * 2U + 1U]) << 8U)
-              : indexBytes[index];
-      minimumIndex = std::min(minimumIndex, value);
-      maximumIndex = std::max(maximumIndex, value);
+    if (indexSnapshot->IndexElementBytes == indexSize) {
+      if (mRuntimeProfilingEnabled) ++mRuntimeProfile.IndexBoundsCacheHits;
+    } else {
+      const auto indexBytes = indices.ResolvedBytes();
+      indexSnapshot->MinimumIndex = std::numeric_limits<uint32_t>::max();
+      indexSnapshot->MaximumIndex = 0U;
+      for (size_t offset = 0; offset < indexBytes.size(); offset += indexSize) {
+        const uint32_t value = indexBytes[offset] |
+            (indexSize == 2U ? static_cast<uint32_t>(indexBytes[offset + 1U]) << 8U : 0U);
+        indexSnapshot->MinimumIndex = std::min(indexSnapshot->MinimumIndex, value);
+        indexSnapshot->MaximumIndex = std::max(indexSnapshot->MaximumIndex, value);
+      }
+      indexSnapshot->IndexElementBytes = indexSize;
     }
+    minimumIndex = indexSnapshot->MinimumIndex;
+    maximumIndex = indexSnapshot->MaximumIndex;
     submission.Resources.push_back(std::move(indices));
   } else {
     const uint64_t maximum =
@@ -673,8 +678,7 @@ void Oot3dNativePicaSubmissionQueue::RegisterTiledTransferProducer(
     uint32_t outputPhysicalAddress, const Oot3dPicaDisplayTransfer& transfer) {
     // Only an output in tiled (texture) layout can be sampled; the linear
     // output of a scanout transfer never is.
-    const bool outputTiled =
-        ((transfer.Flags & 2U) != 0U) != ((transfer.Flags & 0x20U) != 0U);
+    const bool outputTiled = Fast::Renderer3ds::PicaDisplayTransferOutputIsTiled(transfer.Flags);
     if (transfer.TextureCopyBytes != 0U || !outputTiled || !mGuestWriteRegistrar) {
         return;
     }
@@ -1301,7 +1305,7 @@ bool Oot3dNativePicaSubmissionQueue::SubmitMemoryFill(
             interrupt.has_value() ? mNextCompletionId++ : 0U;
         mPendingMemoryFills.push_back(
             {completionId, mNextSubmissionId, item.Start, item.End,
-             fill.Value, fill.Control, interrupt});
+             fill.Value, fill.Control, interrupt, translated.size() == 2U && item.Index == 0U});
         // No GPU ownership: the host performs every fill on guest memory as
         // well, and that observed write takes the filled bytes back from any
         // producer and uncaptured colour write, so a read sees the fill. A

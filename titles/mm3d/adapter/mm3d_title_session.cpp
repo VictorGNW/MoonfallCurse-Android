@@ -13,6 +13,7 @@
 #include "mm3d_lighting_hook_sites.h"
 #include "mm3d_pica_composition.h"
 #include "mm3d_restoration.h"
+#include "mm3d_touch_player_form.h"
 #include "mm3d_scene_environment.h"
 #include "mm3d_scene_environment_profile.h"
 #include "mm3d_single_screen.h"
@@ -61,8 +62,17 @@ namespace {
 class Mm3dTitleSession final : public TitleSession, public Oot3dPicaCommandListCompositionProvider {
 public:
   const char *GameName() const override { return "Majora's Mask 3D"; }
+  bool UsesZoraTouchArt(oot3d::recomp::a32::MemoryBus& memory) const override {
+    return Mm3dPlayerIsZora(memory);
+  }
   const Fast::WindowIconImage *WindowIcon() const override { return &Mm3dWindowIcon(); }
   Oot3dPicaCommandListCompositionProvider *CompositionProvider() override { return this; }
+  std::span<const Oot3dPicaNativeModelUpload> NativeModelUploads() const override {
+    return mComposition.NativeModelUploads();
+  }
+  std::span<const Oot3dPicaNativeVertexUpload> NativeVertexUploads() const override {
+    return mComposition.NativeVertexUploads();
+  }
   bool TakeCommandListCompositionSpans(uint32_t address,uint32_t bytes,
       std::vector<Oot3dPicaCommandListCompositionSpan>& spans,std::string* error) override {
     if(!mComposition.TakeCommandListCompositionSpans(address,bytes,spans,error))return false;
@@ -506,6 +516,20 @@ public:
 
   nlohmann::json CompositionSummary() const override {
     const auto &stats = mComposition.Stats();
+    nlohmann::json opaquePrimitive = nullptr;
+    if (stats.LastSceneOpaquePrimitive) {
+      const auto& sample = *stats.LastSceneOpaquePrimitive;
+      opaquePrimitive = {
+          {"scene_frame", sample.SceneFrame}, {"model_lifetime", sample.ModelLifetime},
+          {"model", sample.Model}, {"group", sample.Group}, {"record_index", sample.RecordIndex},
+          {"command_begin", sample.CommandBegin}, {"command_end", sample.CommandEnd}};
+      if (sample.NativeIndexInput) {
+        const auto& nativeIndex = *sample.NativeIndexInput;
+        opaquePrimitive["native_index_input"] = {
+            {"byte_offset", nativeIndex.ByteOffset}, {"index_count", nativeIndex.IndexCount},
+            {"index_element_bytes", nativeIndex.IndexElementBytes}};
+      }
+    }
     const auto &photo = mPhotoCamera.Stats();
     const auto &pacing = mFramePacing.Stats();
     auto projections=nlohmann::json::array();
@@ -610,6 +634,13 @@ public:
         {"primitive_entries", stats.PrimitiveEntries},
         {"primitive_spans", stats.PrimitiveSpans},
         {"temporal_primitive_spans", stats.TemporalPrimitiveSpans},
+        {"scene_opaque_primitive_samples", stats.SceneOpaquePrimitiveSamples},
+        {"cmb_layout_entries", stats.CmbLayoutEntries},
+        {"cmb_layouts_captured", stats.CmbLayoutsCaptured},
+        {"cmb_layouts_published", stats.CmbLayoutsPublished},
+        {"cmb_matrices_captured", stats.CmbMatricesCaptured},
+        {"cmb_matrices_published", stats.CmbMatricesPublished},
+        {"last_scene_opaque_primitive", std::move(opaquePrimitive)},
         {"unowned_primitives", stats.UnownedPrimitives},
         {"invalid_primitives", stats.InvalidPrimitives},
         {"temporal_model_spans", stats.TemporalModelSpans},

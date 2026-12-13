@@ -2,6 +2,7 @@
 // and graphics pipelines.
 #ifdef ENABLE_OOT3D_VULKAN
 #include "gfx_vulkan_internal.h"
+#include "fast/renderer3ds/mobile_memory.h"
 #include "fast/extension/pica_attachment_formats.h"
 
 namespace Fast {
@@ -29,6 +30,8 @@ void GfxRenderingAPIVulkan::EnsureFrameUniformCapacity(
     frame.UniformBytesUsed = 0;
     frame.SurfaceLightingUniformOffset.reset();
     frame.BalancedSurfaceUniforms.Reset();
+    frame.RecentVertex.Reset();
+    frame.RecentFragment.Reset();
     // Legacy descriptor keys contain textures, not the implicit uniform buffer.
     // Existing sets stay alive in the frame pool; new draws need fresh bindings.
     frame.TextureDescriptorSets.clear();
@@ -57,14 +60,17 @@ VkDeviceSize GfxRenderingAPIVulkan::EnsureFrameVertexCapacity(VkDeviceSize bytes
     SPDLOG_INFO("OOT3D Vulkan per-frame vertex arena grown {} -> {} bytes (request {})", frame.VertexBuffer.Size,
                 grown, bytes);
     ++mFrameVertexArenaGrowths;
+    mPeakFrameVertexBytes = std::max(mPeakFrameVertexBytes, frame.VertexBytesUsed);
+    frame.VertexQuietFrames = 0;
     frame.RetiredVertexBuffers.push_back(frame.VertexBuffer);
     frame.VertexBuffer = replacement;
     frame.VertexBytesUsed = 0;
+    frame.RecentGeometry.Reset();
     return 0;
 }
 
-VkDeviceSize GfxRenderingAPIVulkan::InitialFrameVertexArenaBytes() {
-    constexpr VkDeviceSize kDefault = 64ull * 1024ull * 1024ull;
+VkDeviceSize GfxRenderingAPIVulkan::InitialFrameVertexArenaBytes() const {
+    const VkDeviceSize kDefault = mMobileUma ? Renderer3ds::kMobileArenaBytes : Renderer3ds::kDefaultArenaBytes;
     // Diagnostic only: a deliberately small arena exercises the growth path.
     if (const char* value = std::getenv("TRIAEVUM_VULKAN_VERTEX_ARENA_KIB"); value != nullptr && *value != '\0') {
         char* end = nullptr;
@@ -77,10 +83,31 @@ VkDeviceSize GfxRenderingAPIVulkan::InitialFrameVertexArenaBytes() {
     return kDefault;
 }
 
+void GfxRenderingAPIVulkan::TrimFrameVertexArena(FrameResources& frame) {
+    if (mMobileUma && Renderer3ds::TrimVertexArena(frame.VertexBuffer.Size, frame.VertexBytesUsed,
+                                                  frame.VertexQuietFrames) &&
+        InitialFrameVertexArenaBytes() == Renderer3ds::kMobileArenaBytes) {
+        // This slot's fence has signalled. Keep the old arena on allocation failure.
+        try {
+            const auto smaller = CreateBuffer(Renderer3ds::kMobileArenaBytes,
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                Renderer3ds::kMappedUpload, true);
+            mArenaReclaimedBytes += frame.VertexBuffer.Size - smaller.Size;
+            DestroyBuffer(frame.VertexBuffer);
+            frame.VertexBuffer = smaller;
+        } catch (const VulkanCallError& failure) {
+            if (failure.Result != VK_ERROR_OUT_OF_DEVICE_MEMORY && failure.Result != VK_ERROR_OUT_OF_HOST_MEMORY &&
+                failure.Result != VK_ERROR_MEMORY_MAP_FAILED && failure.Result != VK_ERROR_TOO_MANY_OBJECTS)
+                throw;
+        }
+    }
+}
+
 void GfxRenderingAPIVulkan::CreateFrameResources() {
     const VkDeviceSize kVertexArenaSize = InitialFrameVertexArenaBytes();
     constexpr VkDeviceSize kUniformArenaSize = 4ull * 1024ull * 1024ull;
     for (auto& frame : mFrameResources) {
+        frame.VertexQuietFrames = 0;
         frame.VertexBuffer =
             CreateBuffer(kVertexArenaSize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
                                                VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
@@ -500,23 +527,28 @@ GfxRenderingAPIVulkan::BufferAllocation GfxRenderingAPIVulkan::CreateBuffer(
     bool persistentlyMapped) {
     BufferAllocation buffer{};
     buffer.Size = size;
-    VkBufferCreateInfo bufferInfo{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
-    bufferInfo.size = size;
-    bufferInfo.usage = usage;
-    bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    CheckVk(vkCreateBuffer(mDevice, &bufferInfo, nullptr, &buffer.Buffer), "vkCreateBuffer");
-    VkMemoryRequirements requirements{};
-    vkGetBufferMemoryRequirements(mDevice, buffer.Buffer, &requirements);
-    VkMemoryAllocateInfo allocationInfo{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
-    allocationInfo.allocationSize = requirements.size;
-    allocationInfo.memoryTypeIndex = FindMemoryType(requirements.memoryTypeBits, properties);
-    CheckVk(vkAllocateMemory(mDevice, &allocationInfo, nullptr, &buffer.Memory),
-            "vkAllocateMemory(buffer)");
-    CheckVk(vkBindBufferMemory(mDevice, buffer.Buffer, buffer.Memory, 0),
-            "vkBindBufferMemory");
-    if (persistentlyMapped) {
-        CheckVk(vkMapMemory(mDevice, buffer.Memory, 0, size, 0, &buffer.Mapped),
-                "vkMapMemory(buffer)");
+    try {
+        VkBufferCreateInfo bufferInfo{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        bufferInfo.size = size;
+        bufferInfo.usage = usage;
+        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        CheckVk(vkCreateBuffer(mDevice, &bufferInfo, nullptr, &buffer.Buffer), "vkCreateBuffer");
+        VkMemoryRequirements requirements{};
+        vkGetBufferMemoryRequirements(mDevice, buffer.Buffer, &requirements);
+        VkMemoryAllocateInfo allocationInfo{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+        allocationInfo.allocationSize = requirements.size;
+        allocationInfo.memoryTypeIndex = FindMemoryType(requirements.memoryTypeBits, properties);
+        CheckVk(vkAllocateMemory(mDevice, &allocationInfo, nullptr, &buffer.Memory),
+                "vkAllocateMemory(buffer)");
+        CheckVk(vkBindBufferMemory(mDevice, buffer.Buffer, buffer.Memory, 0),
+                "vkBindBufferMemory");
+        if (persistentlyMapped) {
+            CheckVk(vkMapMemory(mDevice, buffer.Memory, 0, size, 0, &buffer.Mapped),
+                    "vkMapMemory(buffer)");
+        }
+    } catch (...) {
+        DestroyBuffer(buffer);
+        throw;
     }
     return buffer;
 }
@@ -743,16 +775,23 @@ VkSamplerCreateInfo GfxRenderingAPIVulkan::BuildTextureSamplerInfo(
     samplerInfo.addressModeV = ToVulkanAddressMode(texture.SamplerState.WrapT);
     samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     samplerInfo.mipLodBias = texture.SamplerState.LodBias;
-    const uint32_t highestUploadedMip = texture.UploadedMipLevels > 0
-                                            ? texture.UploadedMipLevels - 1
-                                            : 0;
+    uint32_t highestUploadedMip = texture.UploadedMipLevels > 0 ? texture.UploadedMipLevels - 1 : 0;
+    if (mTextureMipLimit > 0U) {
+        const uint32_t firstMip = std::min(texture.SamplerState.MinMipLevel, highestUploadedMip);
+        highestUploadedMip = std::min(highestUploadedMip, firstMip + mTextureMipLimit - 1U);
+    }
     samplerInfo.minLod = static_cast<float>(
         std::min(texture.SamplerState.MinMipLevel, highestUploadedMip));
     samplerInfo.maxLod = static_cast<float>(
         std::min(texture.SamplerState.MaxMipLevel, highestUploadedMip));
     // Graphics.Textures.Anisotropy, for linearly minified textures only:
     // a texture the title samples nearest keeps its sharp texels.
-    if (mTextureAnisotropy > 1.0F && samplerInfo.minFilter == VK_FILTER_LINEAR) {
+    const bool eligible = samplerInfo.minFilter == VK_FILTER_LINEAR
+#if defined(__ANDROID__)
+        && texture.EnhancedFiltering
+#endif
+        ;
+    if (eligible && mTextureAnisotropy > 1.0F) {
         samplerInfo.anisotropyEnable = VK_TRUE;
         samplerInfo.maxAnisotropy = mTextureAnisotropy;
     }

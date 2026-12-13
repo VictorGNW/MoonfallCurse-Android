@@ -158,8 +158,99 @@ std::vector<Case> Cases() {
 
 
 #include "canonical_tev.h"
+#include "../../oot3d/native_pica_frontend/oot3d_native_pica_complex_material.h"
+#include "fast/renderer3ds/pica_direct_material.h"
 
-std::vector<Color> RunGpu(const std::vector<Case>& tests, const std::vector<Color>* canonicalExpected = nullptr) {
+// Generate the production material expressions with deterministic sampled
+// colors. Test both row-independent arithmetic and eight-bit intermediate
+// rounding against the existing TEV evaluator on the same GPU.
+std::string DirectMaterials(std::vector<Case>& tests) {
+    using namespace Oot3dNativeGame::TevExpressions;
+    std::ostringstream s;
+    s << ByteRoundHelpers << R"(
+vec4 canonical(uint index, PicaTevInputs inputs) {
+    precise vec4 rounded_primary_color=vec4(byteround3(inputs.primary.rgb),byteround1(inputs.primary.a));
+    vec4 combiner_output=vec4(0);
+    switch(index % 64u) {
+)";
+    constexpr unsigned bases[]{0xc0, 0xc8, 0xd0, 0xd8, 0xf0, 0xf8};
+    constexpr unsigned selectors[]{0, 3, 4, 5, 14};
+    constexpr unsigned ops[]{1, 2, 3, 4, 5, 8, 9};
+    for (size_t i = 0; i < 64; ++i) {
+        std::array<uint32_t, 0x300> regs{};
+        for (unsigned stage = 0; stage < 6; ++stage) {
+            const auto base = bases[stage];
+            const unsigned a = stage ? 15 : selectors[i % 5];
+            const unsigned b = selectors[(stage + i / 5) % 5];
+            const unsigned c = selectors[(2 * stage + i) % 5];
+            regs[base] = (a | (b << 4) | (c << 8)) * 0x10001U;
+            regs[base + 2] = (stage > i % 6 ? 0 : ops[(i + stage) % 7]) * 0x10001U;
+        }
+        Require(DecodePicaTevProgram(regs, tests[i].Program) == PicaTevDecodeError::None, "bad test program");
+        const auto material = PicaDirectMaterial::Decode(regs, 7);
+        Require(material.Count == i % 6 + 1, "direct stage count");
+        s << "case " << i << "u: {\n" << material.Emit([](unsigned selector, unsigned stage) -> std::string {
+            if (selector == 0) return "rounded_primary_color";
+            if (selector == 14) return "inputs.constants[" + std::to_string(stage) + "]";
+            if (selector == 15) return "combiner_output";
+            return "inputs.textures[" + std::to_string(selector - 3) + "]";
+        }) << "break;}\n";
+    }
+    for (size_t i = 64; i < tests.size(); ++i) tests[i].Program = tests[i % 64].Program;
+    s << "}\nreturn combiner_output;}\n";
+    return s.str();
+}
+
+std::string ComplexMaterials(std::vector<Case>& tests) {
+    using namespace Oot3dNativeGame;
+    std::ostringstream s;
+    s << TevExpressions::ByteRoundHelpers << R"(
+vec4 canonical(uint index, PicaTevInputs inputs) {
+    precise vec4 rounded_primary_color=vec4(byteround3(inputs.primary.rgb),byteround1(inputs.primary.a));
+    vec4 next_combiner_buffer=inputs.buffer_color, combiner_output=vec4(0);
+    switch(index % 64u) {
+)";
+    for (unsigned i = 0; i < 64; ++i) {
+        auto& p = tests[i].Program;
+        // Input 3 models the procedural sampler result, including when
+        // both lanes reference it or stage-zero PREVIOUS aliases it.
+        if (i < 16) {
+            for (auto& w : p.Stages) w = {0x000f000f, 0, 0, 0};
+            p.Control[0] = ((i & 3U) << 8) | ((i >> 2) << 12);
+            p.Stages[0] = {0x0e1f032f, 0, 0x00010001, 0};
+            p.Stages[1] = {0x004d005d, 0x21002, 0x00040008, 0x10002};
+            p.Stages[2] = {0x00df00fd, 0x42013, 0x00050009, 0x20001};
+            p.Stages[3] = {0x00fd00df, 0, 0x00020004, 0};
+        } else if (i < 24) {
+            p.Stages[5] = {0x00310032, 0, 7, (i & 3U) | (((i + 1U) & 3U) << 16)};
+        } else if (i < 28) {
+            for (auto& w : p.Stages) w = {0x000f000f, 0, 0, 0};
+            p.Stages[0] = {0x063f064f, 0, 0x00010001, 0};
+            p.Stages[1] = {0x006f006f, 0, 0x00020001, (i & 3U) << 16};
+        } else if (i < 30) {
+            for (auto& w : p.Stages) w = {0x000f000f, 0, 0, 0};
+            p.Stages[0] = p.Stages[1] = {i == 28 ? 0x00320032u : 0x003e003eu, 0, 0x00010001, 0};
+        }
+        const auto m = ComplexMaterial::Build(p);
+        if (i == 28) Require(m.Output[0] == 0 && m.Output[1] == 1, "identical expressions not shared");
+        if (i == 29) Require(m.Output[0] == 2 && m.Output[1] == 3, "stage constants aliased");
+        bool supported = true;
+        s << "case " << i << "u: {\n" << m.Emit([](unsigned selector, unsigned stage) -> std::string {
+            if (selector == 0) return "rounded_primary_color";
+            if (selector == 1) return "inputs.primary_fragment";
+            if (selector == 2) return "inputs.secondary_fragment";
+            if (selector == 14) return "inputs.constants[" + std::to_string(stage) + "]";
+            return "inputs.textures[" + std::to_string(selector - 3) + "]";
+        }, supported) << "break;}\n";
+        Require(supported, "complex expression rejected");
+    }
+    for (size_t i = 64; i < tests.size(); ++i) tests[i].Program = tests[i % 64].Program;
+    s << "}\nreturn combiner_output;}\n";
+    return s.str();
+}
+
+std::vector<Color> RunGpu(const std::vector<Case>& tests, const std::vector<Color>* canonicalExpected = nullptr,
+                          const std::string& direct = {}) {
     Gpu gpu;
     const auto device = gpu.Device;
     constexpr uint32_t width = 256, height = 16;
@@ -198,7 +289,7 @@ std::vector<Color> RunGpu(const std::vector<Case>& tests, const std::vector<Colo
     VkFramebuffer framebuffer{}; Check(vkCreateFramebuffer(device, &fi, nullptr, &framebuffer));
     auto vs = gpu.Shader("#version 450\nvoid main(){vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}", shaderc_vertex_shader);
     auto fs = gpu.Shader(std::string("#version 450\n") + std::string(PicaTevProgramGlsl()) +
-        (canonicalExpected ? CanonicalTev(tests) : std::string()) + R"(
+        (!direct.empty() ? direct : canonicalExpected ? CanonicalTev(tests) : std::string()) + R"(
 struct TestCase { PicaTevProgram program; PicaTevInputs inputs; };
 layout(set=0,binding=0,std430) readonly buffer Cases { TestCase tests[]; };
 layout(location=0) out vec4 color;
@@ -270,9 +361,22 @@ layout(location=0) out vec4 color;
     return result;
 }
 
-int main() {
+int main(int argc, char** argv) {
     try {
         auto tests = Cases();
+        if (argc == 2 && std::string_view(argv[1]) == "--direct-materials") {
+            const auto source = DirectMaterials(tests);
+            const auto dynamic = RunGpu(tests);
+            RunGpu(tests, &dynamic, source);
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--complex-materials") {
+            const auto source = ComplexMaterials(tests);
+            const auto dynamic = RunGpu(tests);
+            const auto canonical = RunGpu(tests, &dynamic);
+            RunGpu(tests, &canonical, source);
+            return 0;
+        }
         RunGpu(tests);
         for (size_t i = 64; i < tests.size(); ++i) tests[i].Program = tests[i % 64].Program;
         const auto dynamic = RunGpu(tests);

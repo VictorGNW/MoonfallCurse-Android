@@ -15,7 +15,7 @@ struct PresentationPacingPolicy {
 
 [[nodiscard]] constexpr PresentationPacingPolicy
 ResolvePresentationPacingPolicy(FrameRateMode mode) {
-    switch (mode) {
+    switch (PlatformFrameRateMode(mode)) {
         case FrameRateMode::Original30:
             return {30U, true,
                     {NativeVisualInterpolationMode::Disabled, 30U, 30U, 1U,

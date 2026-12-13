@@ -1,0 +1,59 @@
+# Base móvel Android · guia de testes e forks
+
+## Escolha da revisão
+
+A branch `feature/hnr-sgsr-bcn-edge60` reúne as otimizações gerais do renderizador Android. O código testado é [b6901a47](https://github.com/VictorGNW/MoonfallCurse-Android/commit/b6901a47af680636ddc514aeedca09de82e3633c). A atualização documental posterior preserva o código desse APK. O número de versão Android pode se repetir entre builds. Registre também o SHA do código.
+
+| Área | Alteração | Limite |
+|---|---|---|
+| [Renderizador híbrido](HNR.md) | Materiais diretos para listas opacas e transparentes com origem validada. Reuso de associações de geometria e descritores. | A ordem dos desenhos é preservada. Combinações incompatíveis mantêm o caminho geral. |
+| [Memória UMA](../optimization/MOBILE_UMA.md) | Reuso de uploads dentro do quadro e blocos de uniformes menores para programas elegíveis. | A seleção depende das propriedades de memória do dispositivo. |
+| Texturas | Expansão integral em blocos, conversão NEON e divisão de texturas grandes em faixas. | A divisão requer capacidade disponível na fila. O caminho serial continua disponível. |
+| [SGSR e FXAA](../optimization/GSR_EDGEDIR.md) | Variantes separadas para ampliação com e sem FXAA. | A composição depende da identificação do limite entre cena e interface. |
+| [Preparação de pipelines](HNR.md) | Até 24 receitas lentas em ordem de custo. O carregamento compartilha fragmentos validados. | Um primeiro encontro com um shader novo ainda pode causar pausa. |
+
+## Como partir desta base
+
+Se o fork contém apenas a branch principal, execute estes comandos na raiz do clone do seu fork, com a árvore de trabalho limpa. Eles criam uma branch local de testes a partir da linha móvel.
+
+```sh
+git fetch https://github.com/VictorGNW/MoonfallCurse-Android.git refs/heads/feature/hnr-sgsr-bcn-edge60
+git switch -c testes-mobile FETCH_HEAD
+git rev-parse HEAD
+```
+
+Consulte a [receita de compilação](../../ports/android/MM3D.md) e o [guia de assinatura](../TRIAEVUM_ANDROID_RELEASE.md). Mantenha as chaves, os dados extraídos do jogo e os saves fora do Git. Para facilitar a comparação entre dispositivos, separe mudanças específicas de driver das otimizações gerais.
+
+## Testes reproduzíveis
+
+No Linux, use Bash, Python 3 e um compilador C++20. Instale os cabeçalhos Vulkan do Linux e defina `ANDROID_NDK_HOME` para os shaders. Se os cabeçalhos Vulkan estiverem fora do caminho padrão do compilador, defina `VULKAN_INCLUDE` com o diretório que contém `vulkan/vulkan.h` do host. Execute na raiz do repositório.
+
+```sh
+bash scripts/hnr/check-host.sh
+bash scripts/hnr/check-gpu.sh
+bash scripts/hnr/check-uma.sh
+bash scripts/hnr/check-mobile.sh
+```
+
+O teste de GPU acima verifica contratos no host. Para testar a decodificação ARM64 em um aparelho autorizado com ADB, selecione o dispositivo em `ANDROID_SERIAL` e execute `bash scripts/hnr/check-uma.sh --android`. Esses testes não iniciam uma partida.
+
+## Comparação de desempenho
+
+1. Registre aparelho, GPU, driver, SHA, resolução, preset, interpolação e temperatura inicial. Use o mesmo save, percurso e duração.
+2. Compare a primeira visita e a repetição com cache aquecido separadamente. Inclua cenas com transparências, sombras, vegetação e transições de interface.
+3. Salve o log de cada sessão antes de abrir a próxima. Execute os comandos abaixo com nomes de saída distintos para cada revisão.
+
+```sh
+adb pull /sdcard/Android/data/org.triaevum.moonfallcurse/files/data/logs/native-stderr.log sessao.log
+python3 scripts/hnr/frame_report.py sessao.log
+```
+
+Compare P50, P95 e P99 da GPU e confira as pausas de criação de pipelines. Os percentis apresentados são medianas de janelas de 240 quadros. Os passes têm amostragens distintas e seus tempos não devem ser somados. Confira também a imagem e a estabilidade térmica. Compartilhe o resumo após remover identificadores pessoais.
+
+## Evidência disponível em 13/12/2026
+
+No Edge 60 com Mali-G615 MC2, a revisão **d9b4fff7** registrou 9.360 quadros em 39 janelas. O quadro na GPU teve P50 de 25,628 ms, P95 de 30,601 ms e P99 de 33,833 ms pelo método acima. O log registrou 28 eventos de criação lenta de pipelines, com pico de 859,1 ms. A sessão teve 1.167.534 desenhos no caminho de materiais das listas de cena. O contador de mipmaps divididos ficou em zero.
+
+Na revisão **b6901a47**, passaram a compilação ARM64, os testes de host da ponte Vulkan, a validação SPIR-V das variantes de composição e os testes de cache e de persistência do histórico. A instalação por ADB foi verificada pelo hash do APK. O save verificado manteve o mesmo conteúdo.
+
+A [primeira medição de b6901a47](../PROGRESSO.md) abrange 7.440 quadros. A mediana dos P50 de GPU por janela foi de 21,778 ms. No quadro 6.264, a espera pela criação do pipeline passou de um segundo. Ainda faltam uma comparação controlada entre revisões, testes prolongados e validação física em Adreno e Xclipse. Não há ganho de FPS confirmado para essa revisão.

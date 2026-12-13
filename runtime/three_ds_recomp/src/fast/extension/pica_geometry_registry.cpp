@@ -1,6 +1,7 @@
 #include "fast/extension/pica_geometry_registry.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <limits>
 #include <unordered_map>
@@ -61,9 +62,70 @@ uint64_t StructuralSignature(const PicaGeometryRequest& request) {
     return hash == 0U ? 1U : hash;
 }
 
+// A layout describes conversion only. It does not depend on guest pointers,
+// vertex contents, index values, counts or geometry lifetime. Retaining the
+// immutable result also lets shadow, scene and seam consumers share it.
+struct LayoutCache {
+    struct Entry {
+        std::vector<PicaNriSourceVertexBinding> Bindings;
+        std::vector<PicaNriSourceVertexAttribute> Attributes;
+        std::shared_ptr<const PicaNriVertexInputLayout> Layout;
+
+        bool Matches(const PicaGeometryRequest& request) const {
+            if (!Layout || Bindings.size() != request.VertexStreams.size() ||
+                Attributes.size() != request.VertexAttributes.size()) return false;
+            for (size_t i = 0; i < Bindings.size(); ++i) {
+                const auto& a = Bindings[i];
+                const auto& b = request.VertexStreams[i].Binding;
+                if (a.Binding != b.Binding || a.ByteStride != b.ByteStride || a.PerInstance != b.PerInstance)
+                    return false;
+            }
+            for (size_t i = 0; i < Attributes.size(); ++i) {
+                const auto& a = Attributes[i];
+                const auto& b = request.VertexAttributes[i];
+                if (a.Location != b.Location || a.Binding != b.Binding || a.Scalar != b.Scalar ||
+                    a.ComponentCount != b.ComponentCount || a.ByteOffset != b.ByteOffset) return false;
+            }
+            return true;
+        }
+    };
+    std::array<Entry, 8> Entries;
+    size_t Next = 0;
+
+    std::shared_ptr<const PicaNriVertexInputLayout> Resolve(
+        const PicaGeometryRequest& request, PicaGeometryRegistryStats& stats) {
+        for (const auto& e : Entries) {
+            if (e.Matches(request)) {
+                ++stats.LayoutHits;
+                return e.Layout;
+            }
+        }
+        ++stats.LayoutMisses;
+        auto& e = Entries[Next];
+        Next = (Next + 1) % Entries.size();
+        e.Layout.reset();
+        e.Bindings.clear();
+        e.Bindings.reserve(request.VertexStreams.size());
+        for (const auto& stream : request.VertexStreams) e.Bindings.push_back(stream.Binding);
+        e.Attributes.assign(request.VertexAttributes.begin(), request.VertexAttributes.end());
+        e.Layout = std::make_shared<const PicaNriVertexInputLayout>(
+            BuildPicaNriVertexInputLayout(e.Bindings, e.Attributes));
+        return e.Layout;
+    }
+};
+
 bool BuildPreparedGeometry(const PicaGeometryRequest& request, uint64_t structuralSignature,
-                           PicaPreparedGeometry& prepared) {
-    prepared = {};
+                           PicaPreparedGeometry& prepared, LayoutCache& layouts, PicaGeometryRegistryStats& stats) {
+    // Keep ordinary transient allocations between draws. Do not pin
+    // unusually large transient payloads for the rest of the session.
+    if (prepared.Payload.capacity() > (4u << 20)) prepared.Payload = std::vector<uint8_t>{};
+    prepared.Payload.clear();
+    prepared.SourceBindings.clear();
+    prepared.PackedBindings.clear();
+    prepared.PackedError.clear();
+    prepared.PackedValid = false;
+    prepared.Layout.reset();
+    prepared.IndexOffset = 0;
     prepared.Identity = request.Identity;
     prepared.ContentVersion = request.ContentVersion;
     prepared.StructuralSignature = structuralSignature;
@@ -84,17 +146,46 @@ bool BuildPreparedGeometry(const PicaGeometryRequest& request, uint64_t structur
     }
 
     if (request.BuildPackedStreams) {
-        std::vector<PicaNriPackedVertexStream> packedStreams;
-        prepared.PackedValid = BuildPicaNriPackedVertexStreams(request.VertexStreams, request.VertexAttributes,
-                                                               packedStreams, &prepared.PackedError);
-        if (prepared.PackedValid) {
-            prepared.PackedBindings.reserve(packedStreams.size());
-            for (const auto& stream : packedStreams) {
-                uint64_t offset = 0;
-                if (!AppendPayload(prepared.Payload, stream.Bytes, 16U, offset)) {
-                    return false;
+        const size_t originalBytes = prepared.Payload.size();
+        prepared.Layout = layouts.Resolve(request, stats);
+        const auto& layout = *prepared.Layout;
+        prepared.PackedValid = layout.Valid() && !layout.Bindings.empty();
+        if (!prepared.PackedValid) {
+            prepared.PackedError = layout.Valid() ? "PICA vertex streams and attributes are required" : layout.Error;
+        } else {
+            // Layout builder emits binding groups in source order, with
+            // attributes sorted by location. Unreferenced streams have no group.
+            size_t next = 0;
+            auto remaining = std::span(layout.Attributes);
+            prepared.PackedBindings.reserve(layout.Bindings.size());
+            for (size_t i = 0; i < request.VertexStreams.size() && next < layout.Bindings.size(); ++i) {
+                const auto& src = request.VertexStreams[i];
+                const auto& out = layout.Bindings[next];
+                if (src.Binding.Binding != out.Binding) continue;
+                ++next;
+                const size_t count = out.ByteStride / (4U * sizeof(float));
+                const auto group = remaining.first(count);
+                remaining = remaining.subspan(count);
+                const bool identical = src.Binding.ByteStride == out.ByteStride &&
+                    src.Bytes.size() % out.ByteStride == 0 &&
+                    std::all_of(group.begin(), group.end(), [](const auto& attr) {
+                        return attr.SourceScalar == PicaNriVertexScalar::Float &&
+                               attr.SourceComponentCount == 4 && attr.SourceByteOffset == attr.ByteOffset;
+                    });
+                if (identical) {
+                    prepared.PackedBindings.push_back(prepared.SourceBindings[i]);
+                    continue;
                 }
-                prepared.PackedBindings.push_back({ stream.Binding, offset, stream.Bytes.size(), stream.ByteStride });
+                uint64_t offset = 0;
+                if (!AlignPayload(prepared.Payload, 16U, offset)) return false;
+                if (!AppendPackedPicaNriVertexBinding(src.Binding, group, out.ByteStride, src.Bytes,
+                                                      prepared.Payload, &prepared.PackedError)) {
+                    prepared.PackedValid = false;
+                    prepared.Payload.resize(originalBytes);
+                    prepared.PackedBindings.clear();
+                    break;
+                }
+                prepared.PackedBindings.push_back({out.Binding, offset, prepared.Payload.size() - offset, out.ByteStride});
             }
         }
     }
@@ -143,6 +234,7 @@ struct PicaGeometryRegistry::Impl {
     size_t Capacity = 1U;
     std::unordered_map<uint64_t, PicaPreparedGeometry> Entries;
     PicaPreparedGeometry Transient;
+    LayoutCache Layouts;
     std::vector<uint64_t> EvictedIdentities;
     PicaGeometryRegistryStats Statistics;
 };
@@ -157,7 +249,7 @@ PicaGeometryResolveResult PicaGeometryRegistry::Resolve(const PicaGeometryReques
     const bool cacheable = request.IdentityAvailable && request.Identity != 0U && request.ContentVersion != 0U;
     if (!cacheable) {
         ++mImpl->Statistics.DynamicBuilds;
-        if (!BuildPreparedGeometry(request, structuralSignature, mImpl->Transient)) {
+        if (!BuildPreparedGeometry(request, structuralSignature, mImpl->Transient, mImpl->Layouts, mImpl->Statistics)) {
             return {};
         }
         if (request.BuildPackedStreams && !mImpl->Transient.PackedValid) {
@@ -176,7 +268,7 @@ PicaGeometryResolveResult PicaGeometryRegistry::Resolve(const PicaGeometryReques
     }
 
     PicaPreparedGeometry prepared;
-    if (!BuildPreparedGeometry(request, structuralSignature, prepared)) {
+    if (!BuildPreparedGeometry(request, structuralSignature, prepared, mImpl->Layouts, mImpl->Statistics)) {
         return {};
     }
     if (request.BuildPackedStreams && !prepared.PackedValid) {
@@ -219,6 +311,7 @@ PicaGeometryRegistryStats PicaGeometryRegistry::Stats() const {
 void PicaGeometryRegistry::Clear() {
     mImpl->Entries.clear();
     mImpl->Transient = {};
+    mImpl->Layouts = {};
     mImpl->EvictedIdentities.clear();
     mImpl->Statistics = {};
 }

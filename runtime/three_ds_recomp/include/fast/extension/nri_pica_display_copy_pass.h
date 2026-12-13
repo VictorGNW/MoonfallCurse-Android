@@ -26,6 +26,17 @@ struct NriPicaDisplayCopyDesc {
     // Commit a fully composed scene before native UI. Exact transfer copy,
     // restoring the destination's attachment layout without storage usage.
     bool DestinationColorAttachment = false;
+    // The caller knows the underlying source has transfer-source usage.
+    // Snapshots sampled as textures do not all have that usage.
+    bool AllowExactTransfer = false;
+
+    [[nodiscard]] bool UsesExactTransfer() const noexcept {
+        return DestinationColorAttachment ||
+            (AllowExactTransfer && Format == VK_FORMAT_R8G8B8A8_UNORM &&
+             Plan.SourceWidth == Plan.DestinationWidth &&
+             Plan.SourceHeight == Plan.DestinationHeight &&
+             Plan.HorizontalSamples == 1U && Plan.VerticalSamples == 1U);
+    }
 };
 
 [[nodiscard]] inline bool ValidateNriPicaDisplayCopyDesc(
@@ -50,7 +61,12 @@ struct NriPicaDisplayCopyDesc {
 // maps through the region's native translation onto a fractional position inside
 // the capture, so internal-or-higher density is kept per axis even for
 // anisotropic or non-integral source scales.
+// A split is a sequence of adjacent, disjoint writes to one destination.
+// Only the first transitions from undefined, only the last makes it readable.
+enum class CopyRegionPhase { Standalone, FirstStrip, LastStrip, MiddleStrip };
+
 struct NriPicaDisplayCopyRegionDesc {
+    CopyRegionPhase Phase = CopyRegionPhase::Standalone;
     uint32_t FrameIndex = 0;
     uint64_t FrameId = 0;
     VkImage SourceImage = VK_NULL_HANDLE;

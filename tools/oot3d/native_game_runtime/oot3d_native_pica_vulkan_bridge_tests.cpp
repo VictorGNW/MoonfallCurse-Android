@@ -41,6 +41,18 @@ class RecordingBackend final : public Oot3d::Renderer::PicaRenderBackend {
         return true;
     }
 
+    size_t Hints = 0;
+    void PrefetchPicaFragment(Fast::Renderer3ds::PicaShaderSourceIdentity, std::string_view, uint64_t) override {
+        ++Hints;
+    }
+    bool FailWorld = false;
+    unsigned NativeWorldDraws = 0;
+    bool SubmitOpaqueWorld(const Oot3d::Renderer::PicaDrawView& draw, std::string* error) override {
+        ++NativeWorldDraws;
+        if (FailWorld) return false;
+        return SubmitPicaDraw(draw, error);
+    }
+
     bool SubmitPicaDraw(
         const Oot3d::Renderer::PicaDrawView& draw,
         std::string*) override {
@@ -59,20 +71,20 @@ class RecordingBackend final : public Oot3d::Renderer::PicaRenderBackend {
                                         draw.FragmentUniformBytes.end());
         DrawVertexBytes.assign(draw.VertexBindings[0].Bytes.begin(),
                                draw.VertexBindings[0].Bytes.end());
-        DrawTextureBytes.assign(draw.Textures[0].NativeBytes.begin(),
-                                draw.Textures[0].NativeBytes.end());
-        DrawTextureMipLinear = draw.Textures[0].MipLinear;
-        DrawTextureLodBiasRaw = draw.Textures[0].LodBiasRaw;
-        DrawTextureMinMip = draw.Textures[0].MinMipLevel;
-        DrawTextureMaxMip = draw.Textures[0].MaxMipLevel;
-        DrawTextureContentHash = draw.Textures[0].NativeContentHash;
+        const auto texture = draw.Textures.empty()
+            ? Oot3d::Renderer::PicaTextureView{} : draw.Textures.front();
+        DrawTextureBytes.assign(texture.NativeBytes.begin(), texture.NativeBytes.end());
+        DrawTextureMipLinear = texture.MipLinear;
+        DrawTextureLodBiasRaw = texture.LodBiasRaw;
+        DrawTextureMinMip = texture.MinMipLevel;
+        DrawTextureMaxMip = texture.MaxMipLevel;
+        DrawTextureContentHash = texture.NativeContentHash;
         DrawTextureBaseLevelContentHash =
-            draw.Textures[0].NativeBaseLevelContentHash;
+            texture.NativeBaseLevelContentHash;
         DrawTextureBaseLevelContentHashAvailable =
-            draw.Textures[0].NativeBaseLevelContentHashAvailable;
+            texture.NativeBaseLevelContentHashAvailable;
         DrawTextureCopyReferences.assign(
-            draw.Textures[0].CopyReferences.begin(),
-            draw.Textures[0].CopyReferences.end());
+            texture.CopyReferences.begin(), texture.CopyReferences.end());
         DrawAlphaTestEnabled = draw.AlphaTestEnabled;
         DrawAlphaCompare = draw.AlphaCompare;
         DrawAlphaReference = draw.AlphaReference;
@@ -633,6 +645,7 @@ int main() {
                 });
                 hudScheduler.BeginPresentation(1U);
                 backend.Operations.clear();
+                backend.Hints = 0;
                 Require(hudScheduler.Execute(backend, hudSample, 7U, kind, false, &error), error);
                 const bool omitted =
                     !visible && classifier != 2U && kind == Oot3dNativeGame::Oot3dPicaPresentationExecutionKind::CurrentFrame;
@@ -642,6 +655,7 @@ int main() {
                     : std::vector<std::string>{"composition:1:2", "fill:406847488", "draw:31",
                                                "transfer:40", "draw:32", "transfer:41"};
                 Require(backend.Operations == expected &&
+                            backend.Hints == (omitted ? 1U : 2U) &&
                             hudScheduler.Stats().OmittedHudDraws == (omitted ? 1U : 0U) &&
                             hudScheduler.Stats().ExecutedDraws == (omitted ? 1U : 2U),
                         "HUD-off presentation did not leave out exactly the native HUD draw");
@@ -932,6 +946,17 @@ int main() {
         Require(recording.Operations == std::vector<std::string>{
                     "composition:1:1", "draw:32", "transfer:41", "present:41"},
                 "diagnostics changed the opaque draw sequence");
+        Require(recording.NativeWorldDraws == 1, "opaque draw missed native route");
+        recording.Operations.clear();
+        recording.FailWorld = true;
+        Require(!SubmitOot3dPicaVulkanDrawPlan(recording, opaque, &error, 7) &&
+                recording.NativeWorldDraws == 2 && recording.Operations.empty(),
+                "failed native submission was replayed");
+        merger.Depth.WriteEnabled = false;
+        Require(SubmitOot3dPicaVulkanDrawPlan(recording, opaque, &error, 7) &&
+                recording.NativeWorldDraws == 2 &&
+                recording.Operations == std::vector<std::string>{"draw:32"},
+                "non-depth-writing draw missed compatibility route");
     }
     std::cout << "oot3d_native_pica_vulkan_bridge_tests: ok\n";
     return 0;

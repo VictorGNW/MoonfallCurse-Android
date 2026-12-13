@@ -29,6 +29,34 @@ void GfxRenderingAPIVulkan::EnsureNativePicaVulkanShaderModules(
     ++mNativePicaVulkanShaderPairCreations;
 }
 
+void GfxRenderingAPIVulkan::PrefetchPicaFragment(
+    Renderer3ds::PicaShaderSourceIdentity id, std::string_view source, uint64_t fragmentKey) {
+    // Complete mode has no always-available graphics pipeline to link. Use
+    // its existing workers for the exact specialized fragment instead.
+    static const bool enabled = [] {
+        const char* setting = std::getenv("TRIAEVUM_FRAGMENT_LOOKAHEAD");
+#ifdef __ANDROID__
+        return !setting || std::string_view(setting) != "0";
+#else
+        return setting && std::string_view(setting) == "1";
+#endif
+    }();
+    if (!enabled || !mFrameActive || !mPreparationQueue || mPicaAotShaderStrict ||
+        mNativePicaPreparationMode != NativePicaPreparationMode::Complete ||
+        !mFramePicaAttachmentRequirements.NativeColorOnly() ||
+        !mNriPicaPipelineBridge.OwnedDrawsEnabled()) return;
+    mFragmentLookahead.Offer(id, source, [&] {
+        auto job = std::make_shared<NativePicaProgramPreparation>();
+        job->Nri = true;
+        job->Stem = "native_lookahead_" + std::to_string(fragmentKey);
+        job->FragmentSource.assign(source);
+        job->Task = mPreparationQueue->Submit([this, job] { PrepareNativePicaProgram(*job); });
+        ++mNativePicaPreparationCounters.ProgramTasks;
+        ++mNativePicaPreparationCounters.LookaheadStarted;
+        return job;
+    });
+}
+
 void GfxRenderingAPIVulkan::PrepareNativePicaProgram(NativePicaProgramPreparation& preparation) {
     // Owned inputs only; the render thread adopts the results.
     try {
@@ -344,16 +372,15 @@ Renderer3ds::PicaDevicePipelineRecord& GfxRenderingAPIVulkan::GetOrCreateNativeP
                                             &properties);
         if ((properties.bufferFeatures &
              VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) == 0) {
-            // The NRI path repacks such attributes into four floats (mobile
-            // GPUs lack three-byte formats); only the legacy pipeline needs them.
+            // Some Android drivers need these attributes packed into four floats.
+            // The Vulkan pipeline can use the same packed input as NRI.
             nativeVertexFormatsSupported = false;
         }
         attributes.push_back({attribute.Location, attribute.Binding, format,
                               attribute.ByteOffset});
     }
-    if (!nativeVertexFormatsSupported)
-        throw std::runtime_error("native PICA vertex format is not supported by this GPU and the "
-                                 "NRI pipeline is unavailable");
+    const auto& vulkanBindings = nativeVertexFormatsSupported ? bindings : nriBindings;
+    const auto& vulkanAttributes = nativeVertexFormatsSupported ? attributes : nriAttributes;
     EnsureNativePicaVulkanShaderModules(draw, shader);
     const VkPipelineShaderStageCreateInfo stages[] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
@@ -364,11 +391,11 @@ Renderer3ds::PicaDevicePipelineRecord& GfxRenderingAPIVulkan::GetOrCreateNativeP
     VkPipelineVertexInputStateCreateInfo vertexInput{
         VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     vertexInput.vertexBindingDescriptionCount =
-        static_cast<uint32_t>(bindings.size());
-    vertexInput.pVertexBindingDescriptions = bindings.data();
+        static_cast<uint32_t>(vulkanBindings.size());
+    vertexInput.pVertexBindingDescriptions = vulkanBindings.data();
     vertexInput.vertexAttributeDescriptionCount =
-        static_cast<uint32_t>(attributes.size());
-    vertexInput.pVertexAttributeDescriptions = attributes.data();
+        static_cast<uint32_t>(vulkanAttributes.size());
+    vertexInput.pVertexAttributeDescriptions = vulkanAttributes.data();
     VkPipelineInputAssemblyStateCreateInfo inputAssembly{
         VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     inputAssembly.topology = ToNativeVkTopology(draw.Topology);
@@ -414,6 +441,8 @@ Renderer3ds::PicaDevicePipelineRecord& GfxRenderingAPIVulkan::GetOrCreateNativeP
     dynamic.pDynamicStates = dynamicStates;
     VkGraphicsPipelineCreateInfo pipelineInfo{
         VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    if (mPreferFastPicaPipelineCompilation)
+        pipelineInfo.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
     pipelineInfo.stageCount = static_cast<uint32_t>(std::size(stages));
     pipelineInfo.pStages = stages;
     pipelineInfo.pVertexInputState = &vertexInput;
@@ -448,10 +477,17 @@ Renderer3ds::PicaDevicePipelineRecord& GfxRenderingAPIVulkan::GetOrCreateNativeP
     VkPipeline pipeline = VK_NULL_HANDLE;
     // A device lost earlier surfaces here first: CheckVk prints the fault
     // report and breadcrumb trail before throwing.
-    CheckVk(vkCreateGraphicsPipelines(mDevice, mPipelineCache, 1,
-                                      &pipelineInfo, nullptr, &pipeline),
-            "vkCreateGraphicsPipelines(native PICA)");
+    auto pipelineResult = vkCreateGraphicsPipelines(mDevice, mPipelineCache, 1,
+                                                     &pipelineInfo, nullptr, &pipeline);
+    if (mPreferFastPicaPipelineCompilation &&
+        (pipelineResult == VK_ERROR_UNKNOWN || pipelineResult == VK_ERROR_FEATURE_NOT_PRESENT)) {
+        pipelineInfo.flags &= ~VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+        pipelineResult = vkCreateGraphicsPipelines(mDevice, mPipelineCache, 1,
+                                                    &pipelineInfo, nullptr, &pipeline);
+    }
+    CheckVk(pipelineResult, "vkCreateGraphicsPipelines(native PICA)");
     record.Vulkan = pipeline;
+    record.VulkanUsesPackedVertices = !nativeVertexFormatsSupported;
     ++mNativePicaVulkanPipelineCreations;
     return record;
 }
@@ -479,9 +515,17 @@ void GfxRenderingAPIVulkan::PumpNativePicaHistory(const GfxNativePicaDrawView& d
     }
     const auto prior = replay.History.Prior();
     if (replay.Next == prior.size() || mPreparationQueue->Pending() >= mPreparationQueue->Threads()) return;
+    if (replay.Lookup && !replay.Lookup->Done()) return;
+    // A failed lookup needs no frame of its own. Only successful
+    // candidates can consume the single speculative request.
+    while (replay.Next < prior.size() && replay.Resident[replay.Next].Fragment.empty() &&
+           (!replay.Cached || !replay.Cached->Words[replay.Next])) ++replay.Next;
+    if (replay.Next == prior.size()) return;
     const auto index = replay.Next++;
     const auto& entry = prior[index];
     auto modules = replay.Resident[index];
+    if (modules.Fragment.empty() && replay.Cached && replay.Cached->Words[index])
+        modules.Fragment = *replay.Cached->Words[index];
     if (modules.Fragment.empty() || entry.DescriptorSchemaVersion != draw.CanonicalDescriptorSchemaVersion ||
         entry.AttachmentRequirementsKey != ActivePicaAttachmentRequirements().Key() ||
         entry.SampleCount != static_cast<uint8_t>(mNativePicaSampleCount) ||

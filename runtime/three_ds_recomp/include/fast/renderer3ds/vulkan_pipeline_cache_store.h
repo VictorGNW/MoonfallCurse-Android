@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -12,9 +13,10 @@ namespace Fast::Renderer3ds {
 
 inline constexpr uint64_t kMaximumPipelineCacheBytes = 64ULL * 1024ULL * 1024ULL;
 // The NRI PICA cache keeps every library part and linked pipeline the title
-// has created across sessions and outgrows the plain cache (52 MB after a few
-// days of play). Oversized snapshots leave the previous file intact.
+// has created across sessions and outgrows the plain cache. An oversized
+// snapshot leaves the previous compatible file available for the next run.
 inline constexpr uint64_t kMaximumNriPipelineCacheBytes = 512ULL * 1024ULL * 1024ULL;
+inline constexpr uint64_t kMaximumAndroidPeriodicNriSnapshotBytes = 192ULL * 1024ULL * 1024ULL;
 inline constexpr uint32_t kPicaPipelineCacheAbi = 1U;
 inline constexpr char kNriPipelineCacheFilename[] = "nri_pipeline_cache.bin";
 
@@ -28,6 +30,15 @@ struct VulkanPipelineCacheHeader {
 };
 
 VulkanPipelineCacheHeader MakePipelineCacheHeader(const VkPhysicalDeviceProperties& properties);
+// Temporary storage owned only until the driver consumes the cache.
+struct PipelineCacheInput {
+    std::unique_ptr<uint8_t[]> Bytes;
+    size_t Size = 0;
+    std::span<const uint8_t> View() const { return {Bytes.get(), Size}; }
+};
+bool LoadPipelineCacheInput(const std::filesystem::path& path,
+                            const VulkanPipelineCacheHeader& expected,
+                            PipelineCacheInput& data, uint64_t maximumBytes);
 bool LoadPipelineCacheData(const std::filesystem::path& path,
                            const VulkanPipelineCacheHeader& expected,
                            std::vector<uint8_t>& data,

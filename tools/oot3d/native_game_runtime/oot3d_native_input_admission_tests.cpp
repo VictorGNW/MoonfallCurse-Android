@@ -22,6 +22,17 @@ void Frames(NativeInputAdmissionController& controller, uint32_t count,
     }
 }
 
+void TestModeChangesResetTheHold() {
+    NativeInputAdmissionController controller(NativeInputAdmissionMode::Auto);
+    Frames(controller, 8U, true);
+    Expect(!controller.Admitting(), "late frames did not suspend admission");
+    controller.SetMode(NativeInputAdmissionMode::Off);
+    Expect(!controller.BeginFrame(), "disabled admission still waits");
+    controller.SetMode(NativeInputAdmissionMode::Auto);
+    Expect(controller.BeginFrame(), "re-enabled admission inherited a stale hold");
+    Expect(controller.Stats().OverlapEntries == 1U, "switching mode lost session statistics");
+}
+
 void TestFixedModes() {
     NativeInputAdmissionController on(NativeInputAdmissionMode::On);
     NativeInputAdmissionController off(NativeInputAdmissionMode::Off);
@@ -159,6 +170,7 @@ void TestSampleDelayGrowsShrinksAndIsBounded() {
 
 void RunNativeInputAdmissionTests() {
     TestFixedModes();
+    TestModeChangesResetTheHold();
     TestAutoKeepsAdmissionWhenFramesFit();
     TestAutoOverlapsHoldsAndProbes();
     TestLuckyProbeBacksOff();

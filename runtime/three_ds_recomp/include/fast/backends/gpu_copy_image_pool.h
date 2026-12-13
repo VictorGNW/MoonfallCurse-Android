@@ -23,6 +23,27 @@
 
 namespace Fast {
 
+// Only captures of an unchanged, uncomposited native attachment can alias.
+// A completion id belongs to the guest and never identifies pixel content.
+struct GpuCaptureVersion {
+    uint64_t Frame = 0, Namespace = 0, Write = 0, Boundary = 0;
+    uint32_t Width = 0, Height = 0, Format = 0;
+    bool operator==(const GpuCaptureVersion&) const = default;
+    bool Matches(const GpuCaptureVersion& other) const {
+        return Write != 0 && *this == other;
+    }
+};
+
+// Kept on one immutable producer version. Only the single-reference
+// layout is memoized. The current sampler and CPU-owned bytes remain live.
+struct GpuCopyMapping {
+    uint64_t Namespace = 0, Completion = 0, Boundary = 0;
+    uint32_t TextureAddress = 0, ReferenceAddress = 0, Bytes = 0;
+    uint16_t Width = 0, Height = 0;
+    uint8_t Format = 0;
+    bool operator==(const GpuCopyMapping&) const = default;
+};
+
 struct GpuCopyImagePoolKey {
     uint32_t Width = 0;
     uint32_t Height = 0;
@@ -180,11 +201,51 @@ struct GpuCopyCoverRect {
     uint32_t Height = 0;
 };
 
+// Only a single edge-aligned strip has a rectangular complement. All other
+// cases retain the full base pass, including holes and overlapping producers.
+inline GpuCopyCoverRect GpuCopyBaseRect(uint32_t w, uint32_t h, GpuCopyCoverRect r) {
+    if (r.Width && r.Width < w && r.Y == 0 && r.Height == h) {
+        if (r.X == 0) return {r.Width, 0, w - r.Width, h};
+        if (r.X == w - r.Width) return {0, 0, w - r.Width, h};
+    }
+    if (r.Height && r.Height < h && r.X == 0 && r.Width == w) {
+        if (r.Y == 0) return {0, r.Height, w, h - r.Height};
+        if (r.Y == h - r.Height) return {0, 0, w, h - r.Height};
+    }
+    return {0, 0, w, h};
+}
+
+// A bounded proof for one storage layout across disjoint dispatches.
+// Require exact area and containment as well as pairwise separation.
+inline bool GpuCopyDisjointCover(uint32_t width, uint32_t height,
+                                 const std::vector<GpuCopyCoverRect>& rects) {
+    if (!width || !height || rects.empty() || rects.size() > 32) return false;
+    uint64_t remaining = uint64_t{width} * height;
+    for (size_t i = 0; i < rects.size(); ++i) {
+        const auto& r = rects[i];
+        if (!r.Width || !r.Height || r.X >= width || r.Y >= height ||
+            r.Width > width - r.X || r.Height > height - r.Y) return false;
+        const auto area = uint64_t{r.Width} * r.Height;
+        if (area > remaining) return false;
+        remaining -= area;
+        for (size_t j = 0; j < i; ++j) {
+            const auto& q = rects[j];
+            if (q.X < r.X + r.Width && r.X < q.X + q.Width &&
+                q.Y < r.Y + r.Height && r.Y < q.Y + q.Height) return false;
+        }
+    }
+    return remaining == 0;
+}
+
 inline bool GpuCopyRectsCoverExactly(uint32_t width, uint32_t height,
                                      const std::vector<GpuCopyCoverRect>& rects) {
     if (width == 0U || height == 0U) return false;
     const uint64_t texels = uint64_t{width} * height;
     if (texels > (16ULL << 20)) return false;  // not worth proving; allocate fresh
+    if (rects.size() == 1) {
+        const auto& r = rects.front();
+        return !r.X && !r.Y && r.Width >= width && r.Height >= height;
+    }
     std::vector<bool> covered(static_cast<size_t>(texels), false);
     uint64_t count = 0;
     for (const auto& rect : rects) {

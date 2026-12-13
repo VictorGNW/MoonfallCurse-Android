@@ -121,8 +121,31 @@ inline std::vector<const char*> PicaPipelineStateExtensions(bool extendedDynamic
 // requires every capability and is meant for bounded diagnostic runs. An
 // invalid value is reported in the policy reason and otherwise treated as
 // unset.
-inline bool PicaPipelineLibrariesByDefault(VkDriverId driver) {
-    return driver != VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA && driver != VK_DRIVER_ID_AMD_PROPRIETARY;
+inline bool PicaXclipse960ConservativeCompilation(VkDriverId driver, std::string_view deviceName) {
+    // Samsung SPAL 25.3.21 reports host OOM while compiling library parts,
+    // with multiple concurrent compilations and multi-GiB RSS spikes.
+    return driver == VK_DRIVER_ID_SAMSUNG_PROPRIETARY &&
+           deviceName.find("Xclipse 960") != std::string_view::npos;
+}
+
+inline bool PicaPreferFastPipelineCompilation(VkDriverId driver, std::string_view deviceName,
+                                               bool librariesEnabled, const char* overrideValue) {
+#if defined(__ANDROID__)
+    return !librariesEnabled && PicaXclipse960ConservativeCompilation(driver, deviceName) &&
+           (overrideValue == nullptr || std::string_view(overrideValue) != "0");
+#else
+    (void)driver;
+    (void)deviceName;
+    (void)librariesEnabled;
+    (void)overrideValue;
+    return false;
+#endif
+}
+
+inline bool PicaPipelineLibrariesByDefault(VkDriverId driver, std::string_view deviceName) {
+    return driver != VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA &&
+           driver != VK_DRIVER_ID_AMD_PROPRIETARY &&
+           !PicaXclipse960ConservativeCompilation(driver, deviceName);
 }
 
 struct PicaPipelineLibraryPolicy {
@@ -134,11 +157,11 @@ struct PicaPipelineLibraryPolicy {
 
 inline PicaPipelineLibraryPolicy ResolvePicaPipelineLibraryPolicy(
     const char* environment, bool supported, bool dynamicRendering,
-    bool preparesPrograms, VkDriverId driver) {
+    bool preparesPrograms, VkDriverId driver, std::string_view deviceName = {}) {
     const std::string_view mode = environment ? environment : "";
     const bool valid = mode.empty() || mode == "0" || mode == "1";
     const bool optIn = mode == "1", optOut = mode == "0";
-    const bool driverDefault = PicaPipelineLibrariesByDefault(driver);
+    const bool driverDefault = PicaPipelineLibrariesByDefault(driver, deviceName);
     PicaPipelineLibraryPolicy result;
     result.Requested = optIn || (!optOut && preparesPrograms && driverDefault);
     result.Enabled = result.Requested && supported && dynamicRendering;

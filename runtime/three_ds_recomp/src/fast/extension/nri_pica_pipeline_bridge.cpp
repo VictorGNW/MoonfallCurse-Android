@@ -81,7 +81,7 @@ bool NriPicaPipelineBridge::PreparePipeline(const NriPicaGraphicsPipelineDesc& d
 }
 
 bool NriPicaPipelineBridge::Initialize(NriInteropContext& interop, bool pipelineLibrariesEnabled,
-                                       bool pipelineLibrariesAvailable) {
+                                       bool pipelineLibrariesAvailable, bool preferFastPipelineCompilation) {
     Shutdown();
     mInteropAdapter = std::make_unique<InteropAdapter>(interop);
     mContext = &interop;
@@ -96,6 +96,7 @@ bool NriPicaPipelineBridge::Initialize(NriInteropContext& interop, bool pipeline
         ownedUploads != nullptr && std::string_view(ownedUploads) == "1",
         pipelineLibrariesEnabled,
         pipelineLibrariesAvailable,
+        preferFastPipelineCompilation,
     };
     if (!mBridge.Initialize(*mInteropAdapter, config)) {
         mInteropAdapter.reset();

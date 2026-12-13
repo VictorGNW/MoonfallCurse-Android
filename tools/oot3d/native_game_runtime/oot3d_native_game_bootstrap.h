@@ -80,7 +80,11 @@ struct Oot3dNativeGameLaunch {
     // input (oot3d_native_input_admission.h). Platform launch profiles that
     // cannot serialize the guest refresh with presentation select auto.
     Oot3dNativeGame::NativeInputAdmissionMode InputAdmission =
+#if defined(__ANDROID__)
+        Oot3dNativeGame::NativeInputAdmissionMode::Auto;
+#else
         Oot3dNativeGame::NativeInputAdmissionMode::On;
+#endif
     // Presentation frames the guest loop may run ahead of the renderer
     // (parallel presentation). 1 = the frame being presented only; more lets
     // presentation continue from queued frames while a long guest update runs.

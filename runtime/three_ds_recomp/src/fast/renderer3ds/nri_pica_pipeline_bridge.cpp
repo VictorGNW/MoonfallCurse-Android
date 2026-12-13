@@ -1,4 +1,6 @@
+#include "fast/renderer3ds/native_draw_state.h"
 #include "fast/renderer3ds/nri_pica_pipeline_bridge.h"
+#include "fast/renderer/preparation_host.h"
 #include <chrono>
 
 #ifdef ENABLE_RENDERER3DS_VULKAN
@@ -23,6 +25,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <limits>
 #include <string>
@@ -257,7 +260,41 @@ struct NriPicaPipelineBridge::Impl {
         nri::DescriptorPool* Pool = nullptr;
         std::vector<nri::DescriptorSet*> Sets;
     };
+    // Valid only for adjacent draws in one rendering scope. Never retain
+    // pointers into draw spans or skip a draw based on state equality.
+    struct DrawState {
+        nri::CommandBuffer* Command = nullptr;
+        nri::Pipeline* Pipeline = nullptr;
+        NativeGeometryBindings Geometry;
+        nri::Buffer* GeometryBuffer = nullptr;
+        NativeDynamicState Dynamic;
+        bool UsesBlend = false;
+        VkViewport Viewport{};
+        VkRect2D Scissor{};
+        std::array<float, 8> Root{};
+        std::array<const nri::Descriptor*, kPicaNriDescriptorBindings.size()> Resources{};
+        nri::DescriptorPool* Pool = nullptr;
+    } Last;
+    struct {
+        uint64_t Draws = 0, Native = 0, DirectMaterials = 0, ComplexMaterials = 0;
+        uint64_t GeometryBindsSaved = 0, PoolBindsSaved = 0;
+        uint64_t BindsSaved = 0, SetsSaved = 0, ViewsSaved = 0;
+        uint64_t DynamicSaved = 0, ImageLookupsSaved = 0;
+        uint64_t Frame = 0;
+    } Stats;
     struct FrameDescriptors {
+        struct UniformView {
+            nri::Buffer* Buffer = nullptr;
+            uint64_t Offset = 0, Size = 0;
+            nri::Descriptor* View = nullptr;
+        };
+        // Immutable descriptors live until this frame slot's fence. Match
+        // alternating A/B/A ranges, including the backing buffer after growth.
+        struct UniformHistory {
+            std::array<UniformView, 4> Views{};
+            size_t Next = 0;
+        };
+        std::array<UniformHistory, kNriPicaUniformBindingCount> Recent{};
         std::vector<DescriptorPoolBlock> Pools;
         std::vector<nri::Descriptor*> TransientViews;
         std::unique_ptr<NriPicaUploadArena> UploadArena;
@@ -275,6 +312,7 @@ struct NriPicaPipelineBridge::Impl {
     bool PreferOwnedUploads = false;
     bool PipelineLibrariesEnabled = false;
     bool PipelineLibrariesAvailable = false;
+    bool PreferFastPipelineCompilation = false;
     bool LastDrawUploadsOwned = false;
     uint64_t LastDrawUploadBytes = 0;
     uint32_t DescriptorSetsPerPool = 0;
@@ -392,6 +430,7 @@ bool NriPicaPipelineBridge::Initialize(
     mImpl->PipelineLibrariesEnabled = config.PipelineLibrariesEnabled;
     mImpl->PipelineLibrariesAvailable =
         config.PipelineLibrariesEnabled || config.PipelineLibrariesAvailable;
+    mImpl->PreferFastPipelineCompilation = config.PreferFastPipelineCompilation;
     mImpl->DescriptorSetsPerPool = config.DescriptorSetsPerPool;
     if (mImpl->OwnedDraws) {
         for (auto& frame : mImpl->Frames) {
@@ -449,10 +488,31 @@ std::vector<uint8_t> NriPicaPipelineBridge::GetPipelineCacheData(uint64_t maximu
     if (!Available() || mImpl->PipelineCache == nullptr) return {};
     auto* core = mImpl->Interop->Core();
     uint64_t size = 0;
-    // Enforce the snapshot budget before allocating the driver payload.
-    constexpr uint64_t kImplausibleBytes = 4ULL * kMaximumNriPipelineCacheBytes;
+    const uint64_t limit = maximumBytes == 0
+        ? kMaximumNriPipelineCacheBytes
+        : std::min(maximumBytes, kMaximumNriPipelineCacheBytes);
     if (core->GetPipelineCacheData(*mImpl->PipelineCache, nullptr, size) != nri::Result::SUCCESS ||
-        size == 0 || size > kImplausibleBytes || size > maximumBytes) return {};
+        size == 0) return {};
+    if (size > limit) {
+        std::fprintf(stderr, "TRIAEVUM_NRI_PIPELINE_CACHE_%s result=deferred bytes=%llu limit=%llu\n",
+                     limit < kMaximumNriPipelineCacheBytes ? "FLUSH" : "SNAPSHOT",
+                     static_cast<unsigned long long>(size), static_cast<unsigned long long>(limit));
+        return {};
+    }
+#if defined(__ANDROID__)
+    // Reading the snapshot allocates a copy while the driver still owns its cache.
+    // Keep the memory reserve even when refreshing a large, already warmed cache.
+    constexpr uint64_t largeSnapshot = 128ULL * 1024ULL * 1024ULL;
+    if (size > largeSnapshot) {
+        const auto memory = Renderer::QueryHostMemory();
+        if (!memory.Known ||
+            memory.AvailableBytes < Renderer::PreparationMemoryReserveBytes(memory.TotalBytes) + 2U * size) {
+            std::fprintf(stderr, "TRIAEVUM_NRI_PIPELINE_CACHE_SNAPSHOT result=deferred_memory bytes=%llu\n",
+                         static_cast<unsigned long long>(size));
+            return {};
+        }
+    }
+#endif
     std::vector<uint8_t> data(static_cast<size_t>(size));
     if (core->GetPipelineCacheData(*mImpl->PipelineCache, data.data(), size) != nri::Result::SUCCESS ||
         size == 0 || size > data.size()) return {};
@@ -674,8 +734,11 @@ nri::Pipeline* NriPicaPipelineBridge::CreatePipeline(const NriPicaGraphicsPipeli
     const bool libraries = factory == NriPicaPipelineFactory::Libraries
         ? mImpl->PipelineLibrariesAvailable
         : factory == NriPicaPipelineFactory::Default && mImpl->PipelineLibrariesEnabled;
+    const bool fastCompile = !libraries && mImpl->PreferFastPipelineCompilation;
     if (libraries)
         pipeline.flags = nri::GraphicsPipelineBits::USE_GRAPHICS_PIPELINE_LIBRARY;
+    else if (fastCompile)
+        pipeline.flags = nri::GraphicsPipelineBits::DISABLE_OPTIMIZATION;
     // Reuse driver compilation across layout/raster variants and Reset().
     // Cache failure is non-fatal: the same canonical pipeline remains valid.
     InitializePipelineCache();
@@ -685,9 +748,11 @@ nri::Pipeline* NriPicaPipelineBridge::CreatePipeline(const NriPicaGraphicsPipeli
     auto result = mImpl->Interop->Core()->CreateGraphicsPipeline(
         *mImpl->Interop->Device(), pipeline, owned);
     bool fallback = false;
-    if ((result != nri::Result::SUCCESS || owned == nullptr) && libraries) {
-        // A driver can reject a library part it would compile as a whole
-        // pipeline (AMD Windows, #78/#84): retry once without libraries.
+    const bool retryFastCompile = fastCompile &&
+        (result == nri::Result::FAILURE || result == nri::Result::UNSUPPORTED ||
+         result == nri::Result::INVALID_ARGUMENT);
+    if ((result != nri::Result::SUCCESS || owned == nullptr) && (libraries || retryFastCompile)) {
+        // Retry rejected optional pipeline modes with the standard factory.
         pipeline.flags = nri::GraphicsPipelineBits::NONE;
         owned = nullptr;
         result = mImpl->Interop->Core()->CreateGraphicsPipeline(
@@ -697,11 +762,18 @@ nri::Pipeline* NriPicaPipelineBridge::CreatePipeline(const NriPicaGraphicsPipeli
     const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - start).count();
     TracePipelineCreation(desc, libraries && !fallback, elapsed);
+#if defined(__ANDROID__)
+    if (elapsed >= 50'000'000) {
+        std::fprintf(stderr, "TRIAEVUM_PICA_PIPELINE_SLOW ms=%.1f fast_compile=%u fallback=%u fs=%016llx\n",
+                     static_cast<double>(elapsed) / 1.0e6, unsigned(fastCompile), unsigned(fallback),
+                     static_cast<unsigned long long>(NriPicaTraceProgramHash(desc.FragmentSpirv)));
+    }
+#endif
     const bool created = result == nri::Result::SUCCESS && owned != nullptr;
     std::lock_guard statistics(mImpl->StatisticsMutex);
     ++mImpl->Statistics.CreationAttempts;
     mImpl->Statistics.CreationNanoseconds += elapsed;
-    mImpl->Statistics.LibraryFallbacks += fallback && created ? 1U : 0U;
+    mImpl->Statistics.LibraryFallbacks += libraries && fallback && created ? 1U : 0U;
     if (fallback || !created) {
         // Always reported, for the first few: which program the driver refused.
         if (const auto reported = ++mImpl->Statistics.CreationFailures; reported <= 16U)
@@ -940,6 +1012,12 @@ bool NriPicaPipelineBridge::CreateOwnedPipeline(
 #endif
 }
 
+void NriPicaPipelineBridge::InvalidateDrawState() {
+#ifdef ENABLE_RENDERER3DS_NRI
+    mImpl->Last.Command = nullptr;
+#endif
+}
+
 bool NriPicaPipelineBridge::BindOwnedDraw(
     const NriPicaOwnedDrawDesc& desc) {
 #ifndef ENABLE_RENDERER3DS_NRI
@@ -976,11 +1054,34 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
         for (nri::Descriptor* view : frame.TransientViews)
             core->DestroyDescriptor(view);
         frame.TransientViews.clear();
+        frame.Recent = {};
+        InvalidateDrawState();
         frame.SeamFallback = nullptr;
         frame.SeamFallbackBuffer = VK_NULL_HANDLE;
         frame.FrameId = desc.FrameId;
         frame.Used = 0;
     }
+    auto& stats = mImpl->Stats;
+    if (desc.FrameId >= stats.Frame + 240) {
+        std::fprintf(stderr,
+            "TRIAEVUM_HNR frame=%llu draws=%llu native_geometry=%llu pipeline_binds_saved=%llu "
+            "descriptor_sets_saved=%llu uniform_views_saved=%llu direct_materials=%llu complex_materials=%llu "
+            "dynamic_commands_saved=%llu image_lookups_saved=%llu geometry_binds_saved=%llu pool_binds_saved=%llu\n",
+            static_cast<unsigned long long>(desc.FrameId), static_cast<unsigned long long>(stats.Draws),
+            static_cast<unsigned long long>(stats.Native), static_cast<unsigned long long>(stats.BindsSaved),
+            static_cast<unsigned long long>(stats.SetsSaved), static_cast<unsigned long long>(stats.ViewsSaved),
+            static_cast<unsigned long long>(stats.DirectMaterials),
+            static_cast<unsigned long long>(stats.ComplexMaterials),
+            static_cast<unsigned long long>(stats.DynamicSaved),
+            static_cast<unsigned long long>(stats.ImageLookupsSaved),
+            static_cast<unsigned long long>(stats.GeometryBindsSaved),
+            static_cast<unsigned long long>(stats.PoolBindsSaved));
+        stats = {};
+        stats.Frame = desc.FrameId;
+    }
+    ++stats.Draws;
+    stats.DirectMaterials += desc.DirectMaterial;
+    stats.ComplexMaterials += desc.ComplexMaterial;
     const size_t poolIndex = frame.Used / mImpl->DescriptorSetsPerPool;
     // Earlier sets are already referenced by recorded commands. Retain their
     // pools and reuse every block only when this frame slot's fence has passed.
@@ -1061,8 +1162,18 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
     for (size_t index = 0; index < constantBuffers.size(); ++index) {
         const auto& source = desc.Uniforms[index];
         if (source.Size == 0U ||
-            source.Offset + source.Size > desc.UniformBufferSize)
+            source.Offset > desc.UniformBufferSize ||
+            source.Size > desc.UniformBufferSize - source.Offset)
             return false;
+        auto& recent = frame.Recent[index];
+        for (const auto& view : recent.Views) {
+            if (view.Buffer == uniformBuffer && view.Offset == source.Offset && view.Size == source.Size) {
+                constantBuffers[index] = view.View;
+                ++stats.ViewsSaved;
+                break;
+            }
+        }
+        if (constantBuffers[index]) continue;
         // Optional, unused bindings may alias an existing uniform range.
         // Reuse its view too; only unique descriptors enter TransientViews.
         for (size_t previous = 0; previous < index; ++previous) {
@@ -1083,6 +1194,8 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
                 nri::Result::SUCCESS)
             return false;
         frame.TransientViews.push_back(constantBuffers[index]);
+        recent.Views[recent.Next] = {uniformBuffer, source.Offset, source.Size, constantBuffers[index]};
+        recent.Next = (recent.Next + 1) % recent.Views.size();
     }
 
     // Keep the source arena for seam data even when the optional NRI upload
@@ -1129,31 +1242,35 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
         seamBuffer = frame.SeamFallback;
     }
 
-    std::array<NriPicaTextureBindingDesc, kTextureSlotCount> textureSources{};
-    std::copy(desc.Textures.begin(), desc.Textures.end(),
-              textureSources.begin());
-    textureSources[3] = desc.DirectionalShadowTexture;
-    textureSources[4] = desc.LightingLutTexture;
-    std::copy(desc.PbrTextures.begin(), desc.PbrTextures.end(), textureSources.begin() + 5);
-    textureSources[9] = desc.PointShadowTexture;
-    textureSources[10] = desc.ContactShadowTexture;
+    // Borrow the draw's bindings instead of copying eleven descriptions.
+    static_assert(std::tuple_size_v<decltype(desc.PbrTextures)> == 4);
+    const std::array<const NriPicaTextureBindingDesc*, kTextureSlotCount> textureSources{
+        &desc.Textures[0], &desc.Textures[1], &desc.Textures[2],
+        &desc.DirectionalShadowTexture, &desc.LightingLutTexture,
+        &desc.PbrTextures[0], &desc.PbrTextures[1], &desc.PbrTextures[2], &desc.PbrTextures[3],
+        &desc.PointShadowTexture, &desc.ContactShadowTexture};
     std::array<nri::Descriptor*, kTextureSlotCount> textures{};
     std::array<nri::Descriptor*, kTextureSlotCount> samplers{};
     for (size_t index = 0; index < textures.size(); ++index) {
-        const auto& source = textureSources[index];
-        if (source.Image == VK_NULL_HANDLE ||
-            source.Format == VK_FORMAT_UNDEFINED ||
-            source.Width == 0U || source.Height == 0U ||
-            source.MipLevels == 0U ||
-            !mImpl->Interop->WrapTexture(
-                source.Image, source.Format, VK_IMAGE_TYPE_2D,
-                source.Usage, source.Width, source.Height,
-                source.MipLevels))
-            return false;
-        textures[index] =
-            mImpl->Interop->TextureView(source.Image, false);
-        if (textures[index] == nullptr)
-            return false;
+        const auto& source = *textureSources[index];
+        // Optional PBR and shadow slots often share the same fallback.
+        // Only reuse already validated views from this very descriptor set.
+        if (index && SameNativeSampledImage(source, *textureSources[index - 1])) {
+            textures[index] = textures[index - 1];
+        } else if (index >= 5 && SameNativeSampledImage(source, desc.DirectionalShadowTexture)) {
+            textures[index] = textures[3];
+        }
+        if (textures[index]) {
+            ++stats.ImageLookupsSaved;
+        } else {
+            if (source.Image == VK_NULL_HANDLE || source.Format == VK_FORMAT_UNDEFINED ||
+                !source.Width || !source.Height || !source.MipLevels ||
+                !mImpl->Interop->WrapTexture(source.Image, source.Format, VK_IMAGE_TYPE_2D,
+                                             source.Usage, source.Width, source.Height, source.MipLevels))
+                return false;
+            textures[index] = mImpl->Interop->TextureView(source.Image, false);
+            if (!textures[index]) return false;
+        }
         const NriPicaSamplerKey key{
             source.MinFilter, source.MagFilter, source.MipmapMode,
             source.AddressU, source.AddressV, source.MipBias,
@@ -1209,7 +1326,7 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
         return false;
 
     nri::DescriptorSet* set =
-        descriptorPool.Sets[frame.Used++ % mImpl->DescriptorSetsPerPool];
+        descriptorPool.Sets[frame.Used % mImpl->DescriptorSetsPerPool];
     const std::array<nri::UpdateDescriptorRangeDesc, kPicaNriDescriptorBindings.size()> updates{{
         {set, 0, 0, &constantBuffers[0], 1},
         {set, 1, 0, &textures[0], 1},
@@ -1244,13 +1361,43 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
         // The draw's seam data, or the frame's fallback view.
         {set, 26, 0, &seamBuffer, 1},
     }};
-    core->UpdateDescriptorRanges(updates.data(), static_cast<uint32_t>(updates.size()));
-    core->CmdSetDescriptorPool(*command, *descriptorPool.Pool);
-    core->CmdSetPipelineLayout(
-        *command, nri::BindPoint::GRAPHICS,
-        *mImpl->DescriptorLayout);
-    core->CmdSetPipeline(*command, *pipeline->second);
-    if (PicaVrs::Dynamic()) {
+    auto& last = mImpl->Last;
+    const bool samePipeline = desc.NativeGeometry && last.Command == command &&
+                              last.Pipeline == pipeline->second.get();
+    // Compare all 31 descriptors including the storage image and seam view.
+    // A bound set is immutable until the slot fence. Do not advance Used
+    // when the next draw can consume the same set without an update.
+    bool sameSet = samePipeline && last.Pool == descriptorPool.Pool;
+    for (size_t i = 0; i < updates.size(); ++i) {
+        const auto resource = updates[i].descriptors[0];
+        sameSet = sameSet && resource == last.Resources[i];
+        last.Resources[i] = resource;
+    }
+    if (!sameSet) {
+        ++frame.Used;
+        core->UpdateDescriptorRanges(updates.data(), static_cast<uint32_t>(updates.size()));
+        if (!samePipeline || last.Pool != descriptorPool.Pool)
+            core->CmdSetDescriptorPool(*command, *descriptorPool.Pool);
+        else ++stats.PoolBindsSaved;
+    } else {
+        ++stats.SetsSaved;
+    }
+    if (!samePipeline) {
+        core->CmdSetPipelineLayout(*command, nri::BindPoint::GRAPHICS, *mImpl->DescriptorLayout);
+        core->CmdSetPipeline(*command, *pipeline->second);
+    } else {
+        ++stats.BindsSaved;
+    }
+    if (!samePipeline) {
+        const auto use = mImpl->OwnedPipelineUsesBlendConstants.find(desc.PipelineId);
+        last.UsesBlend = use != mImpl->OwnedPipelineUsesBlendConstants.end() && use->second;
+    }
+    const bool dynamicRate = PicaVrs::Dynamic();
+    const auto changed = last.Dynamic.Update(samePipeline, last.UsesBlend, desc.BlendConstants,
+                                             desc.StencilTest, desc.StencilReference, dynamicRate, desc.ShadingRate);
+    stats.DynamicSaved += (last.UsesBlend && !changed.Blend) + (desc.StencilTest && !changed.Stencil) +
+                          (dynamicRate && !changed.Rate);
+    if (changed.Rate) {
         const nri::ShadingRateDesc rate{
             desc.ShadingRate == PicaVrs::kRate4x4   ? nri::ShadingRate::FRAGMENT_SIZE_4X4
             : desc.ShadingRate == PicaVrs::kRate2x2 ? nri::ShadingRate::FRAGMENT_SIZE_2X2
@@ -1260,23 +1407,13 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
     }
     const nri::SetDescriptorSetDesc setDesc{
         0, set, nri::BindPoint::GRAPHICS};
-    core->CmdSetDescriptorSet(*command, setDesc);
+    if (!sameSet) core->CmdSetDescriptorSet(*command, setDesc);
     const nri::SetRootConstantsDesc root{
         0, desc.RootConstants.data(),
         static_cast<uint32_t>(
             desc.RootConstants.size() * sizeof(float))};
-    core->CmdSetRootConstants(*command, root);
-    for (const auto& binding : desc.VertexBindings) {
-        if (binding.Size == 0U || binding.Stride == 0U ||
-            binding.Offset > desc.VertexBufferSize ||
-            binding.Size >
-                desc.VertexBufferSize - binding.Offset)
-            return false;
-        const nri::VertexBufferDesc vertex{
-            vertexBuffer, binding.Offset, binding.Stride};
-        core->CmdSetVertexBuffers(
-            *command, binding.Binding, &vertex, 1);
-    }
+    if (!samePipeline || std::memcmp(&last.Root, &desc.RootConstants, sizeof(last.Root)))
+        core->CmdSetRootConstants(*command, root);
     const nri::Viewport viewport{
         desc.Viewport.x, desc.Viewport.y,
         desc.Viewport.width, desc.Viewport.height,
@@ -1296,23 +1433,71 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
                 std::numeric_limits<int16_t>::max()))),
         static_cast<nri::Dim_t>(desc.Scissor.extent.width),
         static_cast<nri::Dim_t>(desc.Scissor.extent.height)};
-    core->CmdSetViewports(*command, &viewport, 1);
-    core->CmdSetScissors(*command, &scissor, 1);
-    const auto usesBlendConstants =
-        mImpl->OwnedPipelineUsesBlendConstants.find(
-            desc.PipelineId);
-    if (usesBlendConstants !=
-            mImpl->OwnedPipelineUsesBlendConstants.end() &&
-        usesBlendConstants->second) {
+    if (!samePipeline || std::memcmp(&last.Viewport, &desc.Viewport, sizeof(last.Viewport)))
+        core->CmdSetViewports(*command, &viewport, 1);
+    if (!samePipeline || std::memcmp(&last.Scissor, &desc.Scissor, sizeof(last.Scissor)))
+        core->CmdSetScissors(*command, &scissor, 1);
+    last.Command = desc.NativeGeometry ? command : nullptr;
+    last.Pipeline = pipeline->second.get();
+    last.Pool = descriptorPool.Pool;
+    last.Root = desc.RootConstants;
+    last.Viewport = desc.Viewport;
+    last.Scissor = desc.Scissor;
+    if (changed.Blend) {
         const nri::Color32f blend{
             desc.BlendConstants[0], desc.BlendConstants[1],
             desc.BlendConstants[2], desc.BlendConstants[3]};
         core->CmdSetBlendConstants(*command, blend);
     }
-    if (desc.StencilTest) {
+    if (changed.Stencil) {
         core->CmdSetStencilReference(
             *command, desc.StencilReference,
             desc.StencilReference);
+    }
+    if (!samePipeline || last.GeometryBuffer != vertexBuffer) last.Geometry.Reset();
+    last.GeometryBuffer = vertexBuffer;
+    if (desc.NativeGeometry) {
+        const NativeWorldGeometry mesh{desc.VertexBindings, desc.VertexBufferSize,
+                                       desc.IndexOffset, desc.VertexOrIndexCount,
+                                       desc.BaseVertex, desc.Indexed};
+        if (mesh.CanEncode()) {
+            // All material, viewport and target state is already bound.
+            // Emit precisely one draw using the live upload arena.
+            std::array<nri::VertexBufferDesc, 16> streams;
+            mesh.ForEachRun([&](auto run) {
+                if (!last.Geometry.Update(run)) {
+                    ++stats.GeometryBindsSaved;
+                    return;
+                }
+                uint32_t count = 0;
+                for (const auto& stream : run)
+                    streams[count++] = {vertexBuffer, stream.Offset, stream.Stride};
+                core->CmdSetVertexBuffers(*command, run.front().Binding, streams.data(), count);
+            });
+            ++stats.Native;
+            if (mesh.Indexed) {
+                if (last.Geometry.UpdateIndex(mesh.IndexOffset))
+                    core->CmdSetIndexBuffer(*command, *vertexBuffer, mesh.IndexOffset, nri::IndexType::UINT16);
+                else ++stats.GeometryBindsSaved;
+                core->CmdDrawIndexed(*command, {mesh.Count, 1U, 0U, mesh.BaseVertex, 0U});
+            } else {
+                core->CmdDraw(*command, {mesh.Count, 1U, 0U, 0U});
+            }
+            static const bool reported = [] {
+                std::fprintf(stderr, "TRIAEVUM_HNR native_geometry=active\n");
+                return true;
+            }();
+            (void)reported;
+            return true;
+        }
+    }
+    last.Geometry.Reset();
+    for (const auto& binding : desc.VertexBindings) {
+        if (!binding.Size || !binding.Stride || binding.Offset > desc.VertexBufferSize ||
+            binding.Size > desc.VertexBufferSize - binding.Offset)
+            return false;
+        const nri::VertexBufferDesc vertex{vertexBuffer, binding.Offset, binding.Stride};
+        core->CmdSetVertexBuffers(*command, binding.Binding, &vertex, 1);
     }
     if (desc.Indexed) {
         const uint64_t indexBytes =
@@ -1339,6 +1524,7 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
 }
 
 bool NriPicaPipelineBridge::DrawBoundGeometry(const NriPicaOwnedDrawDesc& desc) {
+    InvalidateDrawState();
 #ifndef ENABLE_RENDERER3DS_NRI
     (void)desc;
     return false;
@@ -1361,6 +1547,7 @@ bool NriPicaPipelineBridge::DrawBoundGeometry(const NriPicaOwnedDrawDesc& desc) 
 
 bool NriPicaPipelineBridge::Bind(
     uint32_t frameIndex, VkPipeline pipeline) {
+    InvalidateDrawState();
 #ifndef ENABLE_RENDERER3DS_NRI
     (void)frameIndex;
     (void)pipeline;
@@ -1381,6 +1568,7 @@ bool NriPicaPipelineBridge::Bind(
 }
 
 void NriPicaPipelineBridge::ForgetOwned(NriPicaPipelineId pipelineId) {
+    InvalidateDrawState();
 #ifdef ENABLE_RENDERER3DS_NRI
     mImpl->FailedOwned.erase(pipelineId);
     if (const auto pending = mImpl->PendingOwned.find(pipelineId); pending != mImpl->PendingOwned.end()) {
@@ -1412,6 +1600,7 @@ void NriPicaPipelineBridge::Forget(VkPipeline pipeline) {
 }
 
 void NriPicaPipelineBridge::Reset() {
+    InvalidateDrawState();
 #ifdef ENABLE_RENDERER3DS_NRI
     CompleteAllPendingPipelines();
     if (mImpl->Interop != nullptr) {

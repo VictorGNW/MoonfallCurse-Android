@@ -200,13 +200,14 @@ void GfxRenderingAPIVulkan::ExecuteNativePicaBeforeDrawAnchors(
             // The opted-in native overlay owns an output-density attachment.
             // Reconstruct the reduced scene FIRST; native blend/alpha/depth then
             // compose the UI directly over it, without changed-pixel inference.
-            if (mPresentationUpscaler && draw.Composition.PreserveNativeUiSampling &&
+            if ((mPresentationUpscaler || mPromoteNativeUiResolution) &&
+                draw.Composition.PreserveNativeUiSampling &&
                 mNativePicaSampleCount == VK_SAMPLE_COUNT_1_BIT &&
                 Extension::IsNativeTopScreenTarget({target.Key.Width, target.Key.Height})) {
                 GpuTextureCopySourceImport reconstructed;
                 std::string error;
                 if (!ComposeNativePicaSceneForCopy(target, draw.SubmissionId, reconstructed,
-                        &error, beforeUi, false, true))
+                        &error, beforeUi, mPromoteNativeUiResolution && fxaaBeforeUi, true))
                     throw std::runtime_error(error);
                 auto& ui = GetOrCreateNativePicaRenderTarget(draw, 0, 0, true);
                 EndNativePicaRenderPass();
@@ -269,11 +270,22 @@ void GfxRenderingAPIVulkan::ExecuteNativePicaBeforeDrawAnchors(
                 auto& snapshot = GetOrCreateNativePicaDisplayImage(
                     mNativePicaSceneBeforeUiTargets, target.Key.RenderTargetNamespace,
                     target.Key.ColorPhysicalAddress, target.Width, target.Height);
+                if (mGpuProfiler.TimelineEnabled())
+                    mGpuProfiler.Mark(mCurrentFrame, "pica before-ui exact copy", mCommandBuffers[mCurrentFrame]);
                 if (!mNriPicaDisplayCopyPass.Execute({
-                        mCurrentFrame, mFrameCounter, target.ColorImage, snapshot.Image,
-                        VK_FORMAT_R8G8B8A8_UNORM, {target.Width, target.Height, target.Width, target.Height},
-                        false, snapshot.Initialized}))
+                        .FrameIndex = mCurrentFrame,
+                        .FrameId = mFrameCounter,
+                        .SourceImage = target.ColorImage,
+                        .DestinationImage = snapshot.Image,
+                        .Format = VK_FORMAT_R8G8B8A8_UNORM,
+                        .Plan = {target.Width, target.Height, target.Width, target.Height},
+                        .DestinationInitialized = snapshot.Initialized,
+                        .AllowExactTransfer = true,
+                    }))
                     throw std::runtime_error("native scene before UI snapshot failed");
+                if (mGpuProfiler.TimelineEnabled())
+                    mGpuProfiler.Mark(mCurrentFrame, "after pica before-ui exact copy", mCommandBuffers[mCurrentFrame]);
+                mDiagnostics.RecordNriPicaDisplayCopy(true, mNriPicaDisplayCopyPass.LastBarrierCount());
                 snapshot.Initialized = true;
                 target.SceneBeforeUiSerial = target.ContentWriteSerial;
                 mDiagnostics.RecordSceneBeforeUi(true, false);
@@ -295,37 +307,71 @@ GfxRenderingAPIVulkan::NativePicaGeometryPlacement GfxRenderingAPIVulkan::PlaceN
     auto& frame = mFrameResources[mCurrentFrame];
     if (resolution.Cacheable) {
         auto& cached = mNativePicaGeometryBuffers[geometry.Identity];
-        auto& buffer = cached.Buffers[mCurrentFrame];
-        const VkDeviceSize payloadSize = static_cast<VkDeviceSize>(geometry.Payload.size());
-        if (buffer.Buffer == VK_NULL_HANDLE || buffer.Size < payloadSize) {
-            if (buffer.Buffer != VK_NULL_HANDLE) {
-                mNriInterop.ForgetBuffer(buffer.Buffer);
+        auto& slot = cached.Buffers[mCurrentFrame];
+        const auto matches = [&](size_t index) {
+            return cached.Buffers[index] && cached.ContentVersions[index] == geometry.ContentVersion &&
+                   cached.StructuralSignatures[index] == geometry.StructuralSignature;
+        };
+        if (!matches(mCurrentFrame)) {
+            // Another draw in this command buffer can already read the old
+            // version. Its lease must survive even if this slot changes again.
+            if (slot && cached.RecordedFrame[mCurrentFrame] == mFrameCounter)
+                mRetiredNativePicaGeometryBuffers[mCurrentFrame].push_back(std::move(slot));
+            GeometryBufferRef shared;
+            if (mMobileUma) {
+                for (size_t index = 0; index < kFramesInFlight; ++index) {
+                    if (index != mCurrentFrame && matches(index)) {
+                        shared = cached.Buffers[index];
+                        break;
+                    }
+                }
             }
-            DestroyBuffer(buffer);
-            buffer = CreateBuffer(payloadSize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
-            cached.ContentVersions[mCurrentFrame] = 0U;
-            cached.StructuralSignatures[mCurrentFrame] = 0U;
-        }
-        if (cached.ContentVersions[mCurrentFrame] != geometry.ContentVersion ||
-            cached.StructuralSignatures[mCurrentFrame] != geometry.StructuralSignature) {
-            std::memcpy(buffer.Mapped, geometry.Payload.data(), geometry.Payload.size());
-            if (cpuTimings != nullptr) {
-                cpuTimings->GeometryPersistentUploadBytes += geometry.Payload.size();
+            if (shared) {
+                mSharedGeometryBytes += geometry.Payload.size();
+                slot = std::move(shared);
+            } else {
+                // Only a unique allocation from a completed slot is writable.
+                if (!slot || slot.use_count() != 1 || slot->Size < geometry.Payload.size()) {
+                    GeometryBufferRef fresh(new BufferAllocation{}, [this](BufferAllocation* allocation) {
+                        DestroyBuffer(*allocation);
+                        delete allocation;
+                    });
+                    *fresh = CreateBuffer(geometry.Payload.size(),
+                        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+                    slot = std::move(fresh);
+                }
+                std::memcpy(slot->Mapped, geometry.Payload.data(), geometry.Payload.size());
+                if (cpuTimings)
+                    cpuTimings->GeometryPersistentUploadBytes += geometry.Payload.size();
             }
             cached.ContentVersions[mCurrentFrame] = geometry.ContentVersion;
             cached.StructuralSignatures[mCurrentFrame] = geometry.StructuralSignature;
         }
+        cached.RecordedFrame[mCurrentFrame] = mFrameCounter;
+        const auto& buffer = *slot;
         cached.LastUsedFrame = mFrameCounter;
         if (cpuTimings != nullptr) {
             cpuTimings->GeometryPersistentDraws = 1U;
         }
         return { buffer.Buffer, buffer.Size, static_cast<uint8_t*>(buffer.Mapped), 0U, true };
     }
+    // Dynamic geometry has no stable guest version. Only reuse a byte-identical
+    // payload in this frame's live buffer, never a pointer into the guest.
+    if (mMobileUma) {
+        if (auto offset = frame.RecentGeometry.Find(frame.VertexBytesUsed, geometry.Payload)) {
+            mSharedGeometryBytes += geometry.Payload.size();
+            ++mMobileDrawStats.GeometryHits;
+            if (cpuTimings) cpuTimings->GeometryTransientDraws = 1U;
+            return {frame.VertexBuffer.Buffer, frame.VertexBuffer.Size,
+                    static_cast<uint8_t*>(frame.VertexBuffer.Mapped), *offset, false};
+        }
+    }
     const VkDeviceSize baseOffset = EnsureFrameVertexCapacity(geometry.Payload.size());
     std::memcpy(static_cast<uint8_t*>(frame.VertexBuffer.Mapped) + baseOffset, geometry.Payload.data(),
                 geometry.Payload.size());
     frame.VertexBytesUsed = baseOffset + geometry.Payload.size();
+    if (mMobileUma) frame.RecentGeometry.Remember(baseOffset, geometry.Payload);
     if (cpuTimings != nullptr) {
         cpuTimings->GeometryTransientUploadBytes += geometry.Payload.size();
         cpuTimings->GeometryTransientDraws = 1U;
@@ -558,13 +604,10 @@ bool GfxRenderingAPIVulkan::PreparePicaSequenceDraw(
         }
 
         std::vector<Extension::PicaNriSourceVertexStream> streams;
-        std::vector<Extension::PicaNriSourceVertexBinding> sourceBindings;
         std::vector<Extension::PicaNriSourceVertexAttribute> attributes;
         streams.reserve(draw.VertexBindings.size());
-        sourceBindings.reserve(draw.VertexBindings.size());
         for (const auto& binding : draw.VertexBindings) {
             streams.push_back({ { binding.Binding, binding.ByteStride, binding.PerInstance }, binding.Bytes });
-            sourceBindings.push_back({ binding.Binding, binding.ByteStride, binding.PerInstance });
         }
         attributes.reserve(draw.VertexAttributes.size());
         for (const auto& attribute : draw.VertexAttributes) {
@@ -572,7 +615,6 @@ bool GfxRenderingAPIVulkan::PreparePicaSequenceDraw(
                                    static_cast<Extension::PicaNriVertexScalar>(attribute.Format),
                                    attribute.ComponentCount, attribute.ByteOffset });
         }
-        const auto layout = Extension::BuildPicaNriVertexInputLayout(sourceBindings, attributes);
         const auto resolution = mPicaGeometryRegistry.Resolve({
             draw.GeometryIdentity,
             draw.GeometryContentVersion,
@@ -593,6 +635,7 @@ bool GfxRenderingAPIVulkan::PreparePicaSequenceDraw(
             RetireNativePicaGeometry(evicted);
         }
         const auto& geometry = *resolution.Geometry;
+        const auto& layout = *geometry.Layout;
         auto& frame = mFrameResources[mCurrentFrame];
         // An alpha-tested caster samples the textures and lighting LUT the
         // ordered draw resolves, through the same cache (custom replacements
@@ -621,10 +664,13 @@ bool GfxRenderingAPIVulkan::PreparePicaSequenceDraw(
                 return true;
             }
         }
-        // The ordered submission owns the transient arena: a caster that does
-        // not fit stays out of this sample's map rather than exhausting it.
+        // Preserve caster admission with a smaller mobile arena. Placement
+        // can grow the slot, retaining previous buffers until its fence.
+        static const bool explicitVertexBudget = std::getenv("TRIAEVUM_VULKAN_VERTEX_ARENA_KIB") != nullptr;
+        const VkDeviceSize casterBudget = mMobileUma && !explicitVertexBudget
+            ? std::max<VkDeviceSize>(frame.VertexBuffer.Size, 64ull << 20) : frame.VertexBuffer.Size;
         const bool placeable = resolution.Cacheable ||
-            ((frame.VertexBytesUsed + 15U) & ~VkDeviceSize(15U)) + geometry.Payload.size() <= frame.VertexBuffer.Size;
+            ((frame.VertexBytesUsed + 15U) & ~VkDeviceSize(15U)) + geometry.Payload.size() <= casterBudget;
         if (!geometry.PackedValid || !layout.Valid() || layout.Bindings.empty() || layout.Attributes.empty() ||
             !placeable) {
             mDiagnostics.RecordNriDirectionalShadowPreparation(false, !resolution.Cacheable);
@@ -900,8 +946,30 @@ bool GfxRenderingAPIVulkan::PreparePicaSequenceDraw(
     }
 }
 
+static bool NativeGeometryEnabled() {
+    static const bool enabled = [] {
+        const char* setting = std::getenv("TRIAEVUM_HNR_WORLD");
+        return !setting || std::string_view(setting) != "0";
+    }();
+    return enabled;
+}
+
 bool GfxRenderingAPIVulkan::SubmitPicaDraw(
     const GfxNativePicaDrawView& draw, std::string* error) {
+    // Only the live stream encoder is shared. The original draw still owns
+    // shader, skinning, order, blending, stencil and framebuffer dependencies.
+    // The stricter replacement-material contract stays in SubmitOrdered.
+    const bool geometry = NativeGeometryEnabled() && draw.FragmentOperationMode == 0 &&
+                          draw.Composition.Layer != Renderer3ds::PicaCompositionLayer::Unknown;
+    return RecordWorldDraw(draw, error, geometry);
+}
+
+bool GfxRenderingAPIVulkan::SubmitOpaqueWorld(const GfxNativePicaDrawView& draw, std::string* error) {
+    return RecordWorldDraw(draw, error, NativeGeometryEnabled());
+}
+
+bool GfxRenderingAPIVulkan::RecordWorldDraw(
+    const GfxNativePicaDrawView& draw, std::string* error, bool nativeGeometry) {
     Renderer3ds::SlowStepScope slowStep("pica_draw");
     try {
         const bool collectCpuTimings = mDiagnostics.Enabled();
@@ -2162,33 +2230,45 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
             shader.FragmentSource = Extension::IdentifyPicaAotShaderSource(
                 effectiveDraw.FragmentShaderSource);
             shader.FragmentOutputs = shaderVariant.FragmentOutputs;
-            auto preparation = std::make_shared<NativePicaProgramPreparation>();
-            preparation->Stem =
-                "native_pica_" + std::to_string(effectiveDraw.VertexShaderKey) + "_" +
-                std::to_string(effectiveDraw.FragmentShaderKey);
             const auto vertexArtifact = Renderer3ds::FindPicaVertexArtifact(
                 effectiveDraw.VertexArtifacts, effectiveDraw.VertexShaderSource);
             if (!vertexArtifact.Spirv.empty()) {
                 shader.NriVertexSpirv.assign(vertexArtifact.Spirv.begin(), vertexArtifact.Spirv.end());
                 ++mNativeVertexArtifactHits;
-            } else {
-                preparation->ResolveVertex = true;
-                preparation->VertexSource = std::string(effectiveDraw.VertexShaderSource);
             }
-            preparation->Nri = mNriPicaPipelineBridge.Available();
-            if (preparation->Nri)
-                preparation->FragmentSource = std::string(effectiveDraw.FragmentShaderSource);
+            const bool nri = mNriPicaPipelineBridge.Available();
+            std::shared_ptr<NativePicaProgramPreparation> preparation;
+            if (nri && !vertexArtifact.Spirv.empty() && shaderVariant.IsCanonical())
+                preparation = mFragmentLookahead.Take(effectiveDraw.FragmentShaderSourceIdentity,
+                                                      effectiveDraw.FragmentShaderSource);
+            if (preparation) {
+                ++mNativePicaPreparationCounters.LookaheadUsed;
+                mNativePicaPreparationCounters.LookaheadReady += preparation->Task->Done();
+            } else {
+                preparation = std::make_shared<NativePicaProgramPreparation>();
+                preparation->Stem =
+                    "native_pica_" + std::to_string(effectiveDraw.VertexShaderKey) + "_" +
+                    std::to_string(effectiveDraw.FragmentShaderKey);
+                preparation->ResolveVertex = vertexArtifact.Spirv.empty();
+                if (preparation->ResolveVertex)
+                    preparation->VertexSource = std::string(effectiveDraw.VertexShaderSource);
+                preparation->Nri = nri;
+                if (nri) preparation->FragmentSource = std::string(effectiveDraw.FragmentShaderSource);
+            }
+            // The worker never reads this draw-specific inventory metadata.
             preparation->DescriptorSchemaVersion = effectiveDraw.CanonicalDescriptorSchemaVersion;
             preparation->CanonicalPipelineId = effectiveDraw.CanonicalPipelineId;
             preparation->FragmentShaderKey = effectiveDraw.FragmentShaderKey;
             preparation->SettingsRevision = mFrameGraphicsSettingsRevision;
             if (preparation->ResolveVertex || preparation->Nri) {
-                if (mPreparationQueue) {
+                if (mPreparationQueue && !preparation->Task) {
                     preparation->Task = mPreparationQueue->Submit(
                         [this, preparation] { PrepareNativePicaProgram(*preparation); });
                     ++mNativePicaPreparationCounters.ProgramTasks;
-                } else {
+                } else if (!mPreparationQueue) {
+                    Renderer3ds::SlowStepTrace preparationSteps("pica_preparation");
                     PrepareNativePicaProgram(*preparation);
+                    preparationSteps.Mark("inline_shader_program");
                 }
                 shader.Preparation = std::move(preparation);
             }
@@ -2409,12 +2489,15 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
         }
         if (selectedPipeline == nullptr) {
             const auto completionStart = std::chrono::steady_clock::now();
+            Renderer3ds::SlowStepTrace preparationSteps("pica_preparation");
             AdoptNativePicaProgram(shaderIt->second, true);
             const auto shaderReady = std::chrono::steady_clock::now();
+            preparationSteps.Mark("shader_program");
             selectedPipeline = &GetOrCreateNativePicaPipeline(
                 effectiveDraw, shaderIt->second, shaderVariant.Reactive,
                 shaderVariant.Domain, shaderVariant.RequestedFeatures,
                 shaderVariant.AppliedFeatures);
+            preparationSteps.Mark("device_pipeline");
             if (mPreparationQueue) {
                 auto& counters = mNativePicaPreparationCounters;
                 ++counters.CompletedDraws;
@@ -2435,7 +2518,7 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
                         !mFrameReproducibleProgramSelection && !mNativePicaPrepassVariant &&
                         !mNativePicaDrawGeometryGuideAtReset && !selectedProgram->EffectBlock &&
                         mNriPicaPipelineBridge.OwnedPipelineReady(selectedPipeline->Id)) {
-                        mPipelineReplay.History.Observe(DescribeNativePicaPipeline(
+                        mPipelineReplay.Dirty |= mPipelineReplay.History.Observe(DescribeNativePicaPipeline(
                             effectiveDraw, *selectedProgram, shaderVariant.Reactive, shaderVariant.Domain,
                             shaderVariant.RequestedFeatures, shaderVariant.AppliedFeatures, false), pipelineMs);
                     }
@@ -2464,20 +2547,37 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
             mNriPicaPipelineBridge.OwnedPipelineReady(pipelineRecord.Id);
         auto nriDrawOwnership = Extension::PreparePicaNriDrawOwnership(
             nriOwnedDrawsEnabled, nriOwnedPipelineReady);
-        std::vector<Extension::PicaNriSourceVertexStream>
-            nriDrawSourceStreams;
-        std::vector<Extension::PicaNriSourceVertexAttribute>
-            nriDrawSourceAttributes;
-        nriDrawSourceStreams.reserve(draw.VertexBindings.size());
-        for (const auto& binding : draw.VertexBindings) {
-            nriDrawSourceStreams.push_back(
-                { { binding.Binding, binding.ByteStride, binding.PerInstance }, binding.Bytes });
+        // Keep common native layouts on the stack. Oversized layouts
+        // still go through the same registry without truncating streams.
+        using Stream = Extension::PicaNriSourceVertexStream;
+        using Attribute = Extension::PicaNriSourceVertexAttribute;
+        struct WorldLayout {
+            std::array<Stream, 16> Streams;
+            std::array<Attribute, 16> Attributes;
+        };
+        std::optional<WorldLayout> local;
+        std::vector<Stream> streams;
+        std::vector<Attribute> attributes;
+        std::span<Stream> nriDrawSourceStreams;
+        std::span<Attribute> nriDrawSourceAttributes;
+        if (draw.VertexBindings.size() <= 16 && draw.VertexAttributes.size() <= 16) {
+            local.emplace();
+            nriDrawSourceStreams = std::span(local->Streams).first(draw.VertexBindings.size());
+            nriDrawSourceAttributes = std::span(local->Attributes).first(draw.VertexAttributes.size());
+        } else {
+            streams.resize(draw.VertexBindings.size());
+            attributes.resize(draw.VertexAttributes.size());
+            nriDrawSourceStreams = streams;
+            nriDrawSourceAttributes = attributes;
         }
-        nriDrawSourceAttributes.reserve(draw.VertexAttributes.size());
-        for (const auto& attribute : draw.VertexAttributes) {
-            nriDrawSourceAttributes.push_back({ attribute.Location, attribute.Binding,
-                                                static_cast<Extension::PicaNriVertexScalar>(attribute.Format),
-                                                attribute.ComponentCount, attribute.ByteOffset });
+        for (size_t i = 0; i < draw.VertexBindings.size(); ++i) {
+            const auto& b = draw.VertexBindings[i];
+            nriDrawSourceStreams[i] = {{b.Binding, b.ByteStride, b.PerInstance}, b.Bytes};
+        }
+        for (size_t i = 0; i < draw.VertexAttributes.size(); ++i) {
+            const auto& a = draw.VertexAttributes[i];
+            nriDrawSourceAttributes[i] = {a.Location, a.Binding, static_cast<Extension::PicaNriVertexScalar>(a.Format),
+                                          a.ComponentCount, a.ByteOffset};
         }
         const bool directionalShadowGeometry =
             mDirectionalShadowMapBarrierPlan.Valid() &&
@@ -2495,7 +2595,8 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
             draw.Indexed,
             draw.IndicesAre16Bit,
             draw.VertexCount,
-            nriDrawOwnership.Prepared || directionalShadowGeometry || pbrOptions.SeamSoftening,
+            nriDrawOwnership.Prepared || pipelineRecord.VulkanUsesPackedVertices ||
+                directionalShadowGeometry || pbrOptions.SeamSoftening,
         });
         if (geometryResolution.Geometry == nullptr) {
             throw std::runtime_error("native PICA geometry preparation failed");
@@ -2512,13 +2613,9 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
         if (pbrOptions.SeamSoftening && geometry.PackedValid &&
             Extension::HasPicaShaderInstrumentationFeature(
                 drawVariant.AppliedFeatures, Extension::PicaShaderInstrumentationFeature::PbrMaterial)) {
-            std::array<Extension::PicaNriSourceVertexBinding, 16> sourceBindings{};
-            if (nriDrawSourceStreams.size() > sourceBindings.size())
+            if (nriDrawSourceStreams.size() > 16)
                 throw std::runtime_error("PICA seam input exceeds native binding count");
-            for (size_t i = 0; i < nriDrawSourceStreams.size(); ++i)
-                sourceBindings[i] = nriDrawSourceStreams[i].Binding;
-            const auto layout = Extension::BuildPicaNriVertexInputLayout(
-                std::span(sourceBindings).first(nriDrawSourceStreams.size()), nriDrawSourceAttributes);
+            const auto& layout = *geometry.Layout;
             std::array<Renderer3ds::PicaSceneVertexBufferBinding, 16> bindings{};
             if (geometry.PackedBindings.size() > bindings.size())
                 throw std::runtime_error("PICA seam geometry exceeds native binding count");
@@ -2572,23 +2669,16 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
         const VkDeviceSize geometryBaseOffset = placement.BaseOffset;
         const bool persistentGeometry = placement.Persistent;
 
-        std::vector<std::pair<uint32_t, VkDeviceSize>> bindingOffsets;
-        bindingOffsets.reserve(geometry.SourceBindings.size());
-        for (const auto& binding : geometry.SourceBindings) {
-            bindingOffsets.emplace_back(binding.Binding, geometryBaseOffset + binding.Offset);
-        }
-        std::vector<Extension::NriPicaVertexBufferBindingDesc>
-            nriVertexBindings;
-        if (geometry.PackedValid) {
-            nriVertexBindings.reserve(geometry.PackedBindings.size());
-            for (const auto& binding : geometry.PackedBindings) {
-                nriVertexBindings.push_back({
-                    binding.Binding,
-                    geometryBaseOffset + binding.Offset,
-                    binding.Size,
-                    binding.Stride,
-                });
-            }
+        using BoundStream = Extension::NriPicaVertexBufferBindingDesc;
+        std::array<BoundStream, 16> boundStorage;
+        std::vector<BoundStream> boundOverflow;
+        const size_t boundCount = geometry.PackedValid ? geometry.PackedBindings.size() : 0;
+        if (boundCount > boundStorage.size()) boundOverflow.resize(boundCount);
+        const auto nriVertexBindings = boundOverflow.empty()
+            ? std::span(boundStorage).first(boundCount) : std::span(boundOverflow);
+        for (size_t i = 0; i < boundCount; ++i) {
+            const auto& binding = geometry.PackedBindings[i];
+            nriVertexBindings[i] = {binding.Binding, geometryBaseOffset + binding.Offset, binding.Size, binding.Stride};
         }
 
         const VkDeviceSize indexOffset = geometryBaseOffset + geometry.IndexOffset;
@@ -2764,10 +2854,20 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
             drawVariant.AppliedFeatures, Extension::PicaShaderInstrumentationFeature::PbrMaterial);
         const bool uniformShadow = Extension::HasPicaShaderInstrumentationFeature(
             drawVariant.AppliedFeatures, Extension::PicaShaderInstrumentationFeature::DirectionalShadowLighting);
-        // Without a dissolve the receiver never reads the older layout: its
-        // range ends before it.
+        // The canonical specialized program declares only the legacy prefix.
+        // Retain the complete CPU packet for scene analysis and future replays.
+        auto gpuFragment = draw.FragmentUniformBytes;
+        if (mMobileUma && selectedDraw == &effectiveDraw && shaderVariant.IsCanonical() &&
+            draw.FragmentShaderHooks.ValidFor(effectiveDraw.FragmentShaderSource) &&
+            draw.FragmentShaderHooks.Has(Renderer3ds::PicaShaderSemantic::SpecializedFragment) &&
+            !draw.FragmentShaderHooks.Has(Renderer3ds::PicaShaderSemantic::ParametricFragment) &&
+            gpuFragment.size() == Extension::kPicaPackedFragmentUniformSize) {
+            gpuFragment = gpuFragment.first(Extension::kPicaPackedFragmentLegacyUniformSize);
+            mMobileDrawStats.TrimmedBytes += draw.FragmentUniformBytes.size() - gpuFragment.size();
+        }
+        // Without a dissolve the receiver never reads the older layout.
         const VkDeviceSize directionalShadowUniformSize = uniformShadow
-            ? directionalShadowUniforms.UsedBytes() : draw.FragmentUniformBytes.size();
+            ? directionalShadowUniforms.UsedBytes() : gpuFragment.size();
 #if defined(TRIAEVUM_RENDERER_DEVELOPER_TOOLS)
         if (surfaceCandidate && surfaceDebug.ShadowSelected(surfaceOrdinal)) {
             const bool shadowBlob = uniformShadow && surfaceDebug.ShadowBlob(
@@ -2819,9 +2919,13 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
 #endif
         const VkDeviceSize surfacePayloadSize =
             Renderer3ds::PicaSurfaceUniformUploadSize(uniformSurface, drawBalanceApplied);
+        // Both descriptors are read-only and receive the same UI clip patch.
+        // Do not compare contents or read back write-combined memory.
+        const bool sameVertexUniform = previousVertexUniformBytes.data() == draw.VertexUniformBytes.data() &&
+                                       previousVertexUniformBytes.size() == draw.VertexUniformBytes.size();
         const std::array<VkDeviceSize, 7> uniformSizes{
-            draw.VertexUniformBytes.size(), previousVertexUniformBytes.size(),
-            draw.FragmentUniformBytes.size(), uniformShadow ? directionalShadowUniformSize : 0U,
+            draw.VertexUniformBytes.size(), sameVertexUniform ? 0 : previousVertexUniformBytes.size(),
+            gpuFragment.size(), uniformShadow ? directionalShadowUniformSize : 0U,
             uniformToon ? toonBytes.size() : 0U,
             surfacePayloadSize,
             uniformPbr ? sizeof(*pbrUniforms) : 0U};
@@ -2854,14 +2958,59 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
             frame.UniformBytesUsed = offset + bytes.size();
             return offset;
         };
-        const VkDeviceSize vertexUniformOffset =
-            uploadUniform(draw.VertexUniformBytes);
+        // Extended UI patches both vertex blocks later. Give these draws
+        // private ranges so they cannot modify an earlier recorded draw.
+        const bool shareVertex = mMobileUma && draw.UiFrameExtensionY <= 1.0F;
+        const auto uploadVertex = [&](std::span<const uint8_t> bytes) -> VkDeviceSize {
+            if (shareVertex) {
+                if (auto offset = frame.RecentVertex.Find(frame.UniformBytesUsed, bytes)) {
+                    ++mMobileDrawStats.VertexHits;
+                    mSharedUniformBytes += bytes.size();
+                    return *offset;
+                }
+            }
+            const auto offset = uploadUniform(bytes);
+            if (shareVertex) frame.RecentVertex.Remember(offset, bytes);
+            return offset;
+        };
+        const VkDeviceSize vertexUniformOffset = uploadVertex(draw.VertexUniformBytes);
         const VkDeviceSize previousVertexUniformOffset =
-            uploadUniform(previousVertexUniformBytes);
-        const VkDeviceSize fragmentUniformOffset =
-            uploadUniform(draw.FragmentUniformBytes);
+            sameVertexUniform ? vertexUniformOffset : uploadVertex(previousVertexUniformBytes);
+        if (sameVertexUniform) mSharedUniformBytes += draw.VertexUniformBytes.size();
+#if defined(__ANDROID__)
+        uint32_t gradientTextureMask = 0U;
+        if (mTextureMipLimit != 0U) {
+            for (size_t slot = 0; slot < nativeTextures.size(); ++slot) {
+                if (nativeTextures[slot]->EnhancedFiltering && !integerTextures[slot])
+                    gradientTextureMask |= 1U << slot;
+            }
+        }
+        const auto uploadFragmentUniform = [&](std::span<const uint8_t> bytes) {
+            constexpr size_t maskOffset = Extension::kPicaPackedFragmentTextureLodBiasOffset + 3U * sizeof(float);
+            const auto offset = uploadUniform(bytes);
+            if (bytes.size() >= maskOffset + sizeof(float)) {
+                const float mask = static_cast<float>(gradientTextureMask);
+                std::memcpy(static_cast<uint8_t*>(frame.UniformBuffer.Mapped) + offset + maskOffset,
+                            &mask, sizeof(mask));
+            }
+            return offset;
+        };
+        const auto reuseFragment = mMobileUma
+            ? frame.RecentFragment.Find(frame.UniformBytesUsed, gpuFragment, gradientTextureMask) : std::nullopt;
+        const VkDeviceSize fragmentUniformOffset = reuseFragment
+            ? *reuseFragment : uploadFragmentUniform(gpuFragment);
+        if (reuseFragment) {
+            ++mMobileDrawStats.FragmentHits;
+            mSharedUniformBytes += gpuFragment.size();
+        } else if (mMobileUma) {
+            frame.RecentFragment.Remember(fragmentUniformOffset, gpuFragment, gradientTextureMask);
+        }
+#else
+        const auto& uploadFragmentUniform = uploadUniform;
+        const VkDeviceSize fragmentUniformOffset = uploadFragmentUniform(gpuFragment);
+#endif
         const VkDeviceSize directionalShadowUniformOffset = uniformShadow
-            ? uploadUniform(std::span<const uint8_t>(
+            ? uploadFragmentUniform(std::span<const uint8_t>(
                 reinterpret_cast<const uint8_t*>(&directionalShadowUniforms),
                 static_cast<size_t>(directionalShadowUniformSize)))
             : fragmentUniformOffset;
@@ -2872,7 +3021,7 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
             (NativePicaAbSwitches() & Extension::kPicaAbShadowReceiverCull) != 0U) {
             auto unculled = directionalShadowUniforms;
             unculled.Receiver[3] = shadowReceiverOriginalMask;
-            shadowReceiverUnculledOffset = uploadUniform(std::span<const uint8_t>(
+            shadowReceiverUnculledOffset = uploadFragmentUniform(std::span<const uint8_t>(
                 reinterpret_cast<const uint8_t*>(&unculled), static_cast<size_t>(directionalShadowUniformSize)));
         }
         // Inactive extension bindings reuse an existing range; no upload.
@@ -2920,110 +3069,23 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
         const VkDeviceSize seamSize = seamBytes.empty() ? 16U : seamBytes.size();
         finishCpuStage(cpuTimings.UploadMilliseconds);
 
-        const VkDescriptorSet descriptor = AllocateNativePicaDescriptorSet();
-        const VkDescriptorBufferInfo vertexUniform{
-            frame.UniformBuffer.Buffer, vertexUniformOffset,
-            draw.VertexUniformBytes.size()};
-        const VkDescriptorBufferInfo fragmentUniform{
-            frame.UniformBuffer.Buffer, fragmentUniformOffset,
-            draw.FragmentUniformBytes.size()};
-        const VkDescriptorBufferInfo previousVertexUniform{
-            frame.UniformBuffer.Buffer, previousVertexUniformOffset,
-            previousVertexUniformBytes.size()};
-        const VkDescriptorBufferInfo directionalShadowUniform{
-            frame.UniformBuffer.Buffer,
-            directionalShadowUniformOffset,
-            directionalShadowUniformSize};
-        const VkDescriptorBufferInfo toonUniform{
-            frame.UniformBuffer.Buffer, toonUniformOffset, toonUniformSize};
-        const VkDescriptorBufferInfo surfaceUniform{
-            frame.UniformBuffer.Buffer, surfaceUniformOffset, surfaceUniformSize};
-        const VkDescriptorBufferInfo pbrUniform{
-            frame.UniformBuffer.Buffer, pbrUniformOffset, pbrUniformSize};
-        const VkDescriptorBufferInfo seamBuffer{frame.UniformBuffer.Buffer, seamOffset, seamSize};
-        std::array<VkDescriptorImageInfo, Renderer3ds::kPicaPbrTextureCount> pbrImageInfos{};
-        for (size_t role = 0; role < pbrImageInfos.size(); ++role)
-            pbrImageInfos[role] = {pbrSampler, pbrTextures[role]->View, pbrTextures[role]->ImageLayout};
-        std::array<VkDescriptorImageInfo, 3> imageInfos{};
-        for (size_t slot = 0; slot < imageInfos.size(); ++slot) {
-            imageInfos[slot] = {nativeTextures[slot]->Sampler, textures[slot]->View,
-                                textures[slot]->ImageLayout};
-        }
-        const VkDescriptorImageInfo shadowStorage{
-            VK_NULL_HANDLE, renderTarget.ShadowView, VK_IMAGE_LAYOUT_GENERAL};
-        const VkDescriptorImageInfo directionalShadowImage{
-            directionalShadowHistoryBound
-                ? directionalShadowHistory.Sampler
-                : mFallbackTexture.Sampler,
-            directionalShadowHistoryBound
-                ? directionalShadowHistory.View
-                : mFallbackTexture.View,
-            directionalShadowHistoryBound
-                ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                : mFallbackTexture.ImageLayout};
-        const VkDescriptorImageInfo lightingLutImage{
-            lightingLutTexture->Sampler,
-            lightingLutTexture->View,
-            lightingLutTexture->ImageLayout};
-        std::array<VkWriteDescriptorSet, 14 + Renderer3ds::kPicaPbrTextureCount> writes{};
-        writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                     descriptor, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                     nullptr, &vertexUniform, nullptr};
-        for (uint32_t slot = 0; slot < 3; ++slot) {
-            writes[slot + 1U] = {
-                VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, descriptor,
-                slot + 1U, 0, 1,
-                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                &imageInfos[slot], nullptr, nullptr};
-        }
-        writes[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                     descriptor, 4, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                     nullptr, &fragmentUniform, nullptr};
-        writes[5] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                     descriptor, 5, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                     &shadowStorage, nullptr, nullptr};
-        writes[6] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                     descriptor, 6, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                     nullptr, &previousVertexUniform, nullptr};
-        writes[7] = {
-            VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-            descriptor, 10, 0, 1,
-            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            &directionalShadowImage, nullptr, nullptr};
-        writes[8] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                     descriptor, 12, 0, 1,
-                     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                     nullptr, &directionalShadowUniform, nullptr};
-        writes[9] = {
-            VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-            descriptor, 13, 0, 1,
-            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            &lightingLutImage, nullptr, nullptr};
-        writes[10] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                      descriptor, 15, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                      nullptr, &toonUniform, nullptr};
-        writes[11] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                      descriptor, 16, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                      nullptr, &surfaceUniform, nullptr};
-        writes[12] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                      descriptor, 17, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                      nullptr, &pbrUniform, nullptr};
-        for (uint32_t role = 0; role < pbrImageInfos.size(); ++role)
-            writes[13U + role] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                descriptor, 18U + role, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                &pbrImageInfos[role], nullptr, nullptr};
-        writes.back() = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-            descriptor, 26, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &seamBuffer, nullptr};
-        vkUpdateDescriptorSets(mDevice, static_cast<uint32_t>(writes.size() - (pbrOptions.SeamSoftening ? 0U : 1U)),
-                               writes.data(), 0, nullptr);
-        finishCpuStage(cpuTimings.DescriptorMilliseconds);
-
         const bool samplesLiveShadow = std::any_of(
             textures.begin(), textures.end(), [](const TextureRecord* texture) {
                 return texture != nullptr && texture->LiveRenderTargetAlias;
             });
-        if (samplesLiveShadow) {
+        const bool writesShadow = draw.FragmentOperationMode == 3U;
+        // The barrier below covers all prior fragment writes, not just the
+        // attachment set that happened to be active at the next draw.
+        const bool reuseShadowDependency = samplesLiveShadow && !writesShadow && mNativePicaShadowReadsVisible;
+        mMobileDrawStats.Reused += reuseShadowDependency;
+        const bool needsShadowDependency = samplesLiveShadow && !reuseShadowDependency;
+        if (samplesLiveShadow)
+            mDiagnostics.RecordNativePicaShadowRead(reuseShadowDependency);
+        if (needsShadowDependency) {
+            ++mMobileDrawStats.Barriers;
             EndNativePicaRenderPass();
+            if (mGpuProfiler.TimelineEnabled())
+                mGpuProfiler.Mark(mCurrentFrame, "pica live shadow barrier", commandBuffer);
             VkMemoryBarrier shadowVisibility{
                 VK_STRUCTURE_TYPE_MEMORY_BARRIER};
             shadowVisibility.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -3032,9 +3094,15 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
                                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1,
                                  &shadowVisibility, 0, nullptr, 0, nullptr);
+            if (mGpuProfiler.TimelineEnabled())
+                mGpuProfiler.Mark(mCurrentFrame, "after pica live shadow barrier", commandBuffer);
         }
         BeginNativePicaRenderPass(renderTarget);
+        if (needsShadowDependency) mNativePicaShadowReadsVisible = true;
         ApplyPendingNativePicaMemoryFills(renderTarget);
+        // Relinquish the dependency before recording the producer, including
+        // a draw the prepass window may defer until the next scope boundary.
+        if (writesShadow) mNativePicaShadowReadsVisible = false;
         // Preparation is independent of the render scope. Ownership must be
         // finalized only after the current target's scope has been opened;
         // checking the previous scope here used to force its first draw
@@ -3061,6 +3129,112 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
                 ", fragment_shader=" +
                 std::to_string(draw.FragmentShaderKey) +
                 ", packed_error=" + geometry.PackedError + "]");
+        }
+        // Ownership depends on the newly opened scope. NRI has its own
+        // descriptor pool and updates all bindings in BindOwnedDraw. Only
+        // the Vulkan fallback needs this set, shared by all scissor parts.
+        VkDescriptorSet descriptor = VK_NULL_HANDLE;
+        if (!nriOwnedDraw) {
+            finishCpuStage(cpuTimings.CommandMilliseconds);
+            descriptor = AllocateNativePicaDescriptorSet();
+            const VkDescriptorBufferInfo vertexUniform{
+                frame.UniformBuffer.Buffer, vertexUniformOffset,
+                draw.VertexUniformBytes.size()};
+            const VkDescriptorBufferInfo fragmentUniform{
+                frame.UniformBuffer.Buffer, fragmentUniformOffset,
+                gpuFragment.size()};
+            const VkDescriptorBufferInfo previousVertexUniform{
+                frame.UniformBuffer.Buffer, previousVertexUniformOffset,
+                previousVertexUniformBytes.size()};
+            const VkDescriptorBufferInfo directionalShadowUniform{
+                frame.UniformBuffer.Buffer,
+                directionalShadowUniformOffset,
+                directionalShadowUniformSize};
+            const VkDescriptorBufferInfo toonUniform{
+                frame.UniformBuffer.Buffer, toonUniformOffset, toonUniformSize};
+            const VkDescriptorBufferInfo surfaceUniform{
+                frame.UniformBuffer.Buffer, surfaceUniformOffset, surfaceUniformSize};
+            const VkDescriptorBufferInfo pbrUniform{
+                frame.UniformBuffer.Buffer, pbrUniformOffset, pbrUniformSize};
+            const VkDescriptorBufferInfo seamBuffer{frame.UniformBuffer.Buffer, seamOffset, seamSize};
+            std::array<VkDescriptorImageInfo, Renderer3ds::kPicaPbrTextureCount> pbrImageInfos{};
+            for (size_t role = 0; role < pbrImageInfos.size(); ++role)
+                pbrImageInfos[role] = {pbrSampler, pbrTextures[role]->View, pbrTextures[role]->ImageLayout};
+            std::array<VkDescriptorImageInfo, 3> imageInfos{};
+            for (size_t slot = 0; slot < imageInfos.size(); ++slot) {
+                imageInfos[slot] = {nativeTextures[slot]->Sampler, textures[slot]->View,
+                                    textures[slot]->ImageLayout};
+            }
+            const VkDescriptorImageInfo shadowStorage{
+                VK_NULL_HANDLE, renderTarget.ShadowView, VK_IMAGE_LAYOUT_GENERAL};
+            const VkDescriptorImageInfo directionalShadowImage{
+                directionalShadowHistoryBound
+                    ? directionalShadowHistory.Sampler
+                    : mFallbackTexture.Sampler,
+                directionalShadowHistoryBound
+                    ? directionalShadowHistory.View
+                    : mFallbackTexture.View,
+                directionalShadowHistoryBound
+                    ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                    : mFallbackTexture.ImageLayout};
+            const VkDescriptorImageInfo lightingLutImage{
+                lightingLutTexture->Sampler,
+                lightingLutTexture->View,
+                lightingLutTexture->ImageLayout};
+            std::array<VkWriteDescriptorSet, 14 + Renderer3ds::kPicaPbrTextureCount> writes{};
+            writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                         descriptor, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                         nullptr, &vertexUniform, nullptr};
+            for (uint32_t slot = 0; slot < 3; ++slot) {
+                writes[slot + 1U] = {
+                    VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, descriptor,
+                    slot + 1U, 0, 1,
+                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    &imageInfos[slot], nullptr, nullptr};
+            }
+            writes[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                         descriptor, 4, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                         nullptr, &fragmentUniform, nullptr};
+            writes[5] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                         descriptor, 5, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                         &shadowStorage, nullptr, nullptr};
+            writes[6] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                         descriptor, 6, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                         nullptr, &previousVertexUniform, nullptr};
+            writes[7] = {
+                VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                descriptor, 10, 0, 1,
+                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                &directionalShadowImage, nullptr, nullptr};
+            writes[8] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                         descriptor, 12, 0, 1,
+                         VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                         nullptr, &directionalShadowUniform, nullptr};
+            writes[9] = {
+                VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                descriptor, 13, 0, 1,
+                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                &lightingLutImage, nullptr, nullptr};
+            writes[10] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                          descriptor, 15, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                          nullptr, &toonUniform, nullptr};
+            writes[11] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                          descriptor, 16, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                          nullptr, &surfaceUniform, nullptr};
+            writes[12] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                          descriptor, 17, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                          nullptr, &pbrUniform, nullptr};
+            for (uint32_t role = 0; role < pbrImageInfos.size(); ++role)
+                writes[13U + role] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                    descriptor, 18U + role, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    &pbrImageInfos[role], nullptr, nullptr};
+            writes.back() = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                descriptor, 26, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &seamBuffer, nullptr};
+            vkUpdateDescriptorSets(mDevice, static_cast<uint32_t>(writes.size() - (pbrOptions.SeamSoftening ? 0U : 1U)),
+                                   writes.data(), 0, nullptr);
+            finishCpuStage(cpuTimings.DescriptorMilliseconds);
+
+            ++mMobileDrawStats.VulkanSets;
         }
         // A UI-classified draw whose geometry covers the colour target this
         // frame's scene drew into is not a placed UI element but frame content
@@ -3151,6 +3325,7 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
                 std::memcpy(static_cast<uint8_t*>(frame.UniformBuffer.Mapped) + offset +
                                 Extension::kPicaPackedVertexClipScaleDeltaOffset,
                             clipScaleDelta.data(), sizeof(clipScaleDelta));
+                if (sameVertexUniform) break;
             }
         }
         const float framebufferScaleX = rasterCanvas.ScaleX;
@@ -3312,8 +3487,14 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
         }
 
         Extension::NriPicaOwnedDrawDesc nriDraw;
-        Extension::PicaNriVertexInputLayout sceneVertexLayout;
+        static const Extension::PicaNriVertexInputLayout emptyLayout;
+        const auto& sceneVertexLayout = geometry.Layout ? *geometry.Layout : emptyLayout;
         if (nriOwnedDraw) {
+            nriDraw.NativeGeometry = nativeGeometry;
+            nriDraw.DirectMaterial = selectedDraw == &effectiveDraw && shaderVariant.IsCanonical() &&
+                draw.FragmentShaderHooks.Has(Renderer3ds::PicaShaderSemantic::DirectMaterial);
+            nriDraw.ComplexMaterial = nriDraw.DirectMaterial &&
+                draw.FragmentShaderHooks.Has(Renderer3ds::PicaShaderSemantic::ComplexMaterial);
             nriDraw.FrameIndex = mCurrentFrame;
             nriDraw.FrameId = mFrameCounter;
             nriDraw.PipelineId = pipelineRecord.Id;
@@ -3326,7 +3507,7 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
                 {vertexUniformOffset,
                  draw.VertexUniformBytes.size()},
                 {fragmentUniformOffset,
-                 draw.FragmentUniformBytes.size()},
+                 gpuFragment.size()},
                 {previousVertexUniformOffset,
                  previousVertexUniformBytes.size()},
                 {directionalShadowUniformOffset,
@@ -3345,7 +3526,7 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
             nriDraw.VertexOrIndexCount =
                 draw.Indexed ? indexCount : draw.VertexCount;
             nriDraw.BaseVertex = draw.BaseVertex;
-            const auto bindTexture = [anisotropy = mTextureAnisotropy](Extension::NriPicaTextureBindingDesc& destination,
+            const auto bindTexture = [anisotropy = mTextureAnisotropy, mipLimit = mTextureMipLimit](Extension::NriPicaTextureBindingDesc& destination,
                                         const TextureRecord& texture, const TextureRecord& sampler,
                                         VkFormat format, bool integer) {
                 destination.Image = texture.NriImage;
@@ -3362,17 +3543,54 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
                 destination.AddressU = ToNativePicaVkAddressMode(sampler.SamplerState.WrapS);
                 destination.AddressV = ToNativePicaVkAddressMode(sampler.SamplerState.WrapT);
                 destination.MipBias = sampler.SamplerState.LodBias;
-                const uint32_t highestMip = texture.UploadedMipLevels > 0U ? texture.UploadedMipLevels - 1U : 0U;
+                uint32_t highestMip = texture.UploadedMipLevels > 0U ? texture.UploadedMipLevels - 1U : 0U;
+                if (mipLimit > 0U) {
+                    const uint32_t firstMip = std::min(sampler.SamplerState.MinMipLevel, highestMip);
+                    highestMip = std::min(highestMip, firstMip + mipLimit - 1U);
+                }
                 destination.MaxLod = static_cast<float>(std::min(sampler.SamplerState.MaxMipLevel, highestMip));
                 destination.MinLod = static_cast<float>(std::min(sampler.SamplerState.MinMipLevel, highestMip));
                 destination.Integer = integer;
                 // Graphics.Textures.Anisotropy, as RecreateSampler applies it.
-                destination.Anisotropy = !integer && destination.MinFilter == VK_FILTER_LINEAR
-                    ? static_cast<uint8_t>(anisotropy) : uint8_t{1};
+                const bool eligible = !integer && destination.MinFilter == VK_FILTER_LINEAR
+#if defined(__ANDROID__)
+                    && sampler.EnhancedFiltering
+#endif
+                    ;
+                destination.Anisotropy = eligible ? static_cast<uint8_t>(anisotropy) : uint8_t{1};
             };
             for (size_t slot = 0; slot < nriDraw.Textures.size(); ++slot)
                 bindTexture(nriDraw.Textures[slot], *textures[slot], *nativeTextures[slot],
                     textureFormats[slot], integerTextures[slot]);
+            auto& audit = mMobileDrawStats;
+            ++audit.Draws;
+            if (selectedDraw != &effectiveDraw) ++audit.Alternate;
+            else if (draw.FragmentShaderHooks.Has(Renderer3ds::PicaShaderSemantic::DirectMaterial)) {
+                audit.Decorated += !shaderVariant.IsCanonical();
+                audit.SceneMaterials += shaderVariant.IsCanonical() &&
+                    draw.Composition.Provenance == Renderer3ds::PicaCompositionProvenance::NativeControlFlow &&
+                    Renderer3ds::PicaCompositionReceivesSurfaceLighting(draw.Composition.Layer);
+            } else if (draw.Composition.Layer == Renderer3ds::PicaCompositionLayer::Unknown) ++audit.Unknown;
+            else {
+                ++audit.General;
+                audit.ProjectedShadows += draw.Composition.NativeProjectedShadow;
+                if (Renderer3ds::PicaCompositionReceivesSurfaceLighting(draw.Composition.Layer)) {
+                    ++audit.World;
+                    audit.WorldParametric += draw.FragmentShaderHooks.Has(Renderer3ds::PicaShaderSemantic::ParametricFragment);
+                    audit.WorldCmb += draw.Composition.Provenance == Renderer3ds::PicaCompositionProvenance::NativeCmbDrawPass;
+                    audit.WorldUnmatched += draw.FragmentShaderHooks.Has(Renderer3ds::PicaShaderSemantic::UnmatchedMeshInput);
+                }
+                audit.Ui += draw.Composition.Layer == Renderer3ds::PicaCompositionLayer::Ui;
+            }
+            for (size_t slot = 0; slot < nriDraw.Textures.size(); ++slot) {
+                if (!draw.FragmentShaderHooks.SamplesTexture(slot)) continue;
+                ++audit.Sampled;
+                const auto& binding = nriDraw.Textures[slot];
+                if (binding.Anisotropy > 1) {
+                    ++audit.Anisotropic;
+                    audit.SingleLevel += binding.MaxLod == binding.MinLod;
+                }
+            }
             for (size_t role = 0; role < nriDraw.PbrTextures.size(); ++role)
                 bindTexture(nriDraw.PbrTextures[role], *pbrTextures[role],
                     pbrMaterial ? *nativeTextures[pbrOptions.TextureSlot] : mFallbackTexture,
@@ -3500,13 +3718,6 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
             nriDraw.StencilTest = draw.Stencil.Enabled;
             nriDraw.StencilReference = draw.Stencil.Reference;
 
-            std::vector<Extension::PicaNriSourceVertexBinding> shadowSourceBindings;
-            shadowSourceBindings.reserve(draw.VertexBindings.size());
-            for (const auto& binding : draw.VertexBindings) {
-                shadowSourceBindings.push_back({ binding.Binding, binding.ByteStride, binding.PerInstance });
-            }
-            sceneVertexLayout =
-                Extension::BuildPicaNriVertexInputLayout(shadowSourceBindings, nriDrawSourceAttributes);
         }
         // An isolated draw (the title logo) is an object of its own: it casts
         // no shadow into the scene and is no scene distance field geometry.
@@ -3520,13 +3731,15 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
                 Extension::PicaExtensionPass::DirectionalShadowLighting) &&
             AdmitsOpaqueSceneGeometry(draw);
         if (nriOwnedDraw && !nativeMemoryOnly) {
-            std::vector<Extension::PicaSceneVertexBufferBinding>
-                sceneVertexBindings;
-            sceneVertexBindings.reserve(nriVertexBindings.size());
-            for (const auto& binding : nriVertexBindings) {
-                sceneVertexBindings.push_back(
-                    { binding.Binding, binding.Offset, binding.Size,
-                      binding.Stride });
+            using SceneStream = Extension::PicaSceneVertexBufferBinding;
+            std::array<SceneStream, 16> sceneStorage;
+            std::vector<SceneStream> sceneOverflow;
+            if (boundCount > sceneStorage.size()) sceneOverflow.resize(boundCount);
+            const auto sceneVertexBindings = sceneOverflow.empty()
+                ? std::span(sceneStorage).first(boundCount) : std::span(sceneOverflow);
+            for (size_t i = 0; i < boundCount; ++i) {
+                const auto& binding = nriVertexBindings[i];
+                sceneVertexBindings[i] = {binding.Binding, binding.Offset, binding.Size, binding.Stride};
             }
             Renderer3ds::VirtualShadowCaster shadowCaster;
             Extension::DirectionalShadowMatrix shadowViewToWorld;
@@ -3873,7 +4086,7 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
                     exactMotionHistory,
                 .FragmentUniformOffset = fragmentUniformOffset,
                 .FragmentUniformSize =
-                    draw.FragmentUniformBytes.size(),
+                    gpuFragment.size(),
                 .SurfaceLightingUniformOffset = uniformSurface ? surfaceUniformOffset : 0U,
                 .SurfaceLightingUniformSize = uniformSurface ? surfaceUniformSize : 0U,
                 .GeometryBuffer = {
@@ -4032,7 +4245,7 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
                     if (mNativePicaRenderPassActive && mActiveNativePicaRenderTarget == &renderTarget) {
                         NativePicaPrepassDraw deferred;
                         deferred.Desc = nriDraw;
-                        deferred.Bindings = nriVertexBindings;
+                        deferred.Bindings.assign(nriVertexBindings.begin(), nriVertexBindings.end());
                         deferred.Desc.VertexBindings = {};
                         for (uint32_t part = 0; part < scissorParts.Count; ++part) {
                             const auto rect = scissorParts.Rects[part];
@@ -4147,7 +4360,8 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
             shadingRate = Renderer3ds::PicaVrs::DrawRate(
                 true, draw.DepthTestEnabled || draw.DepthWriteEnabled,
                 fragment.find("gl_FragDepth") != std::string_view::npos,
-                RunsDiscardingAlphaTest(draw) || fragment.find("discard") != std::string_view::npos);
+                RunsDiscardingAlphaTest(draw) || fragment.find("discard") != std::string_view::npos,
+                mNativePicaSampleCount);
         }
         nriDraw.ShadingRate = shadingRate;
         // Records the draw once per scissor part with `drawPipeline` (the
@@ -4172,15 +4386,32 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
             }
             nriPipelineBound = nriOwnedDrawBound;
             if (!nriOwnedDrawBound) {
-                pipeline = GetOrCreateNativePicaPipeline(*selectedDraw, *selectedProgram, drawVariant.Reactive,
-                                                         drawVariant.Domain, drawVariant.RequestedFeatures,
-                                                         drawVariant.AppliedFeatures, false, false, true)
-                               .Vulkan;
+                const auto& vulkanPipeline = GetOrCreateNativePicaPipeline(
+                    *selectedDraw, *selectedProgram, drawVariant.Reactive, drawVariant.Domain,
+                    drawVariant.RequestedFeatures, drawVariant.AppliedFeatures, false, false, true);
+                pipeline = vulkanPipeline.Vulkan;
+                if (vulkanPipeline.VulkanUsesPackedVertices && !geometry.PackedValid)
+                    throw std::runtime_error("native PICA vertex conversion failed for the Vulkan pipeline");
                 nriPipelineBound = mNriPicaPipelineBridge.Bind(mCurrentFrame, pipeline);
                 if (!nriPipelineBound)
                     vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-                for (const auto& [binding, offset] : bindingOffsets) {
-                    vkCmdBindVertexBuffers(commandBuffer, binding, 1, &geometryBuffer, &offset);
+                const auto& vertexBindings = vulkanPipeline.VulkanUsesPackedVertices
+                    ? geometry.PackedBindings : geometry.SourceBindings;
+                // Vulkan updates consecutive binding slots in one command.
+                // Keep gaps and repeated slots in the original binding order.
+                std::array<VkBuffer, 16> buffers;
+                std::array<VkDeviceSize, 16> offsets;
+                for (size_t first = 0; first < vertexBindings.size();) {
+                    const uint32_t firstBinding = vertexBindings[first].Binding;
+                    uint32_t count = 0;
+                    do {
+                        buffers[count] = geometryBuffer;
+                        offsets[count] = geometryBaseOffset + vertexBindings[first + count].Offset;
+                        ++count;
+                    } while (count < buffers.size() && first + count < vertexBindings.size() &&
+                             vertexBindings[first + count].Binding == uint64_t{firstBinding} + count);
+                    vkCmdBindVertexBuffers(commandBuffer, firstBinding, count, buffers.data(), offsets.data());
+                    first += count;
                 }
                 vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, mNativePicaPipelineLayout, 0, 1,
                                         &descriptor, 0, nullptr);
@@ -4215,17 +4446,28 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
         // recorded with the switch on and off from the same attachment
         // contents; both results are read back and compared bitwise.
         const Renderer3ds::PicaDevicePipelineRecord* abVariant = nullptr;
-        if (!prepassDeferred && NativePicaAbArmed() && renderTarget.NormalGuideView != VK_NULL_HANDLE &&
-            recordedScissorParts != 0U &&
-            !RasterStats::Enabled() && coveragePipeline == nullptr) {
+        const bool abArmed = !prepassDeferred && NativePicaAbArmed();
+        const bool opaqueRasterAb = mNativePicaAb.OpaqueRaster;
+        if (abArmed && recordedScissorParts != 0U && !RasterStats::Enabled() && coveragePipeline == nullptr &&
+            (opaqueRasterAb ? draw.NativeOpaqueDepthColorMask.has_value() && draw.FragmentOperationMode == 0U &&
+                                  !draw.Blend.Enabled && !draw.AlphaTestEnabled && !draw.Stencil.Enabled
+                            : renderTarget.NormalGuideView != VK_NULL_HANDLE)) {
+            auto rasterDraw = *selectedDraw;
+            if (opaqueRasterAb) {
+                const uint32_t mask = *draw.NativeOpaqueDepthColorMask;
+                rasterDraw.ColorWriteMask = (mask >> 8U) & 0xFU;
+                rasterDraw.DepthTestEnabled = (mask & 1U) != 0U;
+                rasterDraw.DepthWriteEnabled = (mask & 0x1000U) != 0U;
+                rasterDraw.DepthCompare = static_cast<Renderer3ds::PicaCompareFunction>((mask >> 4U) & 7U);
+            }
             Extension::SetPicaAbOverride(NativePicaAbSwitches());
             abVariant = &GetOrCreateNativePicaPipeline(
-                *selectedDraw, *selectedProgram, drawVariant.Reactive, drawVariant.Domain,
+                rasterDraw, *selectedProgram, drawVariant.Reactive, drawVariant.Domain,
                 drawVariant.RequestedFeatures, drawVariant.AppliedFeatures, false, false, !nriOwnedDraw,
                 selectedDraw == &uberDraw ? NativePicaPipelineAcquisition::Libraries
                                           : NativePicaPipelineAcquisition::Blocking);
             Extension::SetPicaAbOverride(0U);
-            if (abVariant->Id.Value == pipelineRecord.Id.Value ||
+            if ((!opaqueRasterAb && abVariant->Id.Value == pipelineRecord.Id.Value) ||
                 (nriOwnedDraw && !mNriPicaPipelineBridge.OwnedPipelineReady(abVariant->Id)))
                 abVariant = nullptr;
             // TRIAEVUM_AB_BLEND_ONLY=1: only draws with blending enabled.
@@ -4233,7 +4475,7 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
                 const char* value = std::getenv("TRIAEVUM_AB_BLEND_ONLY");
                 return value != nullptr && value[0] == '1';
             }();
-            if (blendOnly && !draw.Blend.Enabled) abVariant = nullptr;
+            if (!opaqueRasterAb && blendOnly && !draw.Blend.Enabled) abVariant = nullptr;
             if (abVariant != nullptr && mNativePicaAb.SkipRemaining != 0U) {
                 --mNativePicaAb.SkipRemaining;
                 abVariant = nullptr;
@@ -4242,7 +4484,7 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
         // The receiver cull is a uniform switch, not a pipeline one: a draw
         // whose mask it cleared is recorded with the uncleared copy as B.
         bool abShadowReceiver = false;
-        if (abVariant == nullptr && !prepassDeferred && NativePicaAbArmed() && nriOwnedDraw &&
+        if (!opaqueRasterAb && abVariant == nullptr && abArmed && nriOwnedDraw &&
             shadowReceiverUnculledOffset.has_value() && renderTarget.NormalGuideView != VK_NULL_HANDLE &&
             recordedScissorParts != 0U && !RasterStats::Enabled() && coveragePipeline == nullptr) {
             if (mNativePicaAb.SkipRemaining != 0U)
@@ -4265,11 +4507,12 @@ bool GfxRenderingAPIVulkan::SubmitPicaDraw(
             });
         } else if (abVariant != nullptr) {
             char label[160];
-            std::snprintf(label, sizeof(label), "pipeline=%llx layer=%u blend=%u nri_owned=%u program=%s",
+            std::snprintf(label, sizeof(label), "pipeline=%llx layer=%u blend=%u nri_owned=%u program=%s%s",
                           static_cast<unsigned long long>(draw.CanonicalPipelineId),
                           static_cast<unsigned>(draw.Composition.Layer), draw.Blend.Enabled ? 1U : 0U,
                           nriOwnedDraw ? 1U : 0U,
-                          selectedDraw == &uberDraw ? "uber" : "specialized");
+                          selectedDraw == &uberDraw ? "uber" : "specialized",
+                          opaqueRasterAb ? " cmb_opaque_raster" : "");
             // Variant B: the switch on (or, for the control, the selected
             // pipeline again), recorded first and then undone.
             const bool control = NativePicaAbControl();
@@ -4379,6 +4622,7 @@ void GfxRenderingAPIVulkan::TryRenderWorldDebugLines(NativePicaRenderTarget& tar
                                 2.0F * mTemporalJitterPixels[1] / static_cast<float>(target.Height) }
         : std::array<float, 2>{};
     BeginNativePicaRenderPass(target);
+    mNriPicaPipelineBridge.InvalidateDrawState();
     const bool drawn = mWorldDebugLinePass.Draw(
         mCommandBuffers[mCurrentFrame], mCurrentFrame, mFrameCounter, target.Width, target.Height, *lines,
         perspective->WorldToClip, jitterNdc, mFramePicaAttachmentRequirements);
@@ -4469,6 +4713,7 @@ bool GfxRenderingAPIVulkan::TryRenderInteractiveGrass(
         Extension::GrassStageTimer drawTimer(Extension::GrassStage::Draw);
         if (Extension::GrassStageProfileEnabled())
             mGpuProfiler.BeginScope(mCurrentFrame, Extension::GpuProfileScope::GrassBlades, mCommandBuffers[mCurrentFrame]);
+        mNriPicaPipelineBridge.InvalidateDrawState();
         executed = mInteractiveGrassPass.DrawPrepared(
             mCommandBuffers[mCurrentFrame],
             target.Width, target.Height,

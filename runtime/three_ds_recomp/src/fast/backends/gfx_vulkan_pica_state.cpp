@@ -438,9 +438,9 @@ bool GfxRenderingAPIVulkan::CapturePicaTextureCache(
             if (key.GpuCopyIdentity != 0U) {
                 continue;
             }
-            // A texture-pack replacement is a function of the restoring
-            // renderer's texture settings, not of the game moment.
-            if (key.CustomReplacement) {
+            // Derived filtering and texture-pack entries are rebuilt from
+            // the current settings after restoring the guest state.
+            if (key.CustomReplacement || key.EnhancedFiltering) {
                 continue;
             }
             const auto expectedBytes = NativePicaDecodedMipChainSize(

@@ -30,6 +30,10 @@ struct PicaTextureCopyRegion {
     uint32_t Width = 0, Height = 0;
 };
 
+[[nodiscard]] constexpr bool PicaDisplayTransferOutputIsTiled(uint32_t flags) noexcept {
+    return ((flags & 2U) != 0U) != ((flags & 0x20U) != 0U);
+}
+
 // The tiled surface a DisplayTransfer writes into texture memory: complete 8x8
 // tile rows of its post-scale extent in the output format. The GX words are
 // the native ones (InputSize/OutputSize as height << 16 | width, before the
@@ -42,7 +46,7 @@ inline std::optional<PicaTiledCopySurface> PlanPicaTiledTransferResult(
     const uint32_t outputWidth = outputSize & 0xFFFFU, outputHeight = outputSize >> 16U;
     const uint32_t scaling = (flags >> 24U) & 3U;
     const uint32_t inputFormat = (flags >> 8U) & 7U, outputFormat = (flags >> 12U) & 7U;
-    const bool outputTiled = ((flags & 2U) != 0U) != ((flags & 0x20U) != 0U);
+    const bool outputTiled = PicaDisplayTransferOutputIsTiled(flags);
     if (!outputTiled || (flags & (1U | 2U | 8U | 0x10000U)) != 0U || scaling > 2U ||
         inputFormat > 4U || outputFormat > 4U || inputWidth == 0U || inputHeight == 0U ||
         outputWidth == 0U || outputHeight == 0U || outputWidth > inputWidth ||

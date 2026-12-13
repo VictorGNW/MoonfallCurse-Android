@@ -34,6 +34,9 @@ class SpirvCache {
     static constexpr uint64_t MaximumEntryBytes = 16 * 1024 * 1024;
     void Configure(std::filesystem::path directory, std::string compilerContract, size_t residentBudget = 0);
     std::vector<uint32_t> Resolve(std::string_view source, SpirvStage stage, const Compile& compile);
+    // Background prewarm only. A recipe cannot supply paths or bytecode.
+    void VisitForPrewarm(SpirvStage stage, const std::function<bool(size_t)>& wanted,
+        const std::function<bool(std::string_view, std::vector<uint32_t>)>& visit);
     SpirvCacheStats Stats() const {
         std::lock_guard lock(mStatsMutex);
         return mStats;

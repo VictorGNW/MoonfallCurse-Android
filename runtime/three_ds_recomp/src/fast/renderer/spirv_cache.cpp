@@ -109,6 +109,33 @@ bool SpirvCache::Load(const std::filesystem::path& path, std::string_view source
     return true;
 }
 
+void SpirvCache::VisitForPrewarm(SpirvStage stage, const std::function<bool(size_t)>& wanted,
+        const std::function<bool(std::string_view, std::vector<uint32_t>)>& visit) {
+    if (!Enabled()) return;
+    std::error_code ec;
+    size_t examined = 0, budget = 8 * 1024 * 1024;
+    for (std::filesystem::directory_iterator it(mDirectory, ec), end;
+         !ec && it != end && examined++ < 2048; it.increment(ec)) {
+        const auto& path = it->path();
+        if (path.extension() != ".spvc" || !std::filesystem::is_regular_file(it->symlink_status(ec))) continue;
+        const auto size = it->file_size(ec);
+        if (ec || size < kHeaderBytes || size > budget) continue;
+        std::ifstream file(path, std::ios::binary);
+        std::array<uint8_t, kHeaderBytes> header{};
+        if (!file.read(reinterpret_cast<char*>(header.data()), header.size())) continue;
+        const auto length = Read(header, 16, 4);
+        if (Read(header, 8, 4) != static_cast<uint32_t>(stage) ||
+            Read(header, 12, 4) != mCompilerContract.size() || !length || length > 128 * 1024 ||
+            kHeaderBytes + mCompilerContract.size() + length > size || !wanted(length)) continue;
+        budget -= size;
+        file.seekg(mCompilerContract.size(), std::ios::cur);
+        std::string source(length, '\0');
+        if (!file.read(source.data(), source.size()) || EntryPath(source, stage) != path) continue;
+        std::vector<uint32_t> words;
+        if (Load(path, source, stage, words) && visit(source, std::move(words))) break;
+    }
+}
+
 bool SpirvCache::Store(const std::filesystem::path& path, std::string_view source,
                        SpirvStage stage, const std::vector<uint32_t>& words) {
     const uint64_t size = mCompilerContract.size() + source.size() + uint64_t{words.size()} * 4;
