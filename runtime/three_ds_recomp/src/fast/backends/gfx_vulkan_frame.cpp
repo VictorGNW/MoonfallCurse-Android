@@ -764,14 +764,20 @@ void GfxRenderingAPIVulkan::StartFrame() {
     }
     if (mFrameCounter && mFrameCounter % 240 == 0) {
         const auto& s = mMobileDrawStats;
+        const auto layouts = mPicaGeometryRegistry.Stats();
         const auto n = [](uint64_t v) { return static_cast<unsigned long long>(v); };
         std::fprintf(stderr, "TRIAEVUM_MOBILE_DRAW frame=%llu nri=%llu direct_instrumented=%llu "
             "unclassified=%llu general=%llu alternate=%llu sampled_slots=%llu anisotropic=%llu "
             "single_level=%llu shadow_barriers=%llu shadow_reused=%llu load_clears=%llu "
-            "vk_fallback_sets=%llu general_world=%llu general_ui=%llu general_projected_shadows=%llu\n",
+            "vk_fallback_sets=%llu general_world=%llu general_ui=%llu general_projected_shadows=%llu "
+            "geometry_hits=%llu vertex_hits=%llu fragment_hits=%llu trimmed_bytes=%llu "
+            "general_world_parametric=%llu general_world_cmb=%llu general_world_unmatched=%llu "
+            "layout_hits_total=%llu layout_misses_total=%llu\n",
             n(mFrameCounter), n(s.Draws), n(s.Decorated), n(s.Unknown), n(s.General), n(s.Alternate),
             n(s.Sampled), n(s.Anisotropic), n(s.SingleLevel), n(s.Barriers), n(s.Reused), n(s.LoadClears),
-            n(s.VulkanSets), n(s.World), n(s.Ui), n(s.ProjectedShadows));
+            n(s.VulkanSets), n(s.World), n(s.Ui), n(s.ProjectedShadows),
+            n(s.GeometryHits), n(s.VertexHits), n(s.FragmentHits), n(s.TrimmedBytes),
+            n(s.WorldParametric), n(s.WorldCmb), n(s.WorldUnmatched), n(layouts.LayoutHits), n(layouts.LayoutMisses));
         mMobileDrawStats = {};
     }
     // A mobile process can exit without shutdown. Publish slow recipes on a worker.
@@ -937,6 +943,7 @@ void GfxRenderingAPIVulkan::StartFrame() {
     mImagesInFlight[mCurrentImage] = mInFlightFences[mCurrentFrame];
     if (frame.VertexBytesUsed > mPeakFrameVertexBytes) mPeakFrameVertexBytes = frame.VertexBytesUsed;
     frame.VertexBytesUsed = 0;
+    frame.RecentGeometry.Reset();
     frame.UniformBytesUsed = 0;
     frame.SurfaceLightingUniformOffset.reset();
     frame.BalancedSurfaceUniforms.Reset();

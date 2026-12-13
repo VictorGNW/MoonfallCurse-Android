@@ -15,11 +15,13 @@ struct ComplexMaterial {
     struct Operand {
         uint8_t Source = 0, Modifier = 0;
         int Value = Zero;
+        bool operator==(const Operand&) const = default;
     };
     struct ValueNode {
         std::array<Operand, 3> Inputs{};
         uint8_t Op = 0, Arity = 0, Scale = 1;
         bool DotAlpha = false;
+        bool operator==(const ValueNode&) const = default;
     };
 
     static constexpr int Zero = -1, InitialBuffer = -2;
@@ -45,6 +47,7 @@ struct ComplexMaterial {
                 node.DotAlpha = lane && (w[2] & 15U) == 7;
                 node.Arity = node.DotAlpha ? 0 : !node.Op ? 1 :
                     (node.Op == 4 || node.Op == 8 || node.Op == 9) ? 3 : 2;
+                bool stageConstant = false;
                 const auto sources = w[0] >> (lane * 16);
                 for (unsigned i = 0; i < node.Arity; ++i) {
                     auto& in = node.Inputs[i];
@@ -54,6 +57,7 @@ struct ComplexMaterial {
                     const bool alpha = lane ? in.Modifier < 2 : (in.Modifier & 14U) == 2;
                     if (in.Source == 15) in.Value = previous[alpha];
                     if (in.Source == 13) in.Value = buffer[alpha];
+                    stageConstant |= in.Source == 14;
                     m.VertexColor |= in.Source == 0;
                     m.SecondaryColor |= in.Source == 2;
                 }
@@ -61,6 +65,17 @@ struct ComplexMaterial {
                 const bool pass = !node.DotAlpha && !node.Op && !first.Modifier &&
                                   node.Scale == 1 && first.Source == 15;
                 m.Output[lane] = pass ? previous[lane] : static_cast<int>(index);
+                // Operands already name the exact previous/buffer versions.
+                // Constants are stage-local and DOT3_RGBA needs this stage's
+                // unscaled RGB, so neither may alias a different stage.
+                if (!pass && !stageConstant && !node.DotAlpha && node.Op != 7) {
+                    for (unsigned prior = lane; prior < index; prior += 2) {
+                        if (node == m.Nodes[prior]) {
+                            m.Output[lane] = static_cast<int>(prior);
+                            break;
+                        }
+                    }
+                }
             }
             // A stage's write is visible two stages later, including when
             // only one of the two lanes was written or the stage was a copy.

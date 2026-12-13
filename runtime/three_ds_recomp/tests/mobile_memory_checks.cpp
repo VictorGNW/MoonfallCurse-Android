@@ -80,6 +80,22 @@ static void CheckMemory() {
     last.Remember(0, bytes);
     last.Reset();
     assert(!last.Matches(32, bytes));
+    FrameUploadHistory<16, 3> history;
+    history.Remember(0, bytes, 7);
+    assert(history.Find(16, bytes, 7) == 0);
+    assert(!history.Find(15, bytes, 7) && !history.Find(16, bytes, 1));
+    auto other = bytes;
+    other[4] ^= 1; // Same sampled tag, different payload.
+    history.Remember(16, other, 7);
+    assert(history.Find(32, bytes, 7) == 0);
+    assert(history.Find(32, other, 7) == 16);
+    history.Remember(32, other, 2);
+    history.Remember(48, bytes, 3);
+    assert(!history.Find(64, bytes, 7) && history.Find(64, bytes, 3) == 48);
+    history.Remember(64, std::array<uint8_t, 17>{});
+    assert(!history.Find(81, std::array<uint8_t, 17>{}));
+    history.Reset();
+    assert(!history.Find(64, other, 2) && !history.Find(64, bytes, 3));
     uint32_t idle = 0;
     for (int i = 0; i < 299; ++i) assert(!TrimVertexArena(kDefaultArenaBytes, 0, idle));
     assert(!TrimVertexArena(kDefaultArenaBytes, kMobileArenaBytes, idle) && idle == 0);
@@ -127,6 +143,11 @@ static void CheckGeometry() {
             Ext::PicaGeometryRequest request{3, 1, false, 1, streams, attrs, indices, true, false, 3, true};
             const auto* g = registry.Resolve(request).Geometry;
             assert(g && g->PackedValid && g->PackedBindings.size() == 2);
+            auto layout = g->Layout;
+            raw[0] ^= 1;
+            g = registry.Resolve(request).Geometry;
+            assert(g && layout && g->Layout == layout && g->PackedValid);
+            assert(g->Payload[g->SourceBindings[0].Offset] == raw[0]);
             assert(g->PackedBindings[0].Offset == g->SourceBindings[0].Offset);
             if (components == 4 && scalar == PicaNriVertexScalar::Float)
                 assert(g->Payload.size() == 2 * raw.size() + 6);
@@ -141,7 +162,7 @@ static void CheckGeometry() {
             assert(std::memcmp(expected, g->Payload.data() + g->IndexOffset, sizeof(expected)) == 0);
             attrs[0].ByteOffset = UINT32_MAX;
             g = registry.Resolve(request).Geometry;
-            assert(g && !g->PackedValid && g->PackedBindings.empty() && g->SourceBindings.size() == 2);
+            assert(g && g->Layout != layout && !g->PackedValid && g->PackedBindings.empty() && g->SourceBindings.size() == 2);
         }
     }
 }

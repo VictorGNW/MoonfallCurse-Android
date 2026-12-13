@@ -11,7 +11,7 @@ namespace Fast::Renderer3ds {
 // lighting operands or substitutes an approximation for a split RGB/A stage.
 struct PicaDirectMaterial {
     struct Layer {
-        uint8_t Stage, Operation, A, B;
+        uint8_t Stage, Operation, A, B, C;
     };
     std::array<Layer, 6> Layers{};
     uint8_t Count = 0, Textures = 0;
@@ -24,27 +24,37 @@ struct PicaDirectMaterial {
         for (uint8_t stage = 0; stage < 6; ++stage) {
             const auto base = bases[stage];
             const auto sources = regs[base], ops = regs[base + 2];
-            if (regs[base + 1] || regs[base + 4] ||
-                (ops != 0 && ops != 0x10001 && ops != 0x20002)) return {};
-            Layer layer{stage, static_cast<uint8_t>(ops), 0, 0};
-            for (unsigned i = 0; i < (ops ? 2U : 1U); ++i) {
+            const auto op = static_cast<uint8_t>(ops & 15U);
+            if (regs[base + 1] || regs[base + 4] || ops != op * 0x10001U ||
+                op == 6 || op == 7 || op > 9) return {};
+            Layer layer{stage, op, 0, 0, 0};
+            const unsigned arity = op == 0 ? 1 : op == 4 || op == 8 || op == 9 ? 3 : 2;
+            uint8_t textures = 0;
+            bool vertex = false, previous = false;
+            for (unsigned i = 0; i < arity; ++i) {
                 const auto operand = [&](uint32_t lane) {
                     const auto value = (lane >> (i * 4)) & 15U;
                     return stage == 0 && value == 15 ? (lane >> 8) & 15U : value;
                 };
                 const auto selector = operand(sources);
                 if (selector != operand(sources >> 16)) return {};
-                if (selector == 0) result.VertexColor = true;
+                if (selector == 0) vertex = true;
                 else if (selector >= 3 && selector <= 5) {
                     const uint8_t bit = 1U << (selector - 3);
                     if (!(colorTextures & bit)) return {};
-                    result.Textures |= bit;
+                    textures |= bit;
                 } else if (selector != 14 && !(stage && selector == 15)) return {};
-                (i ? layer.B : layer.A) = static_cast<uint8_t>(selector);
+                previous |= selector == 15;
+                (i == 0 ? layer.A : i == 1 ? layer.B : layer.C) = static_cast<uint8_t>(selector);
             }
             // A previous-result replace at unit scale is idempotent after
             // the preceding byte rounding. No accepted layer reads feedback.
             if (!layer.Operation && layer.A == 15) continue;
+            // With no combiner-buffer reads and both lanes overwritten,
+            // the previous prefix contributes neither color nor samples.
+            if (!previous) result = {};
+            result.VertexColor |= vertex;
+            result.Textures |= textures;
             result.Layers[result.Count++] = layer;
         }
         return result;
@@ -66,9 +76,20 @@ struct PicaDirectMaterial {
         for (unsigned i = 0; i < Count; ++i) {
             const auto& layer = Layers[i];
             const auto name = "material_layer" + std::to_string(i);
-            code += "    precise vec4 " + name + " = " + input(layer.A, layer.Stage);
-            if (layer.Operation)
-                code += (layer.Operation == 1 ? " * " : " + ") + input(layer.B, layer.Stage);
+            const auto a = input(layer.A, layer.Stage);
+            const auto b = layer.Operation ? input(layer.B, layer.Stage) : std::string{};
+            const auto c = [&] { return input(layer.C, layer.Stage); };
+            code += "    precise vec4 " + name + " = ";
+            switch (layer.Operation) {
+                case 0: code += a; break;
+                case 1: code += a + " * " + b; break;
+                case 2: code += a + " + " + b; break;
+                case 3: code += a + " + " + b + " - vec4(0.5)"; break;
+                case 4: code += "mix(" + b + ", " + a + ", " + c() + ")"; break;
+                case 5: code += a + " - " + b; break;
+                case 8: code += "fma(" + a + ", " + b + ", " + c() + ")"; break;
+                case 9: code += "min(" + a + " + " + b + ", vec4(1.0)) * " + c(); break;
+            }
             code += ";\n    combiner_output = vec4(byteround3(clamp(" + name +
                     ".rgb, vec3(0.0), vec3(1.0))), byteround1(clamp(" + name + ".a, 0.0, 1.0)));\n";
         }

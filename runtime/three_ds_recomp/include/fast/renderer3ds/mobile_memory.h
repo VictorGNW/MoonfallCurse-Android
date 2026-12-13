@@ -70,4 +70,54 @@ struct RecentUniform {
     }
 };
 
+// A short FIFO for alternating uploads in one append-only arena. The
+// sampled tag only rejects candidates. A hit requires full byte equality.
+// The latest match is tried first, without copying the cached payload.
+template<size_t Capacity, size_t Count = 4>
+class FrameUploadHistory {
+    static_assert(Count > 0);
+    struct Entry {
+        RecentUniform<Capacity> Data;
+        uint32_t Tag = 0;
+    };
+    std::array<Entry, Count> Entries{};
+    size_t Next = 0, Last = 0;
+
+    static uint32_t Tag(std::span<const uint8_t> bytes) {
+        if (bytes.size() < 8) return 0;
+        uint32_t a, b, c;
+        std::memcpy(&a, bytes.data(), 4);
+        std::memcpy(&b, bytes.data() + bytes.size() / 2, 4);
+        std::memcpy(&c, bytes.data() + bytes.size() - 4, 4);
+        return a ^ b ^ c;
+    }
+public:
+    void Reset() {
+        for (auto& e : Entries) e.Data.Reset();
+        Next = Last = 0;
+    }
+
+    std::optional<uint64_t> Find(uint64_t used, std::span<const uint8_t> bytes, uint32_t mask = 0) {
+        if (bytes.empty() || bytes.size() > Capacity) return {};
+        if (Entries[Last].Data.Matches(used, bytes, mask)) return Entries[Last].Data.Offset;
+        const auto tag = Tag(bytes);
+        for (size_t i = 0; i < Count; ++i) {
+            const auto& e = Entries[i];
+            if (i != Last && e.Tag == tag && e.Data.Matches(used, bytes, mask)) {
+                Last = i;
+                return e.Data.Offset;
+            }
+        }
+        return {};
+    }
+
+    void Remember(uint64_t offset, std::span<const uint8_t> bytes, uint32_t mask = 0) {
+        if (bytes.empty() || bytes.size() > Capacity) return;
+        Entries[Next].Data.Remember(offset, bytes, mask);
+        Entries[Next].Tag = Tag(bytes);
+        Last = Next;
+        Next = (Next + 1) % Count;
+    }
+};
+
 } // namespace Fast::Renderer3ds

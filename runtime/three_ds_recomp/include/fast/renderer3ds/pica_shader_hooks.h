@@ -80,6 +80,10 @@ enum class PicaShaderSemantic : uint32_t {
     NativeFogFactor = 1U << 15U,
     DirectMaterial = 1U << 16U,
     ComplexMaterial = 1U << 17U,
+    // Generated GLSL ends its uniform block before the parametric programs.
+    SpecializedFragment = 1U << 18U,
+    ParametricFragment = 1U << 19U,
+    UnmatchedMeshInput = 1U << 20U,
 };
 
 enum class PicaTextureCoordinateOperation : uint8_t {

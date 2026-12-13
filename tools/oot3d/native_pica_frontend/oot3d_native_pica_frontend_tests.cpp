@@ -883,6 +883,19 @@ int main(int argc, char** argv) {
         {
             using namespace Oot3dNativeGame;
             constexpr auto direct = Fast::Renderer3ds::PicaShaderSemantic::DirectMaterial;
+            auto probe = opaquePacket;
+            for (unsigned i = 0; i < 22; ++i) {
+                probe.Registers[0xE0] = (i % 11) << 8;
+                probe.Registers[0xCB] = i;
+                Fast::Renderer3ds::PicaTevProgram expected{};
+                Fast::Renderer3ds::DecodePicaTevProgram(probe.Registers, expected);
+                const auto packed = BuildOot3dPicaFragmentUniformState(probe);
+                Require(packed.TevProgram.Stages == expected.Stages && packed.TevProgram.Control == expected.Control,
+                        "cached combiner changed the decoded buffer or stage words");
+                probe.Registers[0xCB] ^= 255;
+                const auto recolored = BuildOot3dPicaFragmentUniformState(probe);
+                Require(recolored.TevConstants[1] != packed.TevConstants[1], "cached combiner froze constant color");
+            }
             auto layered = opaquePacket;
             layered.Composition.Layer = Oot3dPicaCompositionLayer::TransparentWorld;
             layered.Composition.Provenance = Oot3dPicaCompositionProvenance::NativeCmbDrawPass;
@@ -941,6 +954,13 @@ int main(int argc, char** argv) {
                 Require(GenerateOot3dPicaFragmentShader(layered, sampled, reference, &error) &&
                             !reference.Hooks.Has(direct), "shadow writer entered the material path");
             }
+            auto zeroTexture = opaqueState;
+            zeroTexture.Textures[0].Type = 5;
+            Require(GenerateOot3dPicaFragmentShader(layered, zeroTexture, reference, &error) &&
+                        reference.Hooks.Has(Semantic::ComplexMaterial) &&
+                        reference.Hooks.Has(Semantic::SpecializedFragment) && !reference.Hooks.SamplesTexture(0) &&
+                        reference.Source.find("material_tex0 = vec4(0.0)") != std::string::npos,
+                    "zero texture was sampled or lost specialization");
             layered.Composition.NativeProjectedShadow = true;
             Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, reference, &error) &&
                         !reference.Hooks.Has(direct) && material.StateKey != reference.StateKey,
@@ -948,10 +968,14 @@ int main(int argc, char** argv) {
             layered.Composition.NativeProjectedShadow = false;
             Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, reference, &error,
                         Oot3dPicaShaderBuildPurpose::RuntimeDraw, Oot3dPicaTevMode::Parametric) &&
-                        !reference.Hooks.Has(direct), "parametric program was specialized");
+                        !reference.Hooks.Has(direct) && reference.Hooks.Has(Semantic::ParametricFragment) &&
+                        !reference.Hooks.Has(Semantic::SpecializedFragment), "parametric program was specialized");
             layered.Registers[0xC8U] = 0x00060006U;
             Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, reference, &error) &&
-                        !reference.Hooks.Has(direct), "procedural source took the color texture path");
+                        reference.Hooks.Has(Semantic::ComplexMaterial) &&
+                        reference.Source.find("material_tex3 = vec4(0.0)") != std::string::npos &&
+                        reference.Source.find("pica_sample_proctex()") == std::string::npos,
+                    "disabled procedural source required a sampler");
             layered.Registers[0xC8U] = 0x00010002U;
             layered.Registers[0xCAU] = 0;
             Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, material, &error) &&

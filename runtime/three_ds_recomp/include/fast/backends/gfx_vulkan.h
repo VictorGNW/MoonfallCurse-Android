@@ -522,8 +522,9 @@ public:
     struct FrameResources {
         BufferAllocation VertexBuffer;
         BufferAllocation UniformBuffer;
-        Renderer3ds::RecentUniform<Extension::kPicaPackedVertexUniformSize> RecentVertex;
-        Renderer3ds::RecentUniform<Extension::kPicaPackedFragmentUniformSize> RecentFragment;
+        Renderer3ds::FrameUploadHistory<Extension::kPicaPackedVertexUniformSize> RecentVertex;
+        Renderer3ds::FrameUploadHistory<Extension::kPicaPackedFragmentUniformSize> RecentFragment;
+        Renderer3ds::FrameUploadHistory<1024> RecentGeometry;
         VkDeviceSize VertexBytesUsed = 0;
         uint32_t VertexQuietFrames = 0;
         VkDeviceSize UniformBytesUsed = 0;
@@ -2137,6 +2138,8 @@ public:
         uint64_t Sampled = 0, Anisotropic = 0, SingleLevel = 0;
         uint64_t Barriers = 0, Reused = 0, LoadClears = 0;
         uint64_t VulkanSets = 0, World = 0, Ui = 0, ProjectedShadows = 0;
+        uint64_t GeometryHits = 0, VertexHits = 0, FragmentHits = 0, TrimmedBytes = 0;
+        uint64_t WorldParametric = 0, WorldCmb = 0, WorldUnmatched = 0;
     } mMobileDrawStats;
     std::optional<GfxNativePicaDisplayTransferView>
         mLastPresentedNativePicaDisplayTransfer;

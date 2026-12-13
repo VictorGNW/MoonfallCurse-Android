@@ -175,14 +175,16 @@ vec4 canonical(uint index, PicaTevInputs inputs) {
 )";
     constexpr unsigned bases[]{0xc0, 0xc8, 0xd0, 0xd8, 0xf0, 0xf8};
     constexpr unsigned selectors[]{0, 3, 4, 5, 14};
+    constexpr unsigned ops[]{1, 2, 3, 4, 5, 8, 9};
     for (size_t i = 0; i < 64; ++i) {
         std::array<uint32_t, 0x300> regs{};
         for (unsigned stage = 0; stage < 6; ++stage) {
             const auto base = bases[stage];
             const unsigned a = stage ? 15 : selectors[i % 5];
             const unsigned b = selectors[(stage + i / 5) % 5];
-            regs[base] = (a | (b << 4)) * 0x10001U;
-            regs[base + 2] = (stage > i % 6 ? 0 : 1 + (i + stage) % 2) * 0x10001U;
+            const unsigned c = selectors[(2 * stage + i) % 5];
+            regs[base] = (a | (b << 4) | (c << 8)) * 0x10001U;
+            regs[base + 2] = (stage > i % 6 ? 0 : ops[(i + stage) % 7]) * 0x10001U;
         }
         Require(DecodePicaTevProgram(regs, tests[i].Program) == PicaTevDecodeError::None, "bad test program");
         const auto material = PicaDirectMaterial::Decode(regs, 7);
@@ -225,8 +227,13 @@ vec4 canonical(uint index, PicaTevInputs inputs) {
             for (auto& w : p.Stages) w = {0x000f000f, 0, 0, 0};
             p.Stages[0] = {0x063f064f, 0, 0x00010001, 0};
             p.Stages[1] = {0x006f006f, 0, 0x00020001, (i & 3U) << 16};
+        } else if (i < 30) {
+            for (auto& w : p.Stages) w = {0x000f000f, 0, 0, 0};
+            p.Stages[0] = p.Stages[1] = {i == 28 ? 0x00320032u : 0x003e003eu, 0, 0x00010001, 0};
         }
         const auto m = ComplexMaterial::Build(p);
+        if (i == 28) Require(m.Output[0] == 0 && m.Output[1] == 1, "identical expressions not shared");
+        if (i == 29) Require(m.Output[0] == 2 && m.Output[1] == 3, "stage constants aliased");
         bool supported = true;
         s << "case " << i << "u: {\n" << m.Emit([](unsigned selector, unsigned stage) -> std::string {
             if (selector == 0) return "rounded_primary_color";

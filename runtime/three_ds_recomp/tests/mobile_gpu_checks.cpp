@@ -84,6 +84,19 @@ static void CheckMaterials() {
     regs[0xd1] = 0;
     regs[0xd2] = 0x10004;
     assert(!PicaDirectMaterial::Decode(regs, 7).Count);
+    for (unsigned op : {3, 4, 5, 8, 9}) {
+        regs[0xd2] = op * 0x10001U;
+        regs[0xd0] = 0x054f054f;
+        auto fused = PicaDirectMaterial::Decode(regs, 7);
+        assert(fused.Count == 2 && fused.Layers[1].Operation == op);
+        assert(fused.Textures == (op == 3 || op == 5 ? 3 : 7));
+        regs[0xd0] = 0x054f044f;
+        if (op == 4 || op >= 8) assert(!PicaDirectMaterial::Decode(regs, 7).Count);
+    }
+    regs[0xd2] = 0x80008;
+    regs[0xd0] = 0x0e440e44;
+    const auto overwrite = PicaDirectMaterial::Decode(regs, 7);
+    assert(overwrite.Count == 1 && !overwrite.VertexColor && overwrite.Textures == 2);
     assert(!PicaDirectMaterial::Decode({}, 7).Count);
 }
 

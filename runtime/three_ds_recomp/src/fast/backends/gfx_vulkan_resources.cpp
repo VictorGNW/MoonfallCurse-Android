@@ -65,6 +65,7 @@ VkDeviceSize GfxRenderingAPIVulkan::EnsureFrameVertexCapacity(VkDeviceSize bytes
     frame.RetiredVertexBuffers.push_back(frame.VertexBuffer);
     frame.VertexBuffer = replacement;
     frame.VertexBytesUsed = 0;
+    frame.RecentGeometry.Reset();
     return 0;
 }
 

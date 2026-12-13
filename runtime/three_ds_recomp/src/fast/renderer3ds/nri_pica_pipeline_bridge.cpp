@@ -285,7 +285,13 @@ struct NriPicaPipelineBridge::Impl {
             uint64_t Offset = 0, Size = 0;
             nri::Descriptor* View = nullptr;
         };
-        std::array<UniformView, kNriPicaUniformBindingCount> Recent{};
+        // Immutable descriptors live until this frame slot's fence. Match
+        // alternating A/B/A ranges, including the backing buffer after growth.
+        struct UniformHistory {
+            std::array<UniformView, 4> Views{};
+            size_t Next = 0;
+        };
+        std::array<UniformHistory, kNriPicaUniformBindingCount> Recent{};
         std::vector<DescriptorPoolBlock> Pools;
         std::vector<nri::Descriptor*> TransientViews;
         std::unique_ptr<NriPicaUploadArena> UploadArena;
@@ -1155,11 +1161,14 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
             source.Size > desc.UniformBufferSize - source.Offset)
             return false;
         auto& recent = frame.Recent[index];
-        if (recent.Buffer == uniformBuffer && recent.Offset == source.Offset && recent.Size == source.Size) {
-            constantBuffers[index] = recent.View;
-            ++stats.ViewsSaved;
-            continue;
+        for (const auto& view : recent.Views) {
+            if (view.Buffer == uniformBuffer && view.Offset == source.Offset && view.Size == source.Size) {
+                constantBuffers[index] = view.View;
+                ++stats.ViewsSaved;
+                break;
+            }
         }
+        if (constantBuffers[index]) continue;
         // Optional, unused bindings may alias an existing uniform range.
         // Reuse its view too; only unique descriptors enter TransientViews.
         for (size_t previous = 0; previous < index; ++previous) {
@@ -1180,7 +1189,8 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
                 nri::Result::SUCCESS)
             return false;
         frame.TransientViews.push_back(constantBuffers[index]);
-        recent = {uniformBuffer, source.Offset, source.Size, constantBuffers[index]};
+        recent.Views[recent.Next] = {uniformBuffer, source.Offset, source.Size, constantBuffers[index]};
+        recent.Next = (recent.Next + 1) % recent.Views.size();
     }
 
     // Keep the source arena for seam data even when the optional NRI upload
