@@ -195,6 +195,41 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
         // Ownership comes from the producer references the view carries, never
         // from a missing content hash: a view with references is served by the
         // immutable copy that producer captured at its internal resolution.
+        // Repeated single-producer snapshots can bypass tile planning, span
+        // sorting and hashing of the reference list. Resolve the live version
+        // first. A canonical import or a retired version takes the normal path.
+        GpuCopyMapping mapping;
+        const bool single = texture.CopyReferences.size() == 1 && NativePicaMipLevelCount(texture) == 1;
+        const auto contentHash = [&] {
+            return precomputedContentHash ? *precomputedContentHash : HashNativeBytes(texture.NativeBytes);
+        };
+        if (single) {
+            const auto& ref = texture.CopyReferences.front();
+            mapping = {renderTargetNamespace, ref.CompletionId, ref.AfterDrawSubmissionId,
+                       texture.PhysicalAddress, ref.PhysicalAddress, ref.ByteCount,
+                       texture.Width, texture.Height, texture.NativeFormat};
+            const auto producer = mGpuTextureCopyProducers.find(
+                {renderTargetNamespace, ref.CompletionId, ref.AfterDrawSubmissionId});
+            if (producer != mGpuTextureCopyProducers.end()) {
+                auto surface = mGpuTextureCopySurfaces.find(producer->second);
+                if (surface != mGpuTextureCopySurfaces.end() && surface->second.Image &&
+                    surface->second.MappedIdentity && surface->second.LastMapping == mapping) {
+                    auto& owner = surface->second;
+                    auto cached = key;
+                    cached.GpuCopyIdentity = owner.MappedIdentity;
+                    cached.WholeCapture = owner.MappedWholeCapture;
+                    cached.ContentHash = owner.MappedFullLayout ? 0U : contentHash();
+                    const auto hit = mNativePicaTextures.find(cached);
+                    if (hit != mNativePicaTextures.end() && hit->second.CopyProducerIdentities.size() == 1 &&
+                        hit->second.CopyProducerIdentities.front() == owner.Identity) {
+                        owner.LastReferencedFrame = mFrameCounter;
+                        ++mGpuTextureCopySamplerCost.MappingHits;
+                        ++mGpuTextureCopySamplerCost.DeriveHits;
+                        return &hit->second;
+                    }
+                }
+            }
+        }
         GpuTextureCopyDerivation derivation;
         GpuTextureCopyFallback copyFallback = GpuTextureCopyFallback::None;
         std::string derivationError;
@@ -263,10 +298,15 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
         }
         key.ContentHash = derivesCopy && derivation.CoversDeclaredLayout
             ? 0U
-            : (precomputedContentHash != nullptr
-                   ? *precomputedContentHash
-                   : HashNativeBytes(texture.NativeBytes));
+            : contentHash();
         if (derivesCopy) {
+            if (single) {
+                auto& owner = mGpuTextureCopySurfaces.at(derivation.Groups.front().SurfaceIdentity);
+                owner.LastMapping = mapping;
+                owner.MappedIdentity = key.GpuCopyIdentity;
+                owner.MappedWholeCapture = key.WholeCapture;
+                owner.MappedFullLayout = derivation.CoversDeclaredLayout;
+            }
             const auto exact = mNativePicaTextures.find(key);
             if (exact != mNativePicaTextures.end()) {
                 ++mGpuTextureCopySamplerCost.DeriveHits;
@@ -290,8 +330,10 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                     for (const auto& region : group.Regions)
                         rects.push_back({region.DestinationX, region.DestinationY,
                                          region.Width, region.Height});
-                allowPooledImage =
-                    Fast::GpuCopyRectsCoverExactly(texture.Width, texture.Height, rects);
+                const bool disjoint = Fast::GpuCopyDisjointCover(texture.Width, texture.Height, rects);
+                allowPooledImage = disjoint || Fast::GpuCopyRectsCoverExactly(texture.Width, texture.Height, rects);
+                if (disjoint && mBatchCopyRegions && rects.size() > 1)
+                    derivation.BatchedRegions = rects.size();
             }
             TextureRecord* record = CreateGpuCopiedTextureRecord(
                 key, texture, derivation.ImageWidth, derivation.ImageHeight,

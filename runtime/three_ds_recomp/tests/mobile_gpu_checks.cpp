@@ -123,6 +123,27 @@ static void CheckNativeDrawState() {
 }
 
 int main() {
+    const GpuCopyMapping mapping{9, 12, 13, 100, 108, 24, 16, 32, 0};
+    const auto changed = [&](auto member) {
+        auto other = mapping;
+        ++(other.*member);
+        assert(other != mapping);
+    };
+    changed(&GpuCopyMapping::Namespace);
+    changed(&GpuCopyMapping::Completion);
+    changed(&GpuCopyMapping::Boundary);
+    changed(&GpuCopyMapping::TextureAddress);
+    changed(&GpuCopyMapping::ReferenceAddress);
+    changed(&GpuCopyMapping::Bytes);
+    changed(&GpuCopyMapping::Width);
+    changed(&GpuCopyMapping::Height);
+    changed(&GpuCopyMapping::Format);
+    assert(GpuCopyDisjointCover(8, 8, {{0,0,4,8}, {4,0,4,3}, {4,3,4,5}}));
+    assert(!GpuCopyDisjointCover(8, 8, {{0,0,4,8}, {3,0,4,8}})); // equal area with a hole
+    assert(!GpuCopyDisjointCover(8, 8, {{0,0,4,8}, {4,0,4,7}}));
+    assert(!GpuCopyDisjointCover(8, 8, {{0,0,4,8}, {4,0,~0U,8}}));
+    assert(!GpuCopyDisjointCover(8, 8, {{0,0,8,8}, {0,0,0,1}}));
+    assert(!GpuCopyDisjointCover(1, 33, std::vector<GpuCopyCoverRect>(33, {0,0,1,1})));
     CheckNativeDrawState();
     CheckLookahead();
     CheckMaterials();
@@ -169,6 +190,7 @@ int main() {
                     const auto base = GpuCopyBaseRect(width, height, producer);
                     if (base.Width == width && base.Height == height) continue;
                     assert(GpuCopyRectsCoverExactly(width, height, {producer, base}));
+                    assert(GpuCopyDisjointCover(width, height, {producer, base}));
                     assert(w * h + base.Width * base.Height == width * height);
                     ++splits;
                 }

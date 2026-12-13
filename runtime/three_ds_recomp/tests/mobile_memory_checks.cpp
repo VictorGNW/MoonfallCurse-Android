@@ -12,6 +12,43 @@
 #include <cstring>
 #include <fstream>
 
+#ifdef TEST_COLOR_TILES
+#include "oot3d/renderer/pica_texture_decode.h"
+namespace Oot3d::Renderer {
+bool DecodeScalar(uint8_t, uint16_t, uint16_t, std::span<const uint8_t>, std::vector<uint8_t>&, std::string*);
+}
+
+static void CheckColorTiles() {
+    using namespace Oot3d::Renderer;
+    uint32_t seed = 131;
+    for (uint8_t format = 0; format <= 4; ++format) {
+        for (auto [w,h] : {std::pair{8,8}, {16,32}, {256,200}, {32,64}, {9,13}, {1,1}, {256,256}}) {
+            const unsigned bpp = format == 0 ? 4 : format == 1 ? 3 : 2;
+            std::vector<uint8_t> data(((w + 7) & ~7) * ((h + 7) & ~7) * bpp + 1);
+            for (auto& v : data) {
+                seed = seed * 1664525U + 1013904223U;
+                v = seed >> 24;
+            }
+            // Deliberately unaligned. Exercise every 16-bit input value.
+            if (w == 256 && h == 256 && bpp == 2)
+                for (unsigned i = 0; i < 65536; ++i) {
+                    data[1 + 2*i] = i;
+                    data[2 + 2*i] = i >> 8;
+                }
+            for (unsigned trim : {0U, 1U, 7U}) {
+                const auto bytes = std::span(data).subspan(1, data.size() - 1 - trim);
+                std::vector<uint8_t> reference, output;
+                std::string a, b;
+                const auto ok = DecodeScalar(format, w, h, bytes, reference, &a);
+                assert(DecodePicaTextureRgba8(format, w, h, bytes, output, &b) == ok);
+                assert(reference == output && a == b);
+            }
+        }
+    }
+    std::puts("ARM64 texture decode matches scalar reference");
+}
+#endif
+
 using namespace Fast::Renderer3ds;
 namespace Ext = Fast::Extension;
 
@@ -130,6 +167,9 @@ static void CheckCache(const std::filesystem::path& path) {
 
 int main(int argc, char** argv) {
     assert(argc == 2 && !std::filesystem::exists(argv[1]));
+#ifdef TEST_COLOR_TILES
+    CheckColorTiles();
+#endif
     CheckMemory();
     CheckUploads();
     CheckGeometry();

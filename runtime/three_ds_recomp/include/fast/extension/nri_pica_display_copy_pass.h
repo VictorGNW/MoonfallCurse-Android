@@ -61,9 +61,9 @@ struct NriPicaDisplayCopyDesc {
 // maps through the region's native translation onto a fractional position inside
 // the capture, so internal-or-higher density is kept per axis even for
 // anisotropic or non-integral source scales.
-// A split is exactly two adjacent, disjoint writes to the same destination.
-// Only the first transitions from undefined, only the second makes it readable.
-enum class CopyRegionPhase { Standalone, FirstStrip, LastStrip };
+// A split is a sequence of adjacent, disjoint writes to one destination.
+// Only the first transitions from undefined, only the last makes it readable.
+enum class CopyRegionPhase { Standalone, FirstStrip, LastStrip, MiddleStrip };
 
 struct NriPicaDisplayCopyRegionDesc {
     CopyRegionPhase Phase = CopyRegionPhase::Standalone;

@@ -404,6 +404,12 @@ bool GfxRenderingAPIVulkan::RecordGpuTextureCopyDerivation(
             desc.SourceNativeHeight = surface.SourceHeight;
             desc.NativeFormat = surface.SourceFormat;
             if (derivation.SplitFill) desc.Phase = Extension::CopyRegionPhase::LastStrip;
+            if (derivation.BatchedRegions) {
+                using Phase = Extension::CopyRegionPhase;
+                desc.Phase = regions == 0 ? Phase::FirstStrip :
+                    regions + 1 == derivation.BatchedRegions ? Phase::LastStrip : Phase::MiddleStrip;
+                if (regions) ++mGpuTextureCopySamplerCost.BatchedBoundaries;
+            }
             if (!mNriPicaTextureCopyDerivePass.ExecuteRegion(desc)) {
                 throw std::runtime_error(
                     "raw PICA copy derivation dispatch was refused");
@@ -1061,21 +1067,22 @@ bool GfxRenderingAPIVulkan::CaptureGpuTextureCopySource(
         width, height, width, height, 1U, 1U, 0U};
     mGpuProfiler.BeginScope(mCurrentFrame, Extension::GpuProfileScope::TextureCapture,
                             mCommandBuffers[mCurrentFrame]);
-    const bool capturedOk = mNriPicaTextureCopyCapturePass.Execute(
-        {mCurrentFrame,
-         mFrameCounter,
-         source.Image,
-         captured.Image,
-         source.Format,
-         plan,
-         source.ShaderRead,
-         false});
+    // Only resolved color attachments declare transfer-source usage.
+    // NRI-owned capture images include transfer-destination usage on Vulkan.
+    const Extension::NriPicaDisplayCopyDesc capture{
+        .FrameIndex = mCurrentFrame, .FrameId = mFrameCounter,
+        .SourceImage = source.Image, .DestinationImage = captured.Image,
+        .Format = source.Format, .Plan = plan, .SourceShaderRead = source.ShaderRead,
+        .AllowExactTransfer = mExactColorCapture && source.TransferSource};
+    const bool capturedOk = mNriPicaTextureCopyCapturePass.Execute(capture);
     mGpuProfiler.EndScope(mCurrentFrame, Extension::GpuProfileScope::TextureCapture,
                           mCommandBuffers[mCurrentFrame]);
     if (!capturedOk) {
         mNriInterop.DestroyOwnedTexture(captured.Image);
         return false;
     }
+    if (capture.UsesExactTransfer()) ++mGpuTextureCopySamplerCost.ExactCaptures;
+    else ++mGpuTextureCopySamplerCost.ComputeCaptures;
     surface.Image = captured.Image;
     surface.ImageView = captured.SampledView;
     surface.ImagePoolable = captured.SampledView != VK_NULL_HANDLE;
@@ -1693,6 +1700,7 @@ bool GfxRenderingAPIVulkan::SubmitNativePicaRenderTargetCapture(
             copySource.Width = source->Width;
             copySource.Height = source->Height;
         }
+        copySource.TransferSource = copySource.Image == source->ColorImage;
         if (copySource.Image == source->ColorImage && !copySource.ShaderRead &&
             !copySource.SceneEffectsResolved && !mGrassInsertionAttemptedTargetsThisFrame.contains(source->Key)) {
             surface.CaptureVersion = {mFrameCounter, surface.RenderTargetNamespace,
@@ -1923,6 +1931,7 @@ bool GfxRenderingAPIVulkan::SubmitNativePicaTextureCopy(
             }
         }
         const VkCommandBuffer command = mCommandBuffers[mCurrentFrame];
+        copySource.TransferSource = copySource.Image == source->ColorImage;
         if (copySource.Image == source->ColorImage && !copySource.ShaderRead &&
             !copySource.SceneEffectsResolved && !mGrassInsertionAttemptedTargetsThisFrame.contains(source->Key)) {
             surface.CaptureVersion = {mFrameCounter, surface.RenderTargetNamespace,
@@ -1957,6 +1966,7 @@ bool GfxRenderingAPIVulkan::SubmitNativePicaTextureCopy(
                 GpuTextureCopySurface nativeSurface;
                 GpuTextureCopySourceImport nativeSource;
                 nativeSource.Image = source->ColorImage;
+                nativeSource.TransferSource = true;
                 nativeSource.Width = source->Width;
                 nativeSource.Height = source->Height;
                 if (!CaptureGpuTextureCopySource(nativeSource, nativeSurface))

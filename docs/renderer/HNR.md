@@ -2,6 +2,16 @@
 
 A ponte encaminha desenhos opacos elegíveis a `SubmitOpaqueWorld`. O caminho de geometria também aceita camadas identificadas com operação de fragmento convencional. A composição mantém a animação, os alvos e a ordem dos desenhos. O primeiro envio de geometria pelo NRI registra `TRIAEVUM_HNR native_geometry=active`.
 
+## Cópias de cor e decodificação ARM64
+
+No Android, uma captura 1:1 pode usar transferência direta do alvo de cor resolvido em RGBA8. O dispositivo precisa aceitar transferência de origem e destino no formato ótimo. A imagem capturada continua imutável. Imagens externas e resultados de composição sem uso de transferência comprovado mantêm a captura por compute.
+
+A derivação mantém a imagem em escrita entre regiões quando duas a 32 regiões cobrem exatamente o destino, sem sobreposição. O teste verifica área, limites e interseção em coordenadas nativas antes de aplicar a densidade. Lacunas ou sobreposição conservam o tratamento anterior. Para comparar com o caminho anterior de transferência e barreiras, inicie o processo com `TRIAEVUM_MOBILE_COPY=0`. O shader usa coordenadas inteiras simplificadas para expansões de 1×1, 2×2 e 3×4. A transformação racional continua disponível para outras densidades.
+
+Em `TRIAEVUM_COPY_REUSE`, os contadores são cumulativos. `transfer_captures` e `compute_captures` distinguem as capturas executadas. `batched_boundaries` conta transições intermediárias de ida e volta dispensadas. `mapping_hits` é um subconjunto de `derived` e conta acertos sem reconstrução do plano. Esse atalho revalida o produtor, o intervalo, o formato, as dimensões e a chave de amostragem. Ele conserva o hash dos bytes de CPU em layouts parciais.
+
+Em ARM64 little-endian, a conversão de blocos completos de 8×8 combina a leitura em ordem Morton com a expansão dos canais por NEON. Aceita RGBA8, RGB8, RGBA5551, RGB565 e RGBA4444. Dimensões incompletas e outros formatos usam o decodificador de referência. O teste `scripts/hnr/check-uma.sh --android` compara as duas implementações no mesmo dispositivo, inclusive para entradas desalinhadas e truncadas.
+
 ## Materiais e preparação antecipada
 
 O gerador especializado conserva os quatro materiais opacos simples e o caminho RGBA de até seis camadas. Para os materiais complexos, a CPU identifica separadamente as dependências de RGB e alfa. Ela resolve leituras do resultado anterior e do buffer com atraso de duas etapas, inclusive quando só um canal foi atualizado. O shader recebe apenas as operações que afetam a saída e uma amostra por textura de cor usada pelo material. Iluminação, névoa, recorte por alfa e profundidade mantêm os pontos de integração existentes.

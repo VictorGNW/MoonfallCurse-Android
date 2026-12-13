@@ -1388,6 +1388,8 @@ public:
     VkPhysicalDevice mPhysicalDevice = VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties mMemoryProperties{};
     bool mMobileUma = false;
+    bool mExactColorCapture = false;
+    bool mBatchCopyRegions = false;
     uint64_t mSharedGeometryBytes = 0;
     uint64_t mSharedUniformBytes = 0;
     uint64_t mAstcArenaHits = 0;
@@ -1692,6 +1694,7 @@ public:
     // stay the native encode of the colour target, because guest memory is
     // native state.
     struct GpuTextureCopySourceImport {
+        bool TransferSource = false;
         VkImage Image = VK_NULL_HANDLE;
         // The sampled source must be RGBA8: the capture pass wraps it with this
         // format and the copy validates it instead of trusting it.
@@ -1714,6 +1717,9 @@ public:
     // the copy's output on the CPU and let the sampler infer ownership from a
     // missing content hash.
     struct GpuTextureCopySurface {
+        GpuCopyMapping LastMapping{};
+        uint64_t MappedIdentity = 0;
+        bool MappedWholeCapture = false, MappedFullLayout = false;
         uint64_t Identity = 0;
         uint64_t RenderTargetNamespace = 0;
         uint64_t CompletionId = 0;
@@ -1865,6 +1871,7 @@ public:
         uint64_t Regions = 0;
         uint64_t ProducerRestores = 0;
         uint64_t CaptureHits = 0, DeriveHits = 0, WholeHits = 0;
+        uint64_t MappingHits = 0, ExactCaptures = 0, ComputeCaptures = 0, BatchedBoundaries = 0;
         uint64_t SplitFills = 0;
         uint64_t SkippedFillPixels = 0;
         double ResolveSeconds = 0.0;
@@ -1949,6 +1956,7 @@ public:
         bool CoversDeclaredLayout = false;
         GpuCopyCoverRect BaseRect{};
         bool SplitFill = false;
+        size_t BatchedRegions = 0;
         // Bounding rectangle of every owned region in declared native texels.
         uint32_t OwnedX0 = 0;
         uint32_t OwnedY0 = 0;

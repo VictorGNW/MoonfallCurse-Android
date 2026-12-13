@@ -254,10 +254,17 @@ void GfxRenderingAPIVulkan::PickPhysicalDevice() {
         std::min(properties.apiVersion, mVulkanInstanceApiVersion) < VK_API_VERSION_1_2;
     vkGetPhysicalDeviceMemoryProperties(mPhysicalDevice, &mMemoryProperties);
     mMobileUma = false;
+    mExactColorCapture = mBatchCopyRegions = false;
     mPeakFrameVertexBytes = 0;
     mFrameVertexArenaGrowths = 0;
     mSharedGeometryBytes = mSharedUniformBytes = mAstcArenaHits = mArenaReclaimedBytes = 0;
 #ifdef __ANDROID__
+    VkFormatProperties color{};
+    vkGetPhysicalDeviceFormatProperties(mPhysicalDevice, VK_FORMAT_R8G8B8A8_UNORM, &color);
+    constexpr auto transfers = VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    const char* fastCopies = std::getenv("TRIAEVUM_MOBILE_COPY");
+    mBatchCopyRegions = !fastCopies || std::string_view(fastCopies) != "0";
+    mExactColorCapture = mBatchCopyRegions && (color.optimalTilingFeatures & transfers) == transfers;
     const auto upload = Renderer3ds::SharedUploadType(mMemoryProperties, ~0U, 0);
     const char* uma = std::getenv("TRIAEVUM_MOBILE_UMA");
     mMobileUma = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU &&

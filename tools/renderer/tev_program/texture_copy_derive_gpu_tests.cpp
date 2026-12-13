@@ -67,17 +67,17 @@ Pixel Quantize(Pixel p, uint32_t format) {
     return p;
 }
 
-void Run() {
+void Run(uint32_t sw, uint32_t sh) {
     Gpu gpu;
-    // Non-integral vertical scale, padded destination and two adjacent writes:
+    // Vary the source extent with a padded destination and three adjacent writes:
     // catches native-grid reduction, translation errors and loss of earlier regions.
-    constexpr uint32_t sw = 48, sh = 50, dw = 96, dh = 128;
+    constexpr uint32_t dw = 96, dh = 128;
     std::vector<Pixel> pixels(sw * sh);
     for (uint32_t y = 0; y < sh; ++y)
         for (uint32_t x = 0; x < sw; ++x)
             pixels[y * sw + x] = { uint8_t(x * 17 + y * 3), uint8_t(x * 7 + y * 19), uint8_t(x * 11 + y * 5),
                                    uint8_t(x * 13 + y * 23) };
-    Image source(gpu, sw, sh), destination(gpu, dw, dh);
+    Image color(gpu, sw, sh), source(gpu, sw, sh), destination(gpu, dw, dh);
     auto upload = gpu.MakeBuffer(pixels.size() * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     std::memcpy(upload.Mapped, pixels.data(), pixels.size() * 4);
     auto readback = gpu.MakeBuffer(dw * dh * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
@@ -174,13 +174,23 @@ void Run() {
         VkCommandBufferBeginInfo begin{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
         Check(vkBeginCommandBuffer(command, &begin));
         if (pass == 0) {
-            barrier(source.Handle, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+            barrier(color.Handle, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
                     VK_ACCESS_TRANSFER_WRITE_BIT);
             VkBufferImageCopy copy{};
             copy.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
             copy.imageExtent = { sw, sh, 1 };
-            vkCmdCopyBufferToImage(command, upload.Handle, source.Handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+            vkCmdCopyBufferToImage(command, upload.Handle, color.Handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
                                    &copy);
+            // Capture the immutable RGBA8 source with an exact GPU transfer.
+            barrier(color.Handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+            barrier(source.Handle, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                    VK_ACCESS_TRANSFER_WRITE_BIT);
+            VkImageCopy capture{};
+            capture.srcSubresource = capture.dstSubresource = copy.imageSubresource;
+            capture.extent = copy.imageExtent;
+            vkCmdCopyImage(command, color.Handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           source.Handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &capture);
             barrier(source.Handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                     VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
         }
@@ -194,11 +204,11 @@ void Run() {
                 VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_WRITE_BIT);
         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
         vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
-        for (uint32_t half = 0; half < 2; ++half) {
-            Push push{ { 24 + half * 24, 32, 24, 64 }, { -8, -8, attachmentRows, 0 }, { 3, 4, 16, 16 },
+        for (uint32_t strip = 0; strip < 3; ++strip) {
+            Push push{ { 24 + strip * 16, 32, 16, 64 }, { -8, -8, attachmentRows, 0 }, { 3, 4, 16, 16 },
                        { sw, sh, format, 0 } };
             vkCmdPushConstants(command, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-            vkCmdDispatch(command, 3, 8, 1);
+            vkCmdDispatch(command, 2, 8, 1);
         }
         barrier(destination.Handle, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
@@ -256,7 +266,11 @@ void Run() {
 
 int main() {
     try {
-        Run();
+        Run(48, 50); // non-integral vertical scaling
+        Run(48, 64); // exact
+        Run(24, 32); // half resolution
+        Run(16, 16); // native padding, 3x4 expansion
+        Run(39, 53); // fractional on both axes
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

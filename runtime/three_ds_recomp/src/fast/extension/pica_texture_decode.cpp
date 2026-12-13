@@ -1,5 +1,10 @@
 #include "oot3d/renderer/pica_texture_decode.h"
 
+#if defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__) && !defined(TRIAEVUM_SCALAR_DECODE)
+#include <arm_neon.h>
+#define TRIAEVUM_COLOR_TILES_NEON
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -304,6 +309,76 @@ std::vector<uint8_t> DecodeEtc1(
     return output;
 }
 
+#ifdef TRIAEVUM_COLOR_TILES_NEON
+// Four Morton-ordered 2x2 blocks form two full output rows. Fuse the
+// permutation and channel conversion so no linear intermediate is needed.
+template<unsigned Format>
+std::vector<uint8_t> DecodeColorTiles(uint32_t width, uint32_t height, std::span<const uint8_t> bytes) {
+    constexpr size_t bpp = Format == 0 ? 4 : Format == 1 ? 3 : 2;
+    const auto size = size_t{width} * height;
+    if (bytes.size() < size * bpp) throw std::runtime_error("tiled texture data is truncated");
+    std::vector<uint8_t> output(size * 4);
+    const uint8x8_t even = {0, 1, 4, 5, 8, 9, 12, 13};
+    const uint8x8_t odd = vadd_u8(even, vdup_n_u8(2));
+    const auto expand5 = [](uint16x8_t v) {
+        auto c = vand_u8(vmovn_u16(v), vdup_n_u8(31));
+        return vorr_u8(vshl_n_u8(c, 3), vshr_n_u8(c, 2));
+    };
+    const auto expand4 = [](uint16x8_t v) {
+        return vmul_u8(vand_u8(vmovn_u16(v), vdup_n_u8(15)), vdup_n_u8(17));
+    };
+    for (uint32_t y = 0; y < height; y += 8) {
+        for (uint32_t x = 0; x < width; x += 8) {
+            const auto* tile = bytes.data() + (size_t{y} * width + x * 8) * bpp;
+            for (uint32_t row = 0; row < 8; row += 2) {
+                const auto* left = tile + Morton8(0, row) * bpp;
+                const auto* right = left + 16 * bpp;
+                auto* dst = output.data() + (size_t{y + row} * width + x) * 4;
+                if constexpr (Format == 0) {
+                    // Each load contains two contiguous pixels of each row.
+                    for (unsigned half = 0; half < 2; ++half) {
+                        const auto* src = half ? right : left;
+                        const auto a = vrev32q_u8(vld1q_u8(src));
+                        const auto b = vrev32q_u8(vld1q_u8(src + 16));
+                        vst1q_u8(dst + half * 16, vcombine_u8(vget_low_u8(a), vget_low_u8(b)));
+                        vst1q_u8(dst + width * 4 + half * 16, vcombine_u8(vget_high_u8(a), vget_high_u8(b)));
+                    }
+                } else if constexpr (Format == 1) {
+                    const auto a = vld3_u8(left), b = vld3_u8(right);
+                    for (unsigned r = 0; r < 2; ++r) {
+                        uint8x8x4_t rgba;
+                        for (unsigned c = 0; c < 3; ++c)
+                            rgba.val[c] = vtbl2_u8({{a.val[2-c], b.val[2-c]}}, r ? odd : even);
+                        rgba.val[3] = vdup_n_u8(255);
+                        vst4_u8(dst + r * width * 4, rgba);
+                    }
+                } else {
+                    const auto a = vreinterpretq_u32_u8(vld1q_u8(left));
+                    const auto b = vreinterpretq_u32_u8(vld1q_u8(right));
+                    for (unsigned r = 0; r < 2; ++r) {
+                        const auto v = vreinterpretq_u16_u32(r ? vuzp2q_u32(a, b) : vuzp1q_u32(a, b));
+                        uint8x8x4_t rgba;
+                        if constexpr (Format == 2) {
+                            rgba = {{expand5(vshrq_n_u16(v, 11)), expand5(vshrq_n_u16(v, 6)),
+                                     expand5(vshrq_n_u16(v, 1)), vtst_u8(vmovn_u16(v), vdup_n_u8(1))}};
+                        } else if constexpr (Format == 3) {
+                            const auto g = vand_u8(vshrn_n_u16(v, 5), vdup_n_u8(63));
+                            rgba = {{expand5(vshrq_n_u16(v, 11)), vorr_u8(vshl_n_u8(g, 2), vshr_n_u8(g, 4)),
+                                     expand5(v), vdup_n_u8(255)}};
+                        } else {
+                            rgba = {{expand4(vshrq_n_u16(v, 12)), expand4(vshrq_n_u16(v, 8)),
+                                     expand4(vshrq_n_u16(v, 4)), expand4(v)}};
+                        }
+                        vst4_u8(dst + r * width * 4, rgba);
+                    }
+                }
+            }
+        }
+    }
+    return output;
+}
+#endif
+
 std::vector<uint8_t> Decode(
     uint8_t nativeFormat, uint16_t width, uint16_t height,
     std::span<const uint8_t> bytes) {
@@ -311,6 +386,17 @@ std::vector<uint8_t> Decode(
     if (width == 0U || height == 0U) {
         return {};
     }
+#ifdef TRIAEVUM_COLOR_TILES_NEON
+    if (((width | height) & 7U) == 0) {
+        switch (nativeFormat) {
+            case 0: return DecodeColorTiles<0>(width, height, bytes);
+            case 1: return DecodeColorTiles<1>(width, height, bytes);
+            case 2: return DecodeColorTiles<2>(width, height, bytes);
+            case 3: return DecodeColorTiles<3>(width, height, bytes);
+            case 4: return DecodeColorTiles<4>(width, height, bytes);
+        }
+    }
+#endif
     if (nativeFormat == 12U) {
         return DecodeEtc1(bytes, width, height, false);
     }

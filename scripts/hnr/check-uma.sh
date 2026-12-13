@@ -7,8 +7,12 @@ sources=(tests/mobile_memory_checks.cpp src/fast/extension/{pica_geometry_regist
          src/fast/renderer3ds/{pica_nri_upload,vulkan_pipeline_cache_store}.cpp src/fast/renderer/cache_file.cpp)
 flags=(-std=c++20 -Iinclude -Wall -Wextra -Werror -UNDEBUG)
 if [[ ${1:-} == --android ]]; then
-    "${ANDROID_NDK_HOME:?}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang++" \
-        "${flags[@]}" -static-libstdc++ "${sources[@]}" -o "$tmp/check"
+    compiler="${ANDROID_NDK_HOME:?}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang++"
+    decoder=src/fast/extension/pica_texture_decode.cpp
+    "$compiler" "${flags[@]}" -O2 -DTRIAEVUM_SCALAR_DECODE -DDecodePicaTextureRgba8=DecodeScalar \
+        -c "$decoder" -o "$tmp/reference.o"
+    "$compiler" "${flags[@]}" -O2 -DTEST_COLOR_TILES -static-libstdc++ "${sources[@]}" \
+        "$decoder" "$tmp/reference.o" -o "$tmp/check"
     remote=$(adb shell mktemp -d /data/local/tmp/mc-uma.XXXXXX | tr -d '\r')
     [[ $remote == /data/local/tmp/mc-uma.?????? ]]
     trap 'adb shell "rm -f $remote/check $remote/cache; rmdir $remote"; rm -rf "$tmp"' EXIT

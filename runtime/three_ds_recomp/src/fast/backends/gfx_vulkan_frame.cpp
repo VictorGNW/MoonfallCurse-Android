@@ -755,9 +755,12 @@ void GfxRenderingAPIVulkan::StartFrame() {
     mNativePicaShadowReadsVisible = false;
     if (mFrameCounter && mFrameCounter % 240 == 0) {
         const auto& cost = mGpuTextureCopySamplerCost;
-        std::fprintf(stderr, "TRIAEVUM_COPY_REUSE frame=%llu captures=%llu derived=%llu shared_derived=%llu\n",
+        std::fprintf(stderr, "TRIAEVUM_COPY_REUSE frame=%llu captures=%llu derived=%llu shared_derived=%llu "
+            "mapping_hits=%llu transfer_captures=%llu compute_captures=%llu batched_boundaries=%llu\n",
             static_cast<unsigned long long>(mFrameCounter), static_cast<unsigned long long>(cost.CaptureHits),
-            static_cast<unsigned long long>(cost.DeriveHits), static_cast<unsigned long long>(cost.WholeHits));
+            static_cast<unsigned long long>(cost.DeriveHits), static_cast<unsigned long long>(cost.WholeHits),
+            static_cast<unsigned long long>(cost.MappingHits), static_cast<unsigned long long>(cost.ExactCaptures),
+            static_cast<unsigned long long>(cost.ComputeCaptures), static_cast<unsigned long long>(cost.BatchedBoundaries));
     }
     if (mFrameCounter && mFrameCounter % 240 == 0) {
         const auto& s = mMobileDrawStats;

@@ -71,24 +71,28 @@ void main() {
     const uint sourceNativeHeight = derive.Layout.w;
     const uint imageWidth = derive.Extent.x;
     const uint imageHeight = derive.Extent.y;
-    // Fractional position inside the capture, as an exact rational.
-    const int numeratorX =
-        (2 * destination.x + 1 + 2 * int(densityX) * derive.Delta.x) *
-        int(imageWidth);
-    int rowY = 2 * destination.y + 1 + 2 * int(densityY) * derive.Delta.y;
-    if (derive.Delta.z != 0) {
-        // A captured attachment: window rows bottom-up.
-        rowY = 2 * int(densityY) * int(sourceNativeHeight) - rowY;
+    // Keep translation and the attachment flip in half-texel space.
+    // The branch depends only on push constants, never on a lane's pixel.
+    const ivec2 grid = ivec2(densityX * sourceNativeWidth, densityY * sourceNativeHeight);
+    const ivec2 imageSizePx = ivec2(imageWidth, imageHeight);
+    ivec2 center = destination * 2 + 1 + 2 * ivec2(densityX, densityY) * derive.Delta.xy;
+    if (derive.Delta.z != 0) center.y = 2 * grid.y - center.y;
+    center = max(center, ivec2(0));
+    ivec2 samplePixel;
+    if (all(equal(grid, imageSizePx))) {
+        samplePixel = center >> 1;
+    } else if (all(equal(grid, 2 * imageSizePx))) {
+        // Half-resolution color attachments, including 16x32 -> 32x64.
+        samplePixel = center >> 2;
+    } else if (all(equal(grid, ivec2(3, 4) * imageSizePx))) {
+        // Native padding expanded to a 3x4 density.
+        samplePixel = center / ivec2(6, 8);
+    } else {
+        samplePixel = (center * imageSizePx) / (2 * grid);
     }
-    const int numeratorY = rowY * int(imageHeight);
-    const int denominatorX = 2 * int(densityX) * int(sourceNativeWidth);
-    const int denominatorY = 2 * int(densityY) * int(sourceNativeHeight);
-    // Negative pixels clamp to zero anyway. Avoid signed remainder and
-    // correction on every sample, preserving the exact integer mapping.
-    const int sx = min(max(numeratorX, 0) / denominatorX, int(imageWidth) - 1);
-    const int sy = min(max(numeratorY, 0) / denominatorY, int(imageHeight) - 1);
+    samplePixel = min(samplePixel, imageSizePx - 1);
     const vec4 value = texelFetch(
-        sampler2D(SourceImage, SourceSampler), ivec2(sx, sy), 0);
+        sampler2D(SourceImage, SourceSampler), samplePixel, 0);
     const uint format = derive.Extent.z;
     if (format <= 1u) {
         // Source and destination are RGBA8 UNORM. RGB8 forces opaque alpha.

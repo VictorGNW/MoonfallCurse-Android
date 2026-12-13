@@ -34,6 +34,16 @@ struct GpuCaptureVersion {
     }
 };
 
+// Kept on one immutable producer version. Only the single-reference
+// layout is memoized. The current sampler and CPU-owned bytes remain live.
+struct GpuCopyMapping {
+    uint64_t Namespace = 0, Completion = 0, Boundary = 0;
+    uint32_t TextureAddress = 0, ReferenceAddress = 0, Bytes = 0;
+    uint16_t Width = 0, Height = 0;
+    uint8_t Format = 0;
+    bool operator==(const GpuCopyMapping&) const = default;
+};
+
 struct GpuCopyImagePoolKey {
     uint32_t Width = 0;
     uint32_t Height = 0;
@@ -203,6 +213,28 @@ inline GpuCopyCoverRect GpuCopyBaseRect(uint32_t w, uint32_t h, GpuCopyCoverRect
         if (r.Y == h - r.Height) return {0, 0, w, h - r.Height};
     }
     return {0, 0, w, h};
+}
+
+// A bounded proof for one storage layout across disjoint dispatches.
+// Require exact area and containment as well as pairwise separation.
+inline bool GpuCopyDisjointCover(uint32_t width, uint32_t height,
+                                 const std::vector<GpuCopyCoverRect>& rects) {
+    if (!width || !height || rects.empty() || rects.size() > 32) return false;
+    uint64_t remaining = uint64_t{width} * height;
+    for (size_t i = 0; i < rects.size(); ++i) {
+        const auto& r = rects[i];
+        if (!r.Width || !r.Height || r.X >= width || r.Y >= height ||
+            r.Width > width - r.X || r.Height > height - r.Y) return false;
+        const auto area = uint64_t{r.Width} * r.Height;
+        if (area > remaining) return false;
+        remaining -= area;
+        for (size_t j = 0; j < i; ++j) {
+            const auto& q = rects[j];
+            if (q.X < r.X + r.Width && r.X < q.X + q.Width &&
+                q.Y < r.Y + r.Height && r.Y < q.Y + q.Height) return false;
+        }
+    }
+    return remaining == 0;
 }
 
 inline bool GpuCopyRectsCoverExactly(uint32_t width, uint32_t height,
