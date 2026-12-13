@@ -313,11 +313,9 @@ std::vector<uint8_t> DecodeEtc1(
 // Four Morton-ordered 2x2 blocks form two full output rows. Fuse the
 // permutation and channel conversion so no linear intermediate is needed.
 template<unsigned Format>
-std::vector<uint8_t> DecodeColorTiles(uint32_t width, uint32_t height, std::span<const uint8_t> bytes) {
+void WriteColorRows(uint32_t width, uint32_t height, std::span<const uint8_t> bytes,
+                    std::span<uint8_t> output) noexcept {
     constexpr size_t bpp = Format == 0 ? 4 : Format == 1 ? 3 : 2;
-    const auto size = size_t{width} * height;
-    if (bytes.size() < size * bpp) throw std::runtime_error("tiled texture data is truncated");
-    std::vector<uint8_t> output(size * 4);
     const uint8x8_t even = {0, 1, 4, 5, 8, 9, 12, 13};
     const uint8x8_t odd = vadd_u8(even, vdup_n_u8(2));
     const auto expand5 = [](uint16x8_t v) {
@@ -375,6 +373,15 @@ std::vector<uint8_t> DecodeColorTiles(uint32_t width, uint32_t height, std::span
             }
         }
     }
+}
+
+template<unsigned Format>
+std::vector<uint8_t> DecodeColorTiles(uint32_t width, uint32_t height, std::span<const uint8_t> bytes) {
+    constexpr size_t bpp = Format == 0 ? 4 : Format == 1 ? 3 : 2;
+    const auto size = size_t{width} * height;
+    if (bytes.size() < size * bpp) throw std::runtime_error("tiled texture data is truncated");
+    std::vector<uint8_t> output(size * 4);
+    WriteColorRows<Format>(width, height, bytes, output);
     return output;
 }
 #endif
@@ -496,6 +503,19 @@ std::vector<uint8_t> Decode(
 }
 
 } // namespace
+
+#ifdef TRIAEVUM_COLOR_TILES_NEON
+void DecodeAlignedColorRows(uint8_t format, uint16_t width, uint16_t height,
+                            std::span<const uint8_t> bytes, std::span<uint8_t> output) noexcept {
+    switch (format) {
+        case 0: return WriteColorRows<0>(width, height, bytes, output);
+        case 1: return WriteColorRows<1>(width, height, bytes, output);
+        case 2: return WriteColorRows<2>(width, height, bytes, output);
+        case 3: return WriteColorRows<3>(width, height, bytes, output);
+        case 4: return WriteColorRows<4>(width, height, bytes, output);
+    }
+}
+#endif
 
 bool DecodePicaTextureRgba8(
     uint8_t nativeFormat, uint16_t width, uint16_t height,

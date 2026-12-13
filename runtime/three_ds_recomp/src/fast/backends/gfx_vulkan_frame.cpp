@@ -772,12 +772,14 @@ void GfxRenderingAPIVulkan::StartFrame() {
             "vk_fallback_sets=%llu general_world=%llu general_ui=%llu general_projected_shadows=%llu "
             "geometry_hits=%llu vertex_hits=%llu fragment_hits=%llu trimmed_bytes=%llu "
             "general_world_parametric=%llu general_world_cmb=%llu general_world_unmatched=%llu "
-            "layout_hits_total=%llu layout_misses_total=%llu\n",
+            "layout_hits_total=%llu layout_misses_total=%llu "
+            "scene_materials=%llu block_pixels=%llu color_mips=%llu split_mips=%llu\n",
             n(mFrameCounter), n(s.Draws), n(s.Decorated), n(s.Unknown), n(s.General), n(s.Alternate),
             n(s.Sampled), n(s.Anisotropic), n(s.SingleLevel), n(s.Barriers), n(s.Reused), n(s.LoadClears),
             n(s.VulkanSets), n(s.World), n(s.Ui), n(s.ProjectedShadows),
             n(s.GeometryHits), n(s.VertexHits), n(s.FragmentHits), n(s.TrimmedBytes),
-            n(s.WorldParametric), n(s.WorldCmb), n(s.WorldUnmatched), n(layouts.LayoutHits), n(layouts.LayoutMisses));
+            n(s.WorldParametric), n(s.WorldCmb), n(s.WorldUnmatched), n(layouts.LayoutHits), n(layouts.LayoutMisses),
+            n(s.SceneMaterials), n(s.BlockPixels), n(s.ColorMips), n(s.SplitMips));
         mMobileDrawStats = {};
     }
     // A mobile process can exit without shutdown. Publish slow recipes on a worker.

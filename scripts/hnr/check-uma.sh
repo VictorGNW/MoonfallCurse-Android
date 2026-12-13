@@ -12,7 +12,7 @@ if [[ ${1:-} == --android ]]; then
     "$compiler" "${flags[@]}" -O2 -DTRIAEVUM_SCALAR_DECODE -DDecodePicaTextureRgba8=DecodeScalar \
         -c "$decoder" -o "$tmp/reference.o"
     "$compiler" "${flags[@]}" -O2 -DTEST_COLOR_TILES -static-libstdc++ "${sources[@]}" \
-        "$decoder" "$tmp/reference.o" -o "$tmp/check"
+        "$decoder" src/fast/renderer3ds/pica_preparation_queue.cpp "$tmp/reference.o" -o "$tmp/check"
     remote=$(adb shell mktemp -d /data/local/tmp/mc-uma.XXXXXX | tr -d '\r')
     [[ $remote == /data/local/tmp/mc-uma.?????? ]]
     trap 'adb shell "rm -f $remote/check $remote/cache; rmdir $remote"; rm -rf "$tmp"' EXIT

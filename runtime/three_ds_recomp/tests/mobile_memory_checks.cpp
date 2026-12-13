@@ -13,6 +13,7 @@
 #include <fstream>
 
 #ifdef TEST_COLOR_TILES
+#include "fast/extension/pica_color_upload.h"
 #include "oot3d/renderer/pica_texture_decode.h"
 namespace Oot3d::Renderer {
 bool DecodeScalar(uint8_t, uint16_t, uint16_t, std::span<const uint8_t>, std::vector<uint8_t>&, std::string*);
@@ -20,9 +21,10 @@ bool DecodeScalar(uint8_t, uint16_t, uint16_t, std::span<const uint8_t>, std::ve
 
 static void CheckColorTiles() {
     using namespace Oot3d::Renderer;
+    Fast::Renderer3ds::PicaPreparationQueue queue(1);
     uint32_t seed = 131;
     for (uint8_t format = 0; format <= 4; ++format) {
-        for (auto [w,h] : {std::pair{8,8}, {16,32}, {256,200}, {32,64}, {9,13}, {1,1}, {256,256}}) {
+        for (auto [w,h] : {std::pair{8,8}, {16,32}, {256,200}, {32,64}, {9,13}, {1,1}, {256,256}, {256,264}}) {
             const unsigned bpp = format == 0 ? 4 : format == 1 ? 3 : 2;
             std::vector<uint8_t> data(((w + 7) & ~7) * ((h + 7) & ~7) * bpp + 1);
             for (auto& v : data) {
@@ -42,6 +44,16 @@ static void CheckColorTiles() {
                 const auto ok = DecodeScalar(format, w, h, bytes, reference, &a);
                 assert(DecodePicaTextureRgba8(format, w, h, bytes, output, &b) == ok);
                 assert(reference == output && a == b);
+                std::vector<uint8_t> chain{123};
+                uint64_t splits = 0;
+                const bool appended = Fast::Extension::AppendColorMip(format, w, h, bytes, chain, &queue, &splits);
+                assert(splits == unsigned(appended && w * h >= 256 * 256));
+                std::vector<uint8_t> serial{123};
+                assert(Fast::Extension::AppendColorMip(format, w, h, bytes, serial, nullptr) == appended);
+                assert(chain == serial);
+                assert(appended == (ok && ((w | h) & 7) == 0));
+                assert(chain.front() == 123 && chain.size() == 1 + (appended ? reference.size() : 0));
+                if (appended) assert(std::equal(reference.begin(), reference.end(), chain.begin() + 1));
             }
         }
     }

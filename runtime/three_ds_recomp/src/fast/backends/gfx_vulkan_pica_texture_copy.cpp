@@ -6,6 +6,7 @@
 #include "fast/renderer3ds/pica_framebuffer_encode.h"
 #include "fast/renderer3ds/pica_framebuffer_encode_gpu.h"
 #include "fast/renderer3ds/pica_texture_copy_plan.h"
+#include "fast/renderer3ds/pica_texture_copy_derive_gpu.h"
 #include "fast/renderer/spirv_cache.h"
 #include <algorithm>
 #include <chrono>
@@ -296,11 +297,24 @@ bool GfxRenderingAPIVulkan::BuildGpuTextureCopyDerivation(
     derivation.ImageWidth = imageWidth;
     derivation.ImageHeight = imageHeight;
     derivation.BaseRect = {0, 0, imageWidth, imageHeight};
-    if (!derivation.CoversDeclaredLayout && derivation.Groups.size() == 1 &&
-        derivation.Groups.front().Regions.size() == 1) {
-        const auto& r = derivation.Groups.front().Regions.front();
+    if (!derivation.CoversDeclaredLayout && !derivation.Groups.empty()) {
         const auto base = GpuCopyBaseRect(texture.Width, texture.Height,
-            {r.DestinationX, r.DestinationY, r.Width, r.Height});
+            {derivation.OwnedX0, derivation.OwnedY0, derivation.OwnedX1 - derivation.OwnedX0,
+             derivation.OwnedY1 - derivation.OwnedY0});
+        // Multiple regions may collectively form an edge band. Prove the
+        // complement and every producer partition the image before batching.
+        if (derivation.Groups.size() != 1 || derivation.Groups.front().Regions.size() != 1) {
+            if (!mBatchCopyRegions || (base.Width == texture.Width && base.Height == texture.Height))
+                return true;
+            std::vector<GpuCopyCoverRect> partition{base};
+            for (const auto& group : derivation.Groups) {
+                if (group.Regions.size() > 32 - partition.size()) return true;
+                for (const auto& region : group.Regions)
+                    partition.push_back({region.DestinationX, region.DestinationY, region.Width, region.Height});
+            }
+            if (!GpuCopyDisjointCover(texture.Width, texture.Height, partition)) return true;
+            derivation.BatchedRegions = partition.size() - 1;
+        }
         derivation.SplitFill = base.Width != texture.Width || base.Height != texture.Height;
         derivation.BaseRect = {base.X * densityX, base.Y * densityY,
                                base.Width * densityX, base.Height * densityY};
@@ -406,7 +420,7 @@ bool GfxRenderingAPIVulkan::RecordGpuTextureCopyDerivation(
             if (derivation.SplitFill) desc.Phase = Extension::CopyRegionPhase::LastStrip;
             if (derivation.BatchedRegions) {
                 using Phase = Extension::CopyRegionPhase;
-                desc.Phase = regions == 0 ? Phase::FirstStrip :
+                desc.Phase = !derivation.SplitFill && regions == 0 ? Phase::FirstStrip :
                     regions + 1 == derivation.BatchedRegions ? Phase::LastStrip : Phase::MiddleStrip;
                 if (regions) ++mGpuTextureCopySamplerCost.BatchedBoundaries;
             }
@@ -414,6 +428,11 @@ bool GfxRenderingAPIVulkan::RecordGpuTextureCopyDerivation(
                 throw std::runtime_error(
                     "raw PICA copy derivation dispatch was refused");
             }
+            const auto block = Renderer3ds::SelectCopyExpansion(
+                desc.DensityX, desc.DensityY, desc.SourceNativeWidth, desc.SourceNativeHeight,
+                desc.SourceWidth, desc.SourceHeight, desc.DestinationX, desc.DestinationY,
+                desc.Width, desc.Height, desc.NativeDeltaX, desc.NativeDeltaY);
+            if (block.X > 1) mMobileDrawStats.BlockPixels += uint64_t(desc.Width) * desc.Height;
             if (derivation.SplitFill) {
                 ++mGpuTextureCopySamplerCost.SplitFills;
                 mGpuTextureCopySamplerCost.SkippedFillPixels += uint64_t{desc.Width} * desc.Height;

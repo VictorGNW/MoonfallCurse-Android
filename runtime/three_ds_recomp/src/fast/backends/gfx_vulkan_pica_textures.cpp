@@ -4,6 +4,7 @@
 #include "fast/extension/grass_gpu_memory.h"
 #include "oot3d/renderer/azahar_texture_pack.h"
 #include <chrono>
+#include "fast/extension/pica_color_upload.h"
 
 namespace Fast {
 
@@ -712,6 +713,16 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                     throw std::runtime_error(
                         "native PICA mip chain is truncated");
                 }
+#if defined(__ANDROID__) && defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)
+                if (Extension::AppendColorMip(texture.NativeFormat, mipWidth, mipHeight,
+                        texture.NativeBytes.subspan(nativeOffset, *encodedBytes), pixels, mPreparationQueue.get(),
+                        &mMobileDrawStats.SplitMips)) {
+                    ++mMobileDrawStats.ColorMips;
+                    if (!level) baseNativeBytes = *encodedBytes;
+                    nativeOffset += *encodedBytes;
+                    continue;
+                }
+#endif
                 std::vector<uint8_t> decodedMip;
                 if (!Extension::DecodePicaTextureRgba8(
                         texture.NativeFormat,
@@ -728,8 +739,8 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                     baseNativeBytes = *encodedBytes;
                     baseDecodedBytes = decodedMip.size();
                 }
-                pixels.insert(pixels.end(), decodedMip.begin(),
-                              decodedMip.end());
+                if (!level) pixels = std::move(decodedMip);
+                else pixels.insert(pixels.end(), decodedMip.begin(), decodedMip.end());
                 nativeOffset += *encodedBytes;
             }
             Extension::GrassTextureSourceCache::Instance().ObserveDecoded(

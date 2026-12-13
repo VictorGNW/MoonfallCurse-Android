@@ -208,6 +208,9 @@ int main() {
                     ++splits;
                 }
     assert(splits == 2 * (width + height - 2));
+    const auto edge = GpuCopyBaseRect(16, 16, {0, 0, 16, 12});
+    assert(GpuCopyDisjointCover(16, 16, {edge, {0, 0, 8, 12}, {8, 0, 8, 12}}));
+    assert(!GpuCopyDisjointCover(16, 16, {edge, {0, 0, 8, 12}, {7, 0, 8, 12}}));
     const auto band = GpuCopyBaseRect(256, 256, {0, 0, 256, 200});
     assert(band.Y == 200 && band.Height == 56 && band.Width == 256);
     std::puts("Shader lookahead, materials, GPU intervals, wrap, overflow and strip coverage: ok");

@@ -126,9 +126,15 @@ DirectLayers ResolveDirectLayers(
     } else {
         if (owner.Layer != Oot3dPicaCompositionLayer::OpaqueWorld &&
             owner.Layer != Oot3dPicaCompositionLayer::TransparentWorld) return DirectLayers::None;
-        if (owner.Provenance != Oot3dPicaCompositionProvenance::NativeCmbDrawPass) return DirectLayers::None;
+        // MM3D attributes both scene lists through native control flow.
+        // Its NativeValue is a return address, not the CMB pass number.
+        // Only replace the fragment calculation, never infer mesh ownership.
+        const bool sceneList = owner.Provenance == Oot3dPicaCompositionProvenance::NativeControlFlow &&
+                               owner.SourcePc && owner.NativeValue && !owner.IsolatedLighting;
+        if (!sceneList && owner.Provenance != Oot3dPicaCompositionProvenance::NativeCmbDrawPass)
+            return DirectLayers::None;
         if (UnmatchedMeshInput(packet)) return DirectLayers::None;
-        if (!packet.NativeIndexInput && !packet.NativeVertexLayout) {
+        if (!sceneList && !packet.NativeIndexInput && !packet.NativeVertexLayout) {
             // A validated native mesh pass can use the original vertex path.
             // This changes only the fragment combiner, never the geometry.
             const unsigned pass = owner.Layer == Oot3dPicaCompositionLayer::OpaqueWorld ? 0 : 1;

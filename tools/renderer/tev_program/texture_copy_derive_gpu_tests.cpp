@@ -205,10 +205,15 @@ void Run(uint32_t sw, uint32_t sh) {
         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
         vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
         for (uint32_t strip = 0; strip < 3; ++strip) {
-            Push push{ { 24 + strip * 16, 32, 16, 64 }, { -8, -8, attachmentRows, 0 }, { 3, 4, 16, 16 },
-                       { sw, sh, format, 0 } };
+            const uint32_t x = 24 + strip * 12, width = strip == 2 ? 24 : 12;
+            const auto block = Fast::Renderer3ds::SelectCopyExpansion(
+                3, 4, 16, 16, sw, sh, x, 32, width, 64, -8, -8);
+            if (block.X != (sw == 24 ? 2u : sw == 16 ? 3u : 1u))
+                throw std::runtime_error("unexpected copy expansion");
+            Push push{ { x, 32, width, 64 }, { -8, -8, attachmentRows, 0 }, { 3, 4, 16, 16 },
+                       { sw, sh, format, block.X } };
             vkCmdPushConstants(command, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-            vkCmdDispatch(command, 2, 8, 1);
+            vkCmdDispatch(command, (width / block.X + 7) / 8, 8 / block.Y, 1);
         }
         barrier(destination.Handle, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);

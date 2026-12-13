@@ -56,7 +56,7 @@ struct DerivePush {
     uint32_t ImageWidth = 0;
     uint32_t ImageHeight = 0;
     uint32_t NativeFormat = 0;
-    uint32_t Padding2 = 0;
+    uint32_t BlockWidth = 0;
 };
 static_assert(sizeof(DerivePush) == 64U);
 
@@ -452,43 +452,20 @@ bool NriPicaDisplayCopyPass::ExecuteRegion(
         return false;
     }
 
-    const uintptr_t sourceKey =
-        reinterpret_cast<uintptr_t>(desc.SourceImage);
-    const uintptr_t destinationKey =
-        reinterpret_cast<uintptr_t>(desc.DestinationImage);
-    const auto seed = [this](uintptr_t key, ResourceAccess access) {
-        mImpl->States.Forget(key);
-        ResourceTransition state;
-        state.Resource = key;
-        state.After = {access, 0};
-        mImpl->States.Commit(state);
+    // The source stays shader-readable. The destination state is supplied
+    // by the producer, so there is no need to seed and query two hash entries.
+    const auto destinationKey = reinterpret_cast<uintptr_t>(desc.DestinationImage);
+    const auto transition = [&](ResourceAccess before, ResourceAccess after) {
+        const NriTextureTransitionDesc barrier{
+            desc.DestinationImage, {destinationKey, {before, 0}, {after, 0}}, 0, 1};
+        return NriInteropAccess::CmdTextureBarriers(*mImpl->Interop, desc.FrameIndex, &barrier, 1);
     };
-    seed(sourceKey, ResourceAccess::ShaderRead);
     const bool continuing = desc.Phase == CopyRegionPhase::LastStrip || desc.Phase == CopyRegionPhase::MiddleStrip;
-    seed(destinationKey,
-         continuing ? ResourceAccess::ComputeWrite :
-         desc.DestinationInitialized ? ResourceAccess::ShaderRead
-                                     : ResourceAccess::Undefined);
-
-    const std::array<ResourceTransition, 2> toCompute{{
-        mImpl->States.PlanTransition(sourceKey,
-                                     {ResourceAccess::ShaderRead, 0}),
-        mImpl->States.PlanTransition(destinationKey,
-                                     {ResourceAccess::ComputeWrite, 0}),
-    }};
-    const std::array<NriTextureTransitionDesc, 2> toComputeDescs{{
-        {desc.SourceImage, toCompute[0], 0, 1},
-        {desc.DestinationImage, toCompute[1], 0, 1},
-    }};
-    // All sources already have shader-read visibility. The disjoint
-    // writes need no intermediate layout change or write-after-write barrier.
-    if (!continuing && !NriInteropAccess::CmdTextureBarriers(
-            *mImpl->Interop, desc.FrameIndex, toComputeDescs.data(),
-            static_cast<uint32_t>(toComputeDescs.size()))) {
-        return false;
+    if (!continuing) {
+        if (!transition(desc.DestinationInitialized ? ResourceAccess::ShaderRead : ResourceAccess::Undefined,
+                        ResourceAccess::ComputeWrite)) return false;
+        ++mImpl->LastBarrierCount;
     }
-    for (const auto& transition : toCompute)
-        mImpl->States.Commit(transition);
 
     const uint32_t slot = desc.FrameIndex % kFrameSlots;
     if (mImpl->FrameIds[slot] != desc.FrameId) {
@@ -506,6 +483,10 @@ bool NriPicaDisplayCopyPass::ExecuteRegion(
     }};
     mImpl->Core->UpdateDescriptorRanges(
         updates.data(), static_cast<uint32_t>(updates.size()));
+    const auto block = Renderer3ds::SelectCopyExpansion(
+        desc.DensityX, desc.DensityY, desc.SourceNativeWidth, desc.SourceNativeHeight,
+        desc.SourceWidth, desc.SourceHeight, desc.DestinationX, desc.DestinationY,
+        desc.Width, desc.Height, desc.NativeDeltaX, desc.NativeDeltaY);
     const DerivePush push{
         desc.DestinationX,
         desc.DestinationY,
@@ -522,7 +503,7 @@ bool NriPicaDisplayCopyPass::ExecuteRegion(
         desc.SourceWidth,
         desc.SourceHeight,
         desc.NativeFormat,
-        0U,
+        block.X,
     };
     mImpl->Core->CmdSetDescriptorPool(*command, *mImpl->Pool);
     mImpl->Core->CmdSetPipelineLayout(
@@ -533,34 +514,16 @@ bool NriPicaDisplayCopyPass::ExecuteRegion(
     const nri::SetRootConstantsDesc constants{0, &push, sizeof(push)};
     mImpl->Core->CmdSetRootConstants(*command, constants);
     const nri::DispatchDesc dispatch{
-        (desc.Width + 7U) / 8U,
-        (desc.Height + 7U) / 8U,
+        (desc.Width / block.X + 7U) / 8U,
+        (desc.Height / block.Y + 7U) / 8U,
         1U,
     };
     mImpl->Core->CmdDispatch(*command, dispatch);
 
-    if (desc.Phase == CopyRegionPhase::FirstStrip || desc.Phase == CopyRegionPhase::MiddleStrip) {
-        mImpl->LastBarrierCount = continuing ? 0U : 2U;
+    if (desc.Phase == CopyRegionPhase::FirstStrip || desc.Phase == CopyRegionPhase::MiddleStrip)
         return true;
-    }
-    const std::array<ResourceTransition, 2> fromCompute{{
-        mImpl->States.PlanTransition(sourceKey,
-                                     {ResourceAccess::ShaderRead, 0}),
-        mImpl->States.PlanTransition(destinationKey,
-                                     {ResourceAccess::ShaderRead, 0}),
-    }};
-    const std::array<NriTextureTransitionDesc, 2> fromComputeDescs{{
-        {desc.SourceImage, fromCompute[0], 0, 1},
-        {desc.DestinationImage, fromCompute[1], 0, 1},
-    }};
-    if (!NriInteropAccess::CmdTextureBarriers(
-            *mImpl->Interop, desc.FrameIndex, fromComputeDescs.data(),
-            static_cast<uint32_t>(fromComputeDescs.size()))) {
-        return false;
-    }
-    for (const auto& transition : fromCompute)
-        mImpl->States.Commit(transition);
-    mImpl->LastBarrierCount = desc.Phase == CopyRegionPhase::LastStrip ? 2U : 4U;
+    if (!transition(ResourceAccess::ComputeWrite, ResourceAccess::ShaderRead)) return false;
+    ++mImpl->LastBarrierCount;
     return true;
 #endif
 }

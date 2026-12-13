@@ -2138,6 +2138,7 @@ public:
         uint64_t Sampled = 0, Anisotropic = 0, SingleLevel = 0;
         uint64_t Barriers = 0, Reused = 0, LoadClears = 0;
         uint64_t VulkanSets = 0, World = 0, Ui = 0, ProjectedShadows = 0;
+        uint64_t SceneMaterials = 0, BlockPixels = 0, ColorMips = 0, SplitMips = 0;
         uint64_t GeometryHits = 0, VertexHits = 0, FragmentHits = 0, TrimmedBytes = 0;
         uint64_t WorldParametric = 0, WorldCmb = 0, WorldUnmatched = 0;
     } mMobileDrawStats;

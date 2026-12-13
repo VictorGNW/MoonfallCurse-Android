@@ -995,6 +995,24 @@ int main(int argc, char** argv) {
             layered.Composition.NativeValue = 0;
             Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, reference, &error) &&
                         !reference.Hooks.Has(direct), "mismatched mesh pass accepted");
+            layered.Composition.Provenance = Oot3dPicaCompositionProvenance::NativeControlFlow;
+            Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, reference, &error) &&
+                        !reference.Hooks.Has(direct), "missing return address accepted");
+            for (auto layer : {Oot3dPicaCompositionLayer::OpaqueWorld, Oot3dPicaCompositionLayer::TransparentWorld}) {
+                layered.Composition.Layer = layer;
+                layered.Composition.NativeValue = layer == Oot3dPicaCompositionLayer::OpaqueWorld ? 0x11EF3C : 0x11EF58;
+                Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, material, &error) &&
+                            material.Hooks.Has(Semantic::ComplexMaterial), "scene list missed direct fragment");
+                layered.Composition.NativeProjectedShadow = true;
+                Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, reference, &error) &&
+                            !reference.Hooks.Has(direct) && reference.StateKey != material.StateKey,
+                        "shadow reused a scene-list shader");
+                layered.Composition.NativeProjectedShadow = false;
+                layered.Composition.IsolatedLighting = true;
+                Require(GenerateOot3dPicaFragmentShader(layered, opaqueState, reference, &error) &&
+                            !reference.Hooks.Has(direct), "isolated lighting entered scene list");
+                layered.Composition.IsolatedLighting = false;
+            }
             layered.Composition.Layer = Oot3dPicaCompositionLayer::Atmosphere;
             layered.Composition.Provenance = Oot3dPicaCompositionProvenance::NativeControlFlow;
             auto skyState = opaqueState;

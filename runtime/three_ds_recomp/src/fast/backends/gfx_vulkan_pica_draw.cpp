@@ -3566,9 +3566,12 @@ bool GfxRenderingAPIVulkan::RecordWorldDraw(
             auto& audit = mMobileDrawStats;
             ++audit.Draws;
             if (selectedDraw != &effectiveDraw) ++audit.Alternate;
-            else if (draw.FragmentShaderHooks.Has(Renderer3ds::PicaShaderSemantic::DirectMaterial))
+            else if (draw.FragmentShaderHooks.Has(Renderer3ds::PicaShaderSemantic::DirectMaterial)) {
                 audit.Decorated += !shaderVariant.IsCanonical();
-            else if (draw.Composition.Layer == Renderer3ds::PicaCompositionLayer::Unknown) ++audit.Unknown;
+                audit.SceneMaterials += shaderVariant.IsCanonical() &&
+                    draw.Composition.Provenance == Renderer3ds::PicaCompositionProvenance::NativeControlFlow &&
+                    Renderer3ds::PicaCompositionReceivesSurfaceLighting(draw.Composition.Layer);
+            } else if (draw.Composition.Layer == Renderer3ds::PicaCompositionLayer::Unknown) ++audit.Unknown;
             else {
                 ++audit.General;
                 audit.ProjectedShadows += draw.Composition.NativeProjectedShadow;

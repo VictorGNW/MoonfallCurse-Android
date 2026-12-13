@@ -2,6 +2,23 @@
 
 A ponte encaminha desenhos opacos elegíveis a `SubmitOpaqueWorld`. O caminho de geometria também aceita camadas identificadas com operação de fragmento convencional. A composição mantém a animação, os alvos e a ordem dos desenhos. O primeiro envio de geometria pelo NRI registra `TRIAEVUM_HNR native_geometry=active`.
 
+## Listas de cena, cópias em blocos e preparação paralela
+
+As listas opacas e transparentes identificadas por NativeControlFlow podem especializar o fragmento quando o endereço de origem e o valor nativo estão presentes. No MM3D esse valor pode representar o endereço de retorno. A seleção mantém as verificações de compatibilidade das entradas de malha e do programa. Iluminação isolada e sombras projetadas permanecem fora dessa ampliação. O caminho de geometria não muda.
+
+Na derivação de textura, uma expansão integral alinhada de 2×2 ou 3×4 permite ler e quantizar um texel para o bloco inteiro. A validação inclui origem, extensão e translação. Outras regiões usam uma invocação por pixel. Várias regiões podem compartilhar uma fase de escrita com a faixa de preenchimento quando a partição é completa e disjunta, com até 32 retângulos contando a faixa. A fonte imutável permanece em leitura. A primeira e a última operação fazem as transições do destino.
+
+No Android ARM64, texturas de cor em blocos de 8×8 completos são decodificadas diretamente no vetor de mipmaps. A partir de 65.536 pixels e 16 linhas, uma fila com capacidade disponível pode dividir a conversão em duas faixas independentes. A thread de renderização conclui a tarefa antes de reutilizar os dados ou publicar a textura.
+
+Em TRIAEVUM_MOBILE_DRAW, os seguintes contadores são por janela de 240 quadros.
+
+| Campo | Medição |
+|---|---|
+| scene_materials | Desenhos canônicos NRI do mundo com fluxo nativo e material direto |
+| block_pixels | Pixels das regiões de produtores expandidas em blocos, sem o preenchimento de fundo |
+| color_mips | Níveis de cor escritos diretamente no vetor final |
+| split_mips | Níveis divididos em duas tarefas, inclusive quando a thread chamadora termina ambas |
+
 ## Cópias de cor e decodificação ARM64
 
 No Android, uma captura 1:1 pode usar transferência direta do alvo de cor resolvido em RGBA8. O dispositivo precisa aceitar transferência de origem e destino no formato ótimo. A imagem capturada continua imutável. Imagens externas e resultados de composição sem uso de transferência comprovado mantêm a captura por compute.
