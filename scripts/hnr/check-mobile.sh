@@ -29,7 +29,8 @@ int main(int argc, char**) {
         dds.pop_back();
         try { DecodeBcnDds(dds); return 1; } catch (const std::runtime_error&) {}
     }
-    std::cout << BuildPicaScanoutFragmentShader(true, {}, PicaScanoutOrientation::Surface, argc > 1);
+    std::cout << BuildPicaScanoutFragmentShader(true, {}, PicaScanoutOrientation::Surface, argc > 1,
+        argc < 3 ? std::nullopt : std::optional<bool>(argc == 4));
 }
 CPP
 ext=src/fast/extension
@@ -41,7 +42,12 @@ grep -q sgsr_edge_direction "$tmp/sgsr.frag"
 grep -q 'oot3d_fxaa(source_uv, center)' "$tmp/sgsr.frag"
 grep -q 'oot3d_toon_outline_edge' "$tmp/base.frag"
 if grep -q 'oot3d_toon_outline_edge' "$tmp/sgsr.frag"; then exit 1; fi
-for mode in base sgsr; do
+"$tmp/check" sgsr fixed >"$tmp/pure.frag"
+"$tmp/check" sgsr fixed fxaa >"$tmp/combined.frag"
+if grep -q 'oot3d_fxaa' "$tmp/pure.frag"; then exit 1; fi
+grep -q 'center = oot3d_fxaa' "$tmp/combined.frag"
+if grep -q 'scanout.aa_mode == 4u' "$tmp/combined.frag"; then exit 1; fi
+for mode in base sgsr pure combined; do
     "$shader/glslc" --target-env=vulkan1.2 "$tmp/$mode.frag" -o "$tmp/$mode.spv"
     "$shader/spirv-val" --target-env vulkan1.2 "$tmp/$mode.spv"
 done

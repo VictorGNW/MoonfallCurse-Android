@@ -516,10 +516,16 @@ void GfxRenderingAPIVulkan::PumpNativePicaHistory(const GfxNativePicaDrawView& d
     const auto prior = replay.History.Prior();
     if (replay.Next == prior.size() || mPreparationQueue->Pending() >= mPreparationQueue->Threads()) return;
     if (replay.Lookup && !replay.Lookup->Done()) return;
+    // A failed lookup needs no frame of its own. Only successful
+    // candidates can consume the single speculative request.
+    while (replay.Next < prior.size() && replay.Resident[replay.Next].Fragment.empty() &&
+           (!replay.Cached || !replay.Cached->Words[replay.Next])) ++replay.Next;
+    if (replay.Next == prior.size()) return;
     const auto index = replay.Next++;
     const auto& entry = prior[index];
     auto modules = replay.Resident[index];
-    if (modules.Fragment.empty() && replay.Cached) modules.Fragment = replay.Cached->Words[index];
+    if (modules.Fragment.empty() && replay.Cached && replay.Cached->Words[index])
+        modules.Fragment = *replay.Cached->Words[index];
     if (modules.Fragment.empty() || entry.DescriptorSchemaVersion != draw.CanonicalDescriptorSchemaVersion ||
         entry.AttachmentRequirementsKey != ActivePicaAttachmentRequirements().Key() ||
         entry.SampleCount != static_cast<uint8_t>(mNativePicaSampleCount) ||

@@ -93,7 +93,7 @@ void main() {
 std::string BuildPicaScanoutFragmentShader(bool separateSampler,
                                           std::optional<int> diagnosticMode,
                                           PicaScanoutOrientation orientation,
-                                          bool includeSgsrEdgeDir) {
+                                          bool includeSgsrEdgeDir, std::optional<bool> fixedSgsrFxaa) {
     std::string source = R"glsl(
 #version 450
 layout(set = 0, binding = 0) uniform sampler2D physical_scanout;
@@ -163,15 +163,19 @@ vec4 oot3d_compose_at(vec2 uv) { return texture(physical_scanout, uv); }
         source +=
 #include "sgsr_edge_direction_glsl.inc"
             ;
-        source += BuildSpatialAaShaderLibrary();
+        if (fixedSgsrFxaa.value_or(true)) source += BuildSpatialAaShaderLibrary();
         source += EffectSurfaceCoordinateShaderLibrary;
         source += R"glsl(
 void main() {
     vec2 source_uv = OOT3D_SCANOUT_SOURCE_UV;
     if (OOT3D_SCANOUT_FLIP_Y) source_uv.y = 1.0 - source_uv.y;
     vec4 center = oot3d_compose_at(source_uv);
-    if (scanout.aa_mode == 4u) center = oot3d_fxaa(source_uv, center);
-    output_color = sgsr_edge_direction(source_uv, center);
+)glsl";
+        if (!fixedSgsrFxaa.has_value())
+            source += "    if (scanout.aa_mode == 4u) center = oot3d_fxaa(source_uv, center);\n";
+        else if (*fixedSgsrFxaa)
+            source += "    center = oot3d_fxaa(source_uv, center);\n";
+        source += R"glsl(    output_color = sgsr_edge_direction(source_uv, center);
 )glsl";
     } else {
     source += Renderer3ds::PicaGeometryGuideShaderLibrary();

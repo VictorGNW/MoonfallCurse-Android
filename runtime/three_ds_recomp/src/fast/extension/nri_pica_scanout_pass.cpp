@@ -50,9 +50,12 @@ struct NriPicaScanoutPass::Impl {
     // never disturbs the swapchain-target scanout state.
     VkFormat OffscreenFormat = VK_FORMAT_UNDEFINED;
     nri::Pipeline* OffscreenPipeline = nullptr;
-    VkFormat SgsrFormat = VK_FORMAT_UNDEFINED;
-    nri::Pipeline* SgsrPipeline = nullptr;
-    bool SgsrFailed = false;
+    struct SgsrVariant {
+        VkFormat Format = VK_FORMAT_UNDEFINED;
+        nri::Pipeline* Pipeline = nullptr;
+        bool Failed = false;
+    };
+    SgsrVariant Sgsr[2]{};
 
     // Creates (or reuses) the pipelines of one declared target role. `overlay`
     // is the presentation-only overlay pipeline slot; the offscreen role passes
@@ -60,7 +63,7 @@ struct NriPicaScanoutPass::Impl {
     // keeps `Reason` set when this device cannot express the role.
     bool ConfigureTarget(VkFormat format, PicaScanoutOrientation orientation,
                          VkFormat& formatSlot, nri::Pipeline*& base,
-                         nri::Pipeline** overlay, bool sgsrEdgeDir = false);
+                         nri::Pipeline** overlay, bool sgsrEdgeDir = false, bool fxaa = false);
     struct FrameDescriptors {
         nri::DescriptorPool* Pool = nullptr;
         std::array<nri::DescriptorSet*, kDrawsPerFrame> Sets{};
@@ -184,7 +187,7 @@ bool NriPicaScanoutPass::Initialize(
 #ifdef ENABLE_OOT3D_NRI
 bool NriPicaScanoutPass::Impl::ConfigureTarget(
     VkFormat format, PicaScanoutOrientation orientation,
-    VkFormat& formatSlot, nri::Pipeline*& base, nri::Pipeline** overlay, bool sgsrEdgeDir) {
+    VkFormat& formatSlot, nri::Pipeline*& base, nri::Pipeline** overlay, bool sgsrEdgeDir, bool fxaa) {
     if (formatSlot != VK_FORMAT_UNDEFINED &&
         !Interop->CompleteRecordedWork())
         return false;
@@ -198,7 +201,7 @@ bool NriPicaScanoutPass::Impl::ConfigureTarget(
             BuildPicaScanoutVertexShader(), Renderer::SpirvStage::Vertex,
             "oot3d_nri_pica_scanout.vert");
         const auto fragment = Compile(Interop->Shaders(),
-            BuildPicaScanoutFragmentShader(true, std::nullopt, orientation, sgsrEdgeDir),
+            BuildPicaScanoutFragmentShader(true, std::nullopt, orientation, sgsrEdgeDir, fxaa),
             Renderer::SpirvStage::Fragment, "oot3d_nri_pica_scanout.frag");
         const std::array<nri::ShaderDesc, 2> shaders{{
             {nri::StageBits::VERTEX_SHADER, vertex.data(),
@@ -267,24 +270,26 @@ bool NriPicaScanoutPass::Configure(VkFormat targetFormat) {
 #endif
 }
 
-bool NriPicaScanoutPass::ConfigureOffscreen(VkFormat targetFormat, bool sgsrEdgeDir) {
+bool NriPicaScanoutPass::ConfigureOffscreen(VkFormat targetFormat, bool sgsrEdgeDir, bool fxaa) {
     if (mImpl->Reason.size() != 0U ||
         targetFormat == VK_FORMAT_UNDEFINED)
         return false;
 #ifndef ENABLE_OOT3D_NRI
     (void)sgsrEdgeDir;
+    (void)fxaa;
     return false;
 #else
     if (sgsrEdgeDir) {
-        if (mImpl->SgsrFailed) return false;
-        if (mImpl->SgsrFormat == targetFormat && mImpl->SgsrPipeline != nullptr)
+        auto& variant = mImpl->Sgsr[fxaa];
+        if (variant.Failed) return false;
+        if (variant.Format == targetFormat && variant.Pipeline != nullptr)
             return true;
         if (mImpl->ConfigureTarget(targetFormat, PicaScanoutOrientation::Surface,
-                                   mImpl->SgsrFormat, mImpl->SgsrPipeline, nullptr, true))
+                                   variant.Format, variant.Pipeline, nullptr, true, fxaa))
             return true;
         std::fprintf(stderr, "TRIAEVUM_SGSR_EDGEDIR result=fallback reason=%s\n", mImpl->Reason.c_str());
         mImpl->Reason.clear();
-        mImpl->SgsrFailed = true;
+        variant.Failed = true;
         return false;
     }
     if (mImpl->OffscreenFormat == targetFormat && mImpl->OffscreenPipeline != nullptr)
@@ -309,10 +314,11 @@ bool NriPicaScanoutPass::Execute(
         (desc.Push.AaMode == kPicaScanoutSgsrEdgeDir || desc.Push.AaMode == kPicaScanoutFxaaSgsrEdgeDir);
     if (sgsr && (desc.Push.AmbientOcclusion || desc.Push.Outline || desc.Push.Reflections))
         return false;
+    const auto& variant = mImpl->Sgsr[desc.Push.AaMode == kPicaScanoutFxaaSgsrEdgeDir];
     const VkFormat roleFormat = desc.OffscreenTarget
-        ? (sgsr ? mImpl->SgsrFormat : mImpl->OffscreenFormat) : mImpl->TargetFormat;
+        ? (sgsr ? variant.Format : mImpl->OffscreenFormat) : mImpl->TargetFormat;
     nri::Pipeline* const pipeline = desc.OffscreenTarget
-        ? (sgsr ? mImpl->SgsrPipeline : mImpl->OffscreenPipeline)
+        ? (sgsr ? variant.Pipeline : mImpl->OffscreenPipeline)
         : (desc.Overlay ? mImpl->OverlayPipeline : mImpl->BasePipeline);
     if (pipeline == nullptr ||
         (desc.OffscreenTarget && desc.Overlay) ||
@@ -496,8 +502,8 @@ void NriPicaScanoutPass::Shutdown() {
             mImpl->Core->DestroyPipeline(mImpl->OverlayPipeline);
         if (mImpl->OffscreenPipeline != nullptr)
             mImpl->Core->DestroyPipeline(mImpl->OffscreenPipeline);
-        if (mImpl->SgsrPipeline != nullptr)
-            mImpl->Core->DestroyPipeline(mImpl->SgsrPipeline);
+        for (auto& variant : mImpl->Sgsr)
+            if (variant.Pipeline) mImpl->Core->DestroyPipeline(variant.Pipeline);
         if (mImpl->Sampler != nullptr)
             mImpl->Core->DestroyDescriptor(mImpl->Sampler);
         if (mImpl->PipelineLayout != nullptr)

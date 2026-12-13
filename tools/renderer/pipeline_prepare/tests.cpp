@@ -291,6 +291,7 @@ int main() {
         Check(history.Observed() == history.Capacity && history.Save());
         history.Open(historyPath);
         Check(history.Prior().size() == history.Capacity && history.Observed() == 0);
+        Check(history.Prior().front().StructurallyEquivalent(recipe));
         bool retained = false;
         for (const auto& e : history.Prior()) {
             Check(e.FragmentShaderKey != recipe.FragmentShaderKey + 1);

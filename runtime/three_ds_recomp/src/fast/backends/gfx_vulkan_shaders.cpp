@@ -164,14 +164,16 @@ void GfxRenderingAPIVulkan::OpenNativePicaHistory() {
             cache.VisitForPrewarm(Renderer::SpirvStage::Fragment,
                 [&](size_t n) {
                     return std::any_of(missing.begin(), missing.end(), [&](const auto& request) {
-                        return request.second.Size == n && out->Words[request.first].empty();
+                        return request.second.Size == n && !out->Words[request.first];
                     });
                 },
                 [&](std::string_view source, std::vector<uint32_t> words) {
                     const auto id = Renderer3ds::IdentifyPicaShaderSource(source);
+                    std::shared_ptr<const std::vector<uint32_t>> shared;
                     for (const auto& [index, expected] : missing) {
-                        if (id != expected || !out->Words[index].empty()) continue;
-                        out->Words[index] = words;
+                        if (id != expected || out->Words[index]) continue;
+                        if (!shared) shared = std::make_shared<const std::vector<uint32_t>>(std::move(words));
+                        out->Words[index] = shared;
                         ++hits;
                     }
                     return hits == missing.size();

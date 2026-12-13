@@ -12,7 +12,7 @@ namespace Fast::Extension {
 class PicaPipelineHistory {
   public:
     using Entry = PicaGraphicsPipelineManifestEntry;
-    static constexpr size_t Capacity = 8;
+    static constexpr size_t Capacity = 24;
     static constexpr double ThresholdMs = 16.0;
     static constexpr uintmax_t MaxBytes = 256 * 1024;
 
@@ -23,7 +23,7 @@ class PicaPipelineHistory {
         if (!Enabled() || std::filesystem::file_size(mPath, ec) > MaxBytes || ec) return;
         try {
             PicaGraphicsPipelineManifest manifest;
-            if (manifest.Load(mPath) && manifest.Entries().size() <= Capacity)
+            if (manifest.Load(mPath, nullptr, true) && manifest.Entries().size() <= Capacity)
                 for (const auto& entry : manifest.Entries())
                     if (entry.NriFragmentAvailable && !entry.OutlineOcclusionOnly)
                         mPrior.push_back(entry);
@@ -36,16 +36,16 @@ class PicaPipelineHistory {
     std::span<const Entry> Prior() const { return mPrior; }
     size_t Observed() const { return mSlow.size(); }
 
-    void Observe(Entry entry, double pipelineMs) {
+    bool Observe(Entry entry, double pipelineMs) {
         if (!Enabled() || !(pipelineMs >= ThresholdMs) || !entry.NriFragmentAvailable ||
             entry.OutlineOcclusionOnly || !entry.Valid() ||
             (!mSlow.empty() && entry.DescriptorSchemaVersion != mSlow.front().Recipe.DescriptorSchemaVersion))
-            return;
+            return false;
         for (auto& sample : mSlow) {
             if (sample.Recipe.StructurallyEquivalent(entry)) {
                 sample.Ms = std::max(sample.Ms, pipelineMs);
                 ++sample.Recipe.ObservationCount;
-                return;
+                return true;
             }
         }
         entry.ObservationCount = 1;
@@ -54,15 +54,23 @@ class PicaPipelineHistory {
         } else {
             auto least = std::min_element(mSlow.begin(), mSlow.end(),
                 [](const auto& a, const auto& b) { return a.Ms < b.Ms; });
-            if (pipelineMs > least->Ms) *least = {pipelineMs, std::move(entry)};
+            if (pipelineMs <= least->Ms) return false;
+            *least = {pipelineMs, std::move(entry)};
         }
+        return true;
     }
 
     bool Save() const {
         if (mSlow.empty()) return true;
         try {
             std::vector<Entry> entries;
-            for (const auto& sample : mSlow) entries.push_back(sample.Recipe);
+            // Start the next session with the most expensive stalls. Sort
+            // pointers on the checkpoint worker, not recipes on the draw path.
+            std::vector<const Sample*> ranked;
+            for (const auto& sample : mSlow) ranked.push_back(&sample);
+            std::stable_sort(ranked.begin(), ranked.end(),
+                [](auto a, auto b) { return a->Ms > b->Ms; });
+            for (auto sample : ranked) entries.push_back(sample->Recipe);
             const auto schema = entries.front().DescriptorSchemaVersion;
             for (const auto& old : mPrior) {
                 if (entries.size() == Capacity) break;
@@ -72,10 +80,12 @@ class PicaPipelineHistory {
                     entries.push_back(old);
             }
             Renderer::StagedCacheFile stage(mPath);
-            if (!WritePicaGraphicsPipelineManifest(stage.Temporary(), schema, entries) ||
+            if (!WritePicaGraphicsPipelineManifest(stage.Temporary(), schema, entries, nullptr, true) ||
                 std::filesystem::file_size(stage.Temporary()) > MaxBytes) return false;
             PicaGraphicsPipelineManifest verify;
-            if (!verify.Load(stage.Temporary()) || verify.Entries().size() != entries.size()) return false;
+            if (!verify.Load(stage.Temporary(), nullptr, true) || verify.Entries().size() != entries.size()) return false;
+            for (size_t i = 0; i < entries.size(); ++i)
+                if (!verify.Entries()[i].StructurallyEquivalent(entries[i])) return false;
             stage.Publish();
             return true;
         } catch (const std::exception&) {

@@ -1629,7 +1629,8 @@ public:
         };
         std::array<Modules, Extension::PicaPipelineHistory::Capacity> Resident{};
         struct CachedFragments {
-            std::array<std::vector<uint32_t>, Extension::PicaPipelineHistory::Capacity> Words;
+            // Several pipeline recipes can share one validated fragment.
+            std::array<std::shared_ptr<const std::vector<uint32_t>>, Extension::PicaPipelineHistory::Capacity> Words{};
         };
         std::shared_ptr<CachedFragments> Cached;
         std::shared_ptr<Renderer3ds::PicaPreparationTask> Lookup, Checkpoint;

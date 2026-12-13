@@ -97,6 +97,6 @@ enum class PicaScanoutOrientation : uint8_t {
     std::optional<int> diagnosticMode = std::nullopt,
     PicaScanoutOrientation orientation =
         PicaScanoutOrientation::PhysicalScreen,
-    bool includeSgsrEdgeDir = false);
+    bool includeSgsrEdgeDir = false, std::optional<bool> fixedSgsrFxaa = std::nullopt);
 
 } // namespace Fast::Extension

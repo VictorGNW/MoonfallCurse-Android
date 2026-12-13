@@ -265,6 +265,8 @@ struct NriPicaPipelineBridge::Impl {
     struct DrawState {
         nri::CommandBuffer* Command = nullptr;
         nri::Pipeline* Pipeline = nullptr;
+        NativeGeometryBindings Geometry;
+        nri::Buffer* GeometryBuffer = nullptr;
         NativeDynamicState Dynamic;
         bool UsesBlend = false;
         VkViewport Viewport{};
@@ -275,6 +277,7 @@ struct NriPicaPipelineBridge::Impl {
     } Last;
     struct {
         uint64_t Draws = 0, Native = 0, DirectMaterials = 0, ComplexMaterials = 0;
+        uint64_t GeometryBindsSaved = 0, PoolBindsSaved = 0;
         uint64_t BindsSaved = 0, SetsSaved = 0, ViewsSaved = 0;
         uint64_t DynamicSaved = 0, ImageLookupsSaved = 0;
         uint64_t Frame = 0;
@@ -1063,14 +1066,16 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
         std::fprintf(stderr,
             "TRIAEVUM_HNR frame=%llu draws=%llu native_geometry=%llu pipeline_binds_saved=%llu "
             "descriptor_sets_saved=%llu uniform_views_saved=%llu direct_materials=%llu complex_materials=%llu "
-            "dynamic_commands_saved=%llu image_lookups_saved=%llu\n",
+            "dynamic_commands_saved=%llu image_lookups_saved=%llu geometry_binds_saved=%llu pool_binds_saved=%llu\n",
             static_cast<unsigned long long>(desc.FrameId), static_cast<unsigned long long>(stats.Draws),
             static_cast<unsigned long long>(stats.Native), static_cast<unsigned long long>(stats.BindsSaved),
             static_cast<unsigned long long>(stats.SetsSaved), static_cast<unsigned long long>(stats.ViewsSaved),
             static_cast<unsigned long long>(stats.DirectMaterials),
             static_cast<unsigned long long>(stats.ComplexMaterials),
             static_cast<unsigned long long>(stats.DynamicSaved),
-            static_cast<unsigned long long>(stats.ImageLookupsSaved));
+            static_cast<unsigned long long>(stats.ImageLookupsSaved),
+            static_cast<unsigned long long>(stats.GeometryBindsSaved),
+            static_cast<unsigned long long>(stats.PoolBindsSaved));
         stats = {};
         stats.Frame = desc.FrameId;
     }
@@ -1371,7 +1376,9 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
     if (!sameSet) {
         ++frame.Used;
         core->UpdateDescriptorRanges(updates.data(), static_cast<uint32_t>(updates.size()));
-        core->CmdSetDescriptorPool(*command, *descriptorPool.Pool);
+        if (!samePipeline || last.Pool != descriptorPool.Pool)
+            core->CmdSetDescriptorPool(*command, *descriptorPool.Pool);
+        else ++stats.PoolBindsSaved;
     } else {
         ++stats.SetsSaved;
     }
@@ -1447,6 +1454,8 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
             *command, desc.StencilReference,
             desc.StencilReference);
     }
+    if (!samePipeline || last.GeometryBuffer != vertexBuffer) last.Geometry.Reset();
+    last.GeometryBuffer = vertexBuffer;
     if (desc.NativeGeometry) {
         const NativeWorldGeometry mesh{desc.VertexBindings, desc.VertexBufferSize,
                                        desc.IndexOffset, desc.VertexOrIndexCount,
@@ -1456,6 +1465,10 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
             // Emit precisely one draw using the live upload arena.
             std::array<nri::VertexBufferDesc, 16> streams;
             mesh.ForEachRun([&](auto run) {
+                if (!last.Geometry.Update(run)) {
+                    ++stats.GeometryBindsSaved;
+                    return;
+                }
                 uint32_t count = 0;
                 for (const auto& stream : run)
                     streams[count++] = {vertexBuffer, stream.Offset, stream.Stride};
@@ -1463,7 +1476,9 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
             });
             ++stats.Native;
             if (mesh.Indexed) {
-                core->CmdSetIndexBuffer(*command, *vertexBuffer, mesh.IndexOffset, nri::IndexType::UINT16);
+                if (last.Geometry.UpdateIndex(mesh.IndexOffset))
+                    core->CmdSetIndexBuffer(*command, *vertexBuffer, mesh.IndexOffset, nri::IndexType::UINT16);
+                else ++stats.GeometryBindsSaved;
                 core->CmdDrawIndexed(*command, {mesh.Count, 1U, 0U, mesh.BaseVertex, 0U});
             } else {
                 core->CmdDraw(*command, {mesh.Count, 1U, 0U, 0U});
@@ -1476,6 +1491,7 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
             return true;
         }
     }
+    last.Geometry.Reset();
     for (const auto& binding : desc.VertexBindings) {
         if (!binding.Size || !binding.Stride || binding.Offset > desc.VertexBufferSize ||
             binding.Size > desc.VertexBufferSize - binding.Offset)

@@ -494,7 +494,7 @@ bool ReadEntry(const nlohmann::json& value,
 bool LoadManifestJson(const std::filesystem::path& path,
                       uint32_t& descriptorSchemaVersion,
                       std::vector<PicaGraphicsPipelineManifestEntry>& entries,
-                      std::string* error) {
+                      std::string* error, bool preserveOrder) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
         SetError(error, "could not open PICA pipeline manifest: " +
@@ -532,6 +532,7 @@ bool LoadManifestJson(const std::filesystem::path& path,
         return false;
     }
     std::map<uint64_t, PicaGraphicsPipelineManifestEntry> unique;
+    std::vector<uint64_t> order;
     for (const auto& source : root["pipelines"]) {
         PicaGraphicsPipelineManifestEntry entry;
         if (!ReadEntry(source, descriptorSchemaVersion, entry)) {
@@ -540,6 +541,7 @@ bool LoadManifestJson(const std::filesystem::path& path,
         }
         const uint64_t identity = entry.StructuralId();
         auto [found, inserted] = unique.emplace(identity, entry);
+        if (inserted && preserveOrder) order.push_back(identity);
         if (!inserted &&
             !found->second.StructurallyEquivalent(entry)) {
             SetError(error, "PICA pipeline manifest identity collision");
@@ -557,8 +559,10 @@ bool LoadManifestJson(const std::filesystem::path& path,
     }
     entries.clear();
     entries.reserve(unique.size());
-    for (auto& [identity, entry] : unique) {
-        entries.push_back(std::move(entry));
+    if (preserveOrder) {
+        for (auto id : order) entries.push_back(std::move(unique.at(id)));
+    } else {
+        for (auto& [identity, entry] : unique) entries.push_back(std::move(entry));
     }
     return true;
 }
@@ -775,13 +779,14 @@ bool WritePicaGraphicsPipelineManifest(
     const std::filesystem::path& path,
     uint32_t descriptorSchemaVersion,
     std::span<const PicaGraphicsPipelineManifestEntry> entries,
-    std::string* error) {
+    std::string* error, bool preserveOrder) {
     if (path.empty() || descriptorSchemaVersion == 0U || entries.empty() ||
         entries.size() > kMaximumPipelineCount) {
         SetError(error, "PICA pipeline manifest input is invalid");
         return false;
     }
     std::map<uint64_t, PicaGraphicsPipelineManifestEntry> unique;
+    std::vector<uint64_t> order;
     for (const auto& source : entries) {
         if (!source.Valid() ||
             source.DescriptorSchemaVersion != descriptorSchemaVersion) {
@@ -790,6 +795,7 @@ bool WritePicaGraphicsPipelineManifest(
         }
         const uint64_t identity = source.StructuralId();
         auto [found, inserted] = unique.emplace(identity, source);
+        if (inserted && preserveOrder) order.push_back(identity);
         if (!inserted &&
             !found->second.StructurallyEquivalent(source)) {
             SetError(error, "PICA pipeline manifest identity collision");
@@ -806,8 +812,10 @@ bool WritePicaGraphicsPipelineManifest(
         }
     }
     nlohmann::json pipelines = nlohmann::json::array();
-    for (const auto& [identity, entry] : unique) {
-        pipelines.push_back(EntryJson(entry));
+    if (preserveOrder) {
+        for (auto id : order) pipelines.push_back(EntryJson(unique.at(id)));
+    } else {
+        for (const auto& [identity, entry] : unique) pipelines.push_back(EntryJson(entry));
     }
     const nlohmann::json root = {
         {"format", "oot3d_pica_pipeline_manifest_v2"},
@@ -847,9 +855,9 @@ bool WritePicaGraphicsPipelineManifest(
 }
 
 bool PicaGraphicsPipelineManifest::Load(const std::filesystem::path& path,
-                                        std::string* error) {
+                                        std::string* error, bool preserveOrder) {
     Clear();
-    if (!LoadManifestJson(path, mDescriptorSchemaVersion, mEntries, error)) {
+    if (!LoadManifestJson(path, mDescriptorSchemaVersion, mEntries, error, preserveOrder)) {
         Clear();
         return false;
     }

@@ -2518,8 +2518,7 @@ bool GfxRenderingAPIVulkan::RecordWorldDraw(
                         !mFrameReproducibleProgramSelection && !mNativePicaPrepassVariant &&
                         !mNativePicaDrawGeometryGuideAtReset && !selectedProgram->EffectBlock &&
                         mNriPicaPipelineBridge.OwnedPipelineReady(selectedPipeline->Id)) {
-                        mPipelineReplay.Dirty = true;
-                        mPipelineReplay.History.Observe(DescribeNativePicaPipeline(
+                        mPipelineReplay.Dirty |= mPipelineReplay.History.Observe(DescribeNativePicaPipeline(
                             effectiveDraw, *selectedProgram, shaderVariant.Reactive, shaderVariant.Domain,
                             shaderVariant.RequestedFeatures, shaderVariant.AppliedFeatures, false), pipelineMs);
                     }

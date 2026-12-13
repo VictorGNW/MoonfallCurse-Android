@@ -42,6 +42,9 @@ vec4 oot3d_fxaa(vec2 uv, vec4 center) {
                     (luma_southwest + luma_southeast));
     direction.y =  ((luma_northwest + luma_southwest) -
                     (luma_northeast + luma_southeast));
+    // Symmetric edges produce a zero vector. All four remaining taps
+    // would hit the original UV and return the same composed color.
+    if (all(equal(direction, vec2(0.0)))) return center;
     float direction_reduce = max(
         (luma_northwest + luma_northeast + luma_southwest +
          luma_southeast) * (0.25 * 0.125),

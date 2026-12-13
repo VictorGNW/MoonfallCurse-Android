@@ -115,7 +115,7 @@ void SpirvCache::VisitForPrewarm(SpirvStage stage, const std::function<bool(size
     std::error_code ec;
     size_t examined = 0, budget = 8 * 1024 * 1024;
     for (std::filesystem::directory_iterator it(mDirectory, ec), end;
-         !ec && it != end && examined++ < 512; it.increment(ec)) {
+         !ec && it != end && examined++ < 2048; it.increment(ec)) {
         const auto& path = it->path();
         if (path.extension() != ".spvc" || !std::filesystem::is_regular_file(it->symlink_status(ec))) continue;
         const auto size = it->file_size(ec);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <span>
 
@@ -12,6 +13,36 @@ struct WorldStream {
     uint64_t Offset = 0;
     uint64_t Size = 0;
     uint32_t Stride = 0;
+};
+
+// Scope is one uninterrupted native graphics pipeline. A miss rebinds
+// the complete contiguous run. Never retain a borrowed vertex span.
+struct NativeGeometryBindings {
+    std::array<WorldStream, 16> Slots{};
+    uint32_t Valid = 0;
+    uint64_t Index = 0;
+    bool Indexed = false;
+
+    void Reset() { Valid = 0; Indexed = false; }
+    bool Update(std::span<const WorldStream> run) {
+        bool changed = false;
+        for (const auto& stream : run) {
+            const auto bit = 1u << stream.Binding;
+            auto& slot = Slots[stream.Binding];
+            if (!(Valid & bit) || slot.Offset != stream.Offset || slot.Stride != stream.Stride) {
+                changed = true;
+                slot = stream;
+                Valid |= bit;
+            }
+        }
+        return changed;
+    }
+    bool UpdateIndex(uint64_t offset) {
+        if (Indexed && Index == offset) return false;
+        Index = offset;
+        Indexed = true;
+        return true;
+    }
 };
 
 struct NativeWorldGeometry {

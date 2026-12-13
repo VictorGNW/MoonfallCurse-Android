@@ -3504,7 +3504,7 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
                 compositionWidth >= compositionSource->Width && compositionHeight >= compositionSource->Height &&
                 (compositionWidth > compositionSource->Width || compositionHeight > compositionSource->Height);
             const bool sgsr = outputResolutionUi && mPresentationSgsrEdgeDir && sgsrSourceSupported && upscale &&
-                mNriPicaScanoutPass.ConfigureOffscreen(VK_FORMAT_R8G8B8A8_UNORM, true);
+                mNriPicaScanoutPass.ConfigureOffscreen(VK_FORMAT_R8G8B8A8_UNORM, true, applyBoundaryFxaa);
             if (sgsr) {
                 compositionPolicy.AaMode = applyBoundaryFxaa ? Extension::kPicaScanoutFxaaSgsrEdgeDir
                                                             : Extension::kPicaScanoutSgsrEdgeDir;

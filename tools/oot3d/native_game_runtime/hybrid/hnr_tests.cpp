@@ -196,6 +196,18 @@ int main() {
     {
         using namespace Fast::Renderer3ds;
         WorldStream streams[] = {{0, 0, 36, 12}, {1, 36, 12, 4}};
+        NativeGeometryBindings bindings;
+        assert(bindings.Update(streams) && !bindings.Update(streams));
+        assert(bindings.UpdateIndex(0) && !bindings.UpdateIndex(0) && bindings.UpdateIndex(2));
+        streams[1].Offset += 4;
+        assert(bindings.Update(streams));
+        streams[1].Offset -= 4;
+        streams[0].Stride = 8;
+        assert(bindings.Update(streams));
+        streams[0].Stride = 12;
+        assert(bindings.Update(streams));
+        bindings.Reset();
+        assert(bindings.Update(streams) && bindings.UpdateIndex(2));
         NativeWorldGeometry mesh{streams, 54, 48, 3, -1, true};
         assert(mesh.CanEncode());
         mesh.BufferSize = 53;
