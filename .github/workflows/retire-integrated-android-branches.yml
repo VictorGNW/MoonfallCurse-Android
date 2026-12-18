@@ -1,0 +1,34 @@
+name: Verify and retire integrated Android branches
+on:
+  push:
+    branches: [MM3D-Android]
+    paths: [".github/workflows/retire-integrated-android-branches.yml"]
+permissions:
+  contents: write
+jobs:
+  retire:
+    if: github.repository == 'VictorGNW/MoonfallCurse-Android'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require merged ancestry and unchanged tips
+        shell: bash
+        run: |
+          set -euo pipefail
+          retire_branch() {
+            local branch=$1 expected=$2 current
+            current=$(git ls-remote --heads origin "refs/heads/$branch" | cut -f1)
+            if [[ -z "$current" ]]; then echo "$branch already absent"; return 0; fi
+            if [[ "$current" != "$expected" ]] || ! git merge-base --is-ancestor "$expected" "$GITHUB_SHA"; then
+              echo "::warning::Preserving $branch because its tip changed or it is not merged"
+              return 0
+            fi
+            git push --force-with-lease="refs/heads/$branch:$expected" origin ":refs/heads/$branch"
+          }
+          retire_branch feature/hnr-sgsr-bcn-edge60 944ec0afb5bf5ca29fc432d5ef3cb03174904273
+          retire_branch mm3d-usa-v1-1 e4937dadf7a9ecca98475f0123bdc2b157cc3735
+          retire_branch android-bundled-turnip-signing-menu 71ec839884e42bed4db2d6aabd50e1389c1b3520
+          retire_branch integration/android-mobile-20261217 0571e81604e50b6630b5314d242d5b371190e5eb
