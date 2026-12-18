@@ -72,13 +72,18 @@ def flavor_errors(app: Path = APP) -> list[str]:
     if 'buildConfigField("boolean", "VERIFY_FORGE_PACKAGE", (canSign && !unsignedCandidate).toString())' not in gradle:
         errors.append("build.gradle.kts: a signed release does not verify the Forge package")
     package = (app / "src/main/java/org/triaevum/android/forge/ForgePackage.kt")
-    if package.is_file():
-        text = package.read_text(encoding="utf-8")
-        copy, check = text.find("copyTree(context.assets, ASSET_ROOT, staging)"), text.find(
-            "if (BuildConfig.VERIFY_FORGE_PACKAGE) requireSigned(staging)")
-        if check < 0 or copy < 0 or check < copy or check > text.find("staging.renameTo(target)") \
-                or "ForgeNative.verifyPackage" not in text or '!= "signed"' not in text:
-            errors.append("ForgePackage.prepare publishes the package without the signature check")
+    text = package.read_text(encoding="utf-8") if package.is_file() else ""
+    # Both the hard-linked corpus and the fallback APK copy must be verified
+    # before publishing. Match the two branches, independent of indentation.
+    prepare = re.sub(r"//[^\n]*", "", text.partition("fun prepare(")[2])
+    body = "".join(prepare.partition("staging.renameTo(target)")[0].split())
+    verified = ("copyTree(context.assets,ASSET_ROOT,staging,reusedPack)"
+                "if(BuildConfig.VERIFY_FORGE_PACKAGE){try{requireSigned(staging)}"
+                "catch(error:IOException){if(!reusedPack||staging.exists())throwerror"
+                "copyTree(context.assets,ASSET_ROOT,staging)requireSigned(staging)}}")
+    if ("staging.renameTo(target)" not in prepare or verified not in body
+            or "ForgeNative.verifyPackage" not in text or '!= "signed"' not in text):
+        errors.append("ForgePackage.prepare publishes the package without the signature check")
     return errors
 
 
@@ -105,9 +110,16 @@ class FlavorContractTests(unittest.TestCase):
             shutil.copytree(APP / "src", app / "src")
             shutil.copy2(APP / "build.gradle.kts", app / "build.gradle.kts")
             kt = app / "src/main/java/org/triaevum/android/forge/ForgePackage.kt"
-            kt.write_text(kt.read_text(encoding="utf-8").replace(
-                "        if (BuildConfig.VERIFY_FORGE_PACKAGE) requireSigned(staging)\n", ""), encoding="utf-8")
-            self.assertIn("ForgePackage.prepare publishes the package without the signature check", flavor_errors(app))
+            source = kt.read_text(encoding="utf-8")
+            verify = "requireSigned(staging)"
+            self.assertEqual(source.count(verify), 2)
+            first, middle, last = source.split(verify)
+            for modified in (first + middle + verify + last, first + verify + middle + last,
+                             source.replace("if (BuildConfig.VERIFY_FORGE_PACKAGE)", "if (false)")):
+                with self.subTest():
+                    kt.write_text(modified, encoding="utf-8")
+                    self.assertIn("ForgePackage.prepare publishes the package without the signature check",
+                                  flavor_errors(app))
 
     def test_negative_missing_locale_and_literal_secret(self):
         import shutil

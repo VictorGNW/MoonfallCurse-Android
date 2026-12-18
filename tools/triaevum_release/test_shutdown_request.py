@@ -40,7 +40,7 @@ int main() {
 ''')
             binary = root / ('signal.exe' if os.name == 'nt' else 'signal')
             subprocess.run([compiler, '-std=c++17', '-I', str(include), str(source),
-                            '-o', str(binary)], check=True, capture_output=True, timeout=60)
+                            '-o', str(binary)], check=True, timeout=60)
             subprocess.run([str(binary)], check=True, capture_output=True, timeout=10)
 
 

@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       source_ref:
-        description: "Source to compile (experimental source pinned for this build)"
-        required: true
-        default: "33869421a64ac7b2b3070fb7e1383a6071addd4f"
+        description: "Source ref or SHA (blank uses the selected workflow commit)"
+        required: false
+        default: ""
         type: string
       unsigned_candidate:
         description: "Developer-only unsigned candidate (cannot update signed installation)"
@@ -14,7 +14,7 @@ on:
         default: false
         type: boolean
   push:
-    branches: ["build/apk-3386942"]
+    branches: ["MM3D-Android", "build/apk-*"]
     paths:
       - ".github/workflows/android-apk-artifact.yml"
 
@@ -58,13 +58,14 @@ jobs:
           fi
           if (( ${#missing[@]} )); then
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Full APK build skipped; missing settings: ${missing[*]}."
+            echo "::error::Full APK build skipped; missing settings: ${missing[*]}."
             {
               echo "## Build not started"
               echo "Required settings unavailable: \`${missing[*]}\`."
               echo "No source compilation and no APK artifact were produced."
               echo "See docs/ANDROID_ACTIONS_BUILD.md for setup."
             } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
             echo "Publisher inputs and required signing settings are configured." >> "$GITHUB_STEP_SUMMARY"
@@ -95,7 +96,7 @@ jobs:
       - name: Checkout requested source (not necessarily the workflow branch)
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_ref || '33869421a64ac7b2b3070fb7e1383a6071addd4f' }}
+          ref: ${{ inputs.source_ref || github.sha }}
           submodules: false
           persist-credentials: false
 
@@ -184,13 +185,15 @@ jobs:
           "${argv[@]}"
 
       - name: APK fingerprint and artifact manifest
+        env:
+          SOURCE_REF: ${{ inputs.source_ref || github.sha }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/mm3d-artifact"
           find ports/android/app/build/outputs/apk/mc/release -maxdepth 1 -name "*.apk" -type f -print -quit | grep -q .
           cp ports/android/app/build/outputs/apk/mc/release/*.apk "$RUNNER_TEMP/mm3d-artifact/"
           (cd "$RUNNER_TEMP/mm3d-artifact" && sha256sum *.apk > SHA256SUMS.txt)
-          printf 'source_commit=%s\nsource_ref=%s\nsigned=%s\n' "$(git rev-parse HEAD)" "${{ inputs.source_ref || '33869421a64ac7b2b3070fb7e1383a6071addd4f' }}" "$([[ "$UNSIGNED" != "true" ]] && echo yes || echo no)" > "$RUNNER_TEMP/mm3d-artifact/BUILD_INFO.txt"
+          printf 'source_commit=%s\nsource_ref=%s\nsigned=%s\n' "$(git rev-parse HEAD)" "$SOURCE_REF" "$([[ "$UNSIGNED" != "true" ]] && echo yes || echo no)" > "$RUNNER_TEMP/mm3d-artifact/BUILD_INFO.txt"
           echo "APK build completed; artifact contains an APK, checksum and source commit." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK to Actions only (not GitHub Releases)
