@@ -31,7 +31,13 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       ready: ${{ steps.check.outputs.ready }}
+      certificate: ${{ steps.check.outputs.certificate }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: ports/android/signing
+          sparse-checkout-cone-mode: false
       - name: Check required private inputs (no expensive build)
         id: check
         shell: bash
@@ -53,7 +59,13 @@ jobs:
             [[ -n "$APK_STORE_PASS" ]] || missing+=(TRIAEVUM_ANDROID_KEYSTORE_PASS)
             [[ -n "$APK_ALIAS" ]] || missing+=(TRIAEVUM_ANDROID_KEY_ALIAS)
             [[ -n "$APK_KEY_PASS" ]] || missing+=(TRIAEVUM_ANDROID_KEY_PASS)
-            [[ "$APK_SIGNER_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || missing+=(TRIAEVUM_ANDROID_SIGNER_SHA256)
+            pinned=$(<ports/android/signing/mm3d-apk-cert.sha256)
+            [[ "$pinned" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid permanent certificate pin"; exit 1; }
+            if [[ -n "$APK_SIGNER_SHA256" && "${APK_SIGNER_SHA256,,}" != "$pinned" ]]; then
+              echo "::error::TRIAEVUM_ANDROID_SIGNER_SHA256 conflicts with the published certificate"
+              exit 1
+            fi
+            echo "certificate=$pinned" >> "$GITHUB_OUTPUT"
             [[ -n "$FORGE_KEY_B64" ]] || missing+=(TRIAEVUM_RELEASE_SIGNING_KEY_B64)
           fi
           if (( ${#missing[@]} )); then
@@ -88,7 +100,7 @@ jobs:
       TRIAEVUM_ANDROID_KEYSTORE_PASS: ${{ secrets.TRIAEVUM_ANDROID_KEYSTORE_PASS }}
       TRIAEVUM_ANDROID_KEY_ALIAS: ${{ secrets.TRIAEVUM_ANDROID_KEY_ALIAS }}
       TRIAEVUM_ANDROID_KEY_PASS: ${{ secrets.TRIAEVUM_ANDROID_KEY_PASS }}
-      TRIAEVUM_ANDROID_SIGNER_SHA256: ${{ vars.TRIAEVUM_ANDROID_SIGNER_SHA256 }}
+      TRIAEVUM_ANDROID_SIGNER_SHA256: ${{ needs.prerequisites.outputs.certificate }}
       FORGE_KEY_B64: ${{ secrets.TRIAEVUM_RELEASE_SIGNING_KEY_B64 }}
       UNSIGNED: ${{ inputs.unsigned_candidate && 'true' || 'false' }}
       CMAKE_BUILD_PARALLEL_LEVEL: "2"
@@ -181,10 +193,10 @@ jobs:
             --reference-package "$MM3D_INPUT_ROOT/desktop-reference"
             --source-commit "$(git rev-parse HEAD)"
             --gradle gradle
-            --apksigner "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner"
-            --run)
+            --apksigner "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner")
           [[ "$UNSIGNED" == "true" ]] && argv+=(--unsigned-candidate)
-          "${argv[@]}"
+          "${argv[@]}" --check
+          "${argv[@]}" --run
 
       - name: APK fingerprint and artifact manifest
         env:
