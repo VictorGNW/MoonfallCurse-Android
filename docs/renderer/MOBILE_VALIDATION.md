@@ -39,6 +39,8 @@ O teste de GPU acima verifica contratos no host. Para testar a decodificação A
 
 ## Comparação de desempenho
 
+No **Performance HUD** em modo **Completo**, confira o último campo da linha da GPU após iniciar o renderizador. Ele identifica o driver ativo, como `Mali r44p1`, `Qualcomm v822` ou `Turnip 26.3.0`. Ao testar Turnip, confira esse campo mesmo depois de escolher o driver no menu. Se a versão não puder ser interpretada, registre o nome exibido e consulte o diagnóstico Vulkan.
+
 1. Registre aparelho, GPU, driver, SHA, resolução, preset, interpolação e temperatura inicial. Use o mesmo save, percurso e duração.
 2. Compare a primeira visita e a repetição com cache aquecido separadamente. Inclua cenas com transparências, sombras, vegetação e transições de interface.
 3. Salve o log de cada sessão antes de abrir a próxima. Execute os comandos abaixo com nomes de saída distintos para cada revisão.

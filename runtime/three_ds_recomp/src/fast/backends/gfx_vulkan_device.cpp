@@ -8,6 +8,7 @@
 #include "fast/renderer3ds/vulkan_commands.h"
 #include "fast/renderer3ds/vulkan_memory_budget.h"
 #include "fast/renderer3ds/vulkan_device_path_report.h"
+#include "fast/renderer3ds/vulkan_hud_driver.h"
 #include "fast/renderer3ds/pica_vrs.h"
 
 namespace Fast {
@@ -464,10 +465,9 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
     }
 #if defined(__ANDROID__)
     const uint32_t effectiveApi = std::min(deviceProperties.apiVersion, mVulkanInstanceApiVersion);
-    mHudGpuInfo = fmt::format("{}  |  Vulkan {}.{}  |  {} 0x{:08X}", deviceProperties.deviceName,
-        VK_VERSION_MAJOR(effectiveApi), VK_VERSION_MINOR(effectiveApi),
-        driverProperties.driverName[0] ? driverProperties.driverName : "Driver",
-        deviceProperties.driverVersion);
+    mHudGpuInfo =
+        fmt::format("{}  |  Vulkan {}.{}  |  {}", deviceProperties.deviceName, VK_VERSION_MAJOR(effectiveApi),
+                    VK_VERSION_MINOR(effectiveApi), Renderer3ds::VulkanHudDriver(deviceProperties, driverProperties));
 #endif
     const auto libraryPolicy = Renderer3ds::ResolvePicaPipelineLibraryPolicy(
         std::getenv("TRIAEVUM_NRI_PIPELINE_LIBRARIES"),
