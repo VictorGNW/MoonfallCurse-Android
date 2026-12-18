@@ -1,0 +1,64 @@
+name: Forge shader catalogue
+on:
+  workflow_dispatch:
+  push:
+    branches: [MM3D-Android]
+    paths:
+      - ".github/workflows/forge-shaders.yml"
+      - "runtime/three_ds_recomp/cmake/*shader*"
+      - "runtime/three_ds_recomp/include/fast/extension/**"
+      - "runtime/three_ds_recomp/include/fast/renderer/**"
+      - "runtime/three_ds_recomp/src/fast/extension/**"
+      - "runtime/three_ds_recomp/src/fast/renderer/**"
+      - "runtime/three_ds_recomp/src/fast/renderer3ds/pica_surface_lighting.cpp"
+      - "runtime/three_ds_recomp/src/fast/renderer3ds/room_shadow_shell.cpp"
+      - "runtime/three_ds_recomp/cmake/spirv_pack*.cmake"
+      - "tools/renderer/tev_program/spirv_pack_file.h"
+      - "tools/renderer/pass_shader_prepare/**"
+      - "tools/renderer/tev_program/build_pass_artifacts.cpp"
+      - "tools/oot3d/native_pica_frontend/oot3d_native_pica_aot_compiler.cpp"
+      - "tools/triaevum_release/test_shader_compiler.py"
+      - "tools/android/*shader_cache_report.py"
+  pull_request:
+    paths:
+      - ".github/workflows/forge-shaders.yml"
+      - "runtime/three_ds_recomp/cmake/*shader*"
+      - "runtime/three_ds_recomp/include/fast/extension/**"
+      - "runtime/three_ds_recomp/include/fast/renderer/**"
+      - "runtime/three_ds_recomp/src/fast/extension/**"
+      - "runtime/three_ds_recomp/src/fast/renderer/**"
+      - "runtime/three_ds_recomp/src/fast/renderer3ds/pica_surface_lighting.cpp"
+      - "runtime/three_ds_recomp/src/fast/renderer3ds/room_shadow_shell.cpp"
+      - "runtime/three_ds_recomp/cmake/spirv_pack*.cmake"
+      - "tools/renderer/tev_program/spirv_pack_file.h"
+      - "tools/renderer/pass_shader_prepare/**"
+      - "tools/renderer/tev_program/build_pass_artifacts.cpp"
+      - "tools/oot3d/native_pica_frontend/oot3d_native_pica_aot_compiler.cpp"
+      - "tools/triaevum_release/test_shader_compiler.py"
+      - "tools/android/*shader_cache_report.py"
+
+permissions:
+  contents: read
+
+jobs:
+  catalogue:
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    timeout-minutes: 12
+    steps:
+      - name: Install host compiler and Shaderc
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ca-certificates git cmake ninja-build g++ python3 \
+            libshaderc-dev libvulkan-dev nlohmann-json3-dev
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check Android reports and build shader tools without game data
+        run: |
+          python3 -m unittest discover tools/android -p 'test_shader_cache_report.py'
+          cmake -G Ninja -S tools/renderer/pass_shader_prepare -B "$RUNNER_TEMP/forge" \
+            -DSHADERC_LIBRARY=/usr/lib/$(gcc -print-multiarch)/libshaderc.so \
+            -DTRIAEVUM_VERIFY_PASS_CATALOGUE=ON
+          cmake --build "$RUNNER_TEMP/forge" --parallel 2
+          ctest --test-dir "$RUNNER_TEMP/forge" --no-tests=error --output-on-failure

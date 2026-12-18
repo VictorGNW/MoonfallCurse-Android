@@ -42,6 +42,45 @@ class ShaderReportTests(unittest.TestCase):
         self.assertEqual(report["first"]["NRI_PIPELINE_CACHE"]["initial_cache_bytes"], 12)
         self.assertEqual(report["second"]["NRI_PIPELINE_CACHE_STORE"], {"result": "failed"})
 
+    def test_periodic_flush_events_separate_from_summary(self):
+        log = ["TRIAEVUM_NRI_PIPELINE_CACHE_FLUSH result=stored bytes=15 created=1 snapshot_ms=0.9 store_ms=5.2",
+               "TRIAEVUM_NRI_PIPELINE_CACHE_FLUSH result=stored bytes=25 created=2 snapshot_ms=1.3 store_ms=3.1",
+               "TRIAEVUM_NRI_PIPELINE_CACHE_SNAPSHOT result=deferred_memory bytes=55",
+               "TRIAEVUM_NRI_PIPELINE_CACHE_FLUSH result=failed created=3 error=/private store_ms=90",
+               "TRIAEVUM_NRI_PIPELINE_CACHE_FLUSH summary flushes=2 bytes=40 failures=1 skipped=1"]
+        report = compare(log, ["TRIAEVUM_NRI_PIPELINE_CACHE_FLUSH result=worker_unavailable"])
+        self.assertEqual(report["first"]["flush_events"], {
+            "stored": 2, "failed": 1, "deferred_memory": 1, "max_stored_bytes": 25,
+            "max_deferred_memory_bytes": 55, "max_snapshot_ms": 1.3, "max_store_ms": 5.2})
+        self.assertEqual(report["first"]["flush_summary"]["bytes"], 40)
+        self.assertEqual(report["second"]["flush_events"], {"worker_unavailable": 1})
+        self.assertNotIn("flush_summary", report["second"])
+        with self.assertRaises(ValueError):
+            compare(log + log, log)
+
+    def test_compare_stall_samples_and_only_shared_wait_counters(self):
+        stall = "TRIAEVUM_PIPELINE_STALL frame=3 fragment=0000000000000abc shader_ms=4 pipeline_ms=300"
+        log = [stall, stall, stall.replace("abc", "000"), stall.replace("abc", "ab")]
+        report = compare(log + ["TRIAEVUM_PIPELINE_WAITS max_frame_wait_ms=1101.2 frames_over1000=1 over16=5"],
+                         log + ["TRIAEVUM_PIPELINE_WAITS max_frame_wait_ms=11.3 frames_over1000=0 max_shader_ms=2",
+                                "TRIAEVUM_FRAGMENT_LOOKAHEAD started=8 used=3 ready_on_draw=2"])
+        self.assertEqual(report["repeated_stall_fragment_samples"], 1)
+        self.assertNotIn("0000000000000abc", str(report))
+        self.assertEqual(report["wait_delta_second_minus_first"],
+                         {"max_frame_wait_ms": -1089.9, "frames_over1000": -1})
+        self.assertEqual(report["second"]["FRAGMENT_LOOKAHEAD"]["ready_on_draw"], "2")
+        partial = compare(log, ["TRIAEVUM_PIPELINE_WAITS frames_over1000=1"])
+        self.assertNotIn("wait_delta_second_minus_first", partial)
+        self.assertNotIn("repeated_stall_fragment_samples", partial)
+
+    def test_truncated_shutdown_and_private_values(self):
+        report = compare(['TRIAEVUM_NRI_PIPELINE_CACHE {"created":',
+                          'TRIAEVUM_NRI_PIPELINE_CACHE_STORE result=/private error=oops path=/private'],
+                         ['TRIAEVUM_NRI_PIPELINE_CACHE {"created":4,"creation_failures":"/private"}'])
+        self.assertTrue(report["first"]["incomplete_pipeline_receipt"])
+        self.assertEqual(report["second"]["NRI_PIPELINE_CACHE"], {"created": 4})
+        self.assertNotIn("/private", str(report))
+
     def test_replay_and_partial_checkpoint_logs(self):
         first = ["TRIAEVUM_PIPELINE_REPLAY prior=8 missing=8",
                  "TRIAEVUM_PIPELINE_REPLAY local=8 local_vertices=7 path=/private",
