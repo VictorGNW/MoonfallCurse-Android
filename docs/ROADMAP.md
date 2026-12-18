@@ -1,15 +1,14 @@
 # Próximas etapas do Android
 
-O [estado por revisão](DEVELOPMENT_STATUS.md) registra o que já entrou na principal. A tabela abaixo descreve o que ainda precisa de verificação.
+A [integração de 17 de dezembro](DEVELOPMENT_STATUS.md) inclui a linha móvel do PR #13, os testes USA e os guias de compilação com Turnip. O APK e as medições anteriores não certificam esta revisão.
 
-| Prioridade | Trabalho | Critério de conclusão |
+| Prioridade | Verificação | Evidência para decidir |
 |---|---|---|
-| 1 | [Pausas e pipelines](optimization/PIPELINE_CACHE.md) | Comparar a primeira e a segunda execução. Correlacionar pausas de 1–2 s com Shaderc, criação de pipelines, submit e espera de apresentação. |
-| 2 | [Renderização híbrida](renderer/HNR.md) | Demonstrar equivalência de cor, profundidade, stencil e ordem dos desenhos. Preservar PICA quando faltar evidência. |
-| 3 | Forge e atualizações | Combinar a receita USA com os testes de revisão e região. Verificar EUR, rejeição de dados incompatíveis, retomada, certificado e preservação dos saves. |
-| 4 | [CPU e interpolação](optimization/FRAME_GENERATION_SAFETY.md) | Comparar o modo automático com zero auxiliares. Registrar tempos de simulação, apresentação, p95/p99, memória e aquecimento em CPUs com dois e quatro núcleos rápidos. |
-| 5 | Distribuição | Revisar o padrão de `source_ref` e o filtro de push obsoleto. Conferir versão do manifesto, SHA, assinatura do APK e assinatura do Forge antes de publicar. |
+| 1 | [Distribuição](ANDROID_ACTIONS_BUILD.md) | Mesma assinatura do APK e do Forge, SHA conferido, atualização preservando saves. |
+| 2 | [Pipelines](optimization/PIPELINE_CACHE.md) | Repetir o trecho após reiniciar com o cache preservado. Comparar pausas acima de 100 e 1.000 ms, pedidos antecipados, adiamentos e gravações. |
+| 3 | [Renderização](renderer/MOBILE_VALIDATION.md) | Conferir transparência, iluminação, sombras, recorte e HUD. Comparar os percentis da GPU e as cópias sem mudar a câmera ou a resolução. |
+| 4 | [Interpolação](optimization/FRAME_GENERATION_SAFETY.md) | Comparar o modo automático e zero auxiliares em CPUs com dois e quatro núcleos rápidos. Registrar latência, memória, aquecimento e estabilidade. |
+| 5 | Compatibilidade | Verificar Adreno com driver de sistema e Turnip, Mali, Xclipse 540 e Vulkan 1.1. Testar retomada, recriação da superfície e fallback RGBA8. |
+| 6 | Forge | Confirmar instalação e idiomas de cada revisão compatível, rejeição de dados inconsistentes e recuperação após interrupção. |
 
-## Integração gráfica
-
-Revisar as alterações do PR #10 por componente. Verificar o driver do sistema e a recuperação após falha do Turnip, a saída convencional quando SGSR estiver indisponível e o envio RGBA8 quando a conversão para ASTC não for possível. Qualificar Vulkan 1.1 separadamente. Registrar resultados em Mali, Adreno e Xclipse com o driver e a build usados em cada teste.
+Revisar novos caminhos de materiais e pré-aquecimento com base nas capturas. Preservar a ordem dos desenhos e o caminho geral quando não houver equivalência comprovada.

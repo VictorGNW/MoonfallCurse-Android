@@ -11,8 +11,8 @@ Escopo: porte ARM64 do MM3D/TriAevum para Android, Forge, SDL e Vulkan/NRI.
 6. Não executar builds completas repetidas nem benchmarks longos sem hipótese clara. Validar proporcionalmente à alteração.
 7. Não sacrificar P95/P99, latência, estabilidade ou bateria em troca de FPS médio. Preferir alterações pequenas e reversíveis.
 8. Preservar Gradle, Forge, package ID, assinatura de APK, instalação, configuração e saves; não publicar ROMs, segredos ou chaves.
-9. Legacy Vulkan 1.1 é um caminho planejado e separado, sem comprometer o renderizador moderno. Vulkan 1.1 não significa GPU necessariamente lenta.
-10. SGSR v1 com EdgeDir é **planejado, não confirmado como implementado**. Medir custo e qualidade por GPU e manter escalonamento convencional como fallback.
+9. Legacy Vulkan 1.1 é um caminho experimental com seleção separada, sem comprometer o renderizador moderno. Vulkan 1.1 não significa GPU necessariamente lenta.
+10. SGSR v1 com EdgeDir está implementado para composições elegíveis. Medir custo e qualidade por GPU e manter escalonamento convencional como fallback.
 11. Verificar upstream/forks e licenças antes de portar correções. Não importar automaticamente commits mais recentes.
 12. Relatar o que mudou, o que foi testado ou não, limitações e riscos. Não inventar resultados.
 

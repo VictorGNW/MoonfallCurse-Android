@@ -1,0 +1,36 @@
+name: Android renderer and diagnostic checks
+on:
+  pull_request:
+    paths:
+      - "runtime/three_ds_recomp/**"
+      - "tools/oot3d/**"
+      - "tools/android/**"
+      - "scripts/hnr/**"
+      - ".github/workflows/mobile-checks.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mobile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check Android diagnostics and build recipe
+        run: |
+          python3 -m unittest discover scripts/hnr
+          python3 -m unittest discover tools/android -p 'test_shader_cache_report.py'
+          python3 -m unittest discover tools/android -p 'test_android_release.py'
+      - name: Install Vulkan headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libvulkan-dev
+      - name: Test copy coverage, presentation, UMA and hybrid rendering
+        run: |
+          bash scripts/hnr/check-gpu.sh
+          bash scripts/hnr/check-uma.sh
+          bash scripts/hnr/check-host.sh

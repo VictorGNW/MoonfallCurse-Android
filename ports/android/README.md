@@ -1,13 +1,14 @@
-# Android Native Foundation
+# Android platform and developer builds
 
-Status: developer APK now links and launches the actual ARM64 title/runtime with
-Vulkan/NRI. Two-minute warm-cache intro samples reach 30 presentations/s and
-29.0-29.8 native updates/s without interpolation on Adreno 830. Residual pacing spikes,
-gameplay, input and installer integration remain; this is not a supported release.
-See [intro bring-up and reproduction](INTRO.md) for current results and commands.
-See [shader preparation](SHADER_PREPARATION.md) for device/cache qualification.
-Build on Linux with the Android NDK; the existing Windows PC may provide the USB
-ADB connection without hosting a second compiler/SDK installation.
+For Moonfall Curse, start with [the mc build guide](MM3D.md). It covers compatible cartridge revisions, signing, installation and the standalone Vulkan probe. The [publisher checklist](../../docs/TRIAEVUM_ANDROID_RELEASE.md) covers release audits. Keep the published certificate and verify the separate Forge signature before updating.
+
+| Target | Purpose |
+|---|---|
+| `mc` | Moonfall Curse, ARM64, package `org.triaevum.moonfallcurse` |
+| `dev` | Platform diagnostics, package `org.triaevum.android` |
+| `eot` | Echoes of Time, separate title and assets |
+
+The [intro results](INTRO.md) describe earlier developer builds. Treat the Adreno 830 measurements as historical samples. See [shader preparation](SHADER_PREPARATION.md) for device and cache checks. For the production path, follow the publisher recipe before using the low-level staging examples below.
 
 ## Release APKs (Echoes of Time, Moonfall Curse)
 
@@ -23,9 +24,9 @@ assets. Flow, signing, audit and qualification: [docs/TRIAEVUM_ANDROID_RELEASE.m
 
 - Retain the existing Vulkan/NRI renderer, native PICA rendering, gameplay and
   shared service interfaces. No Android-specific renderer or new decompilation.
-- The shared application manifest declares the game category for every APK
+- In the Android integration snapshot (`43bf8fe`), the shared application manifest declares the game category for every APK
   variant. Android and the device manufacturer control Game Mode availability.
-- New installations use Enhanced for Mobile with 80% internal render scale,
+- In that snapshot, new installations use Enhanced for Mobile with 80% internal render scale,
   2x visual interpolation, SMAA 1x, 16x anisotropic filtering, 1.10x scene FOV
   and extended draw distance. The preset uses 80% of the desktop grass budget
   and disables screen-space water reflections. SMAA requires renderer support.
@@ -79,6 +80,8 @@ checks the runtime/title pair before it installs. The translated and build
 source archives the catalog names are published beside the APK, not inside it.
 
 ## BCn texture packs
+
+This section describes the [integration snapshot](https://github.com/VictorGNW/MoonfallCurse-Android/commit/43bf8fe714ae502fc58c5da5f80a9919c8e89c6b). Check for the DDS loader and ASTC pipeline in the build under test.
 
 Forge accepts 2D DDS replacements in BC1, BC2, BC3, unsigned BC4/BC5 and
 BC7, with a maximum extent of 4096×4096. It preserves DDS mip levels and the
@@ -172,7 +175,7 @@ It is not a framebuffer or performance test. The actual renderer wraps a device
 with its own capability negotiation; the standalone NRI creation defaults are
 not an authoritative mobile device-compatibility gate.
 
-## Next Deliverable
+## Historical development milestones
 
 1. Complete and validate intro presentation through the APK/SDL host; qualify
    surface recreation, pause/resume and audio lifecycle afterward.
@@ -229,3 +232,8 @@ References: [NDK downloads](https://developer.android.com/ndk/downloads/index.ht
 [16-KiB page support](https://developer.android.com/guide/practices/page-sizes),
 [platform tools](https://developer.android.com/tools/releases/platform-tools),
 [renderer architecture](../../docs/OOT3D_NRI_FIDELITY_EXTENSION_ARCHITECTURE.md).
+
+
+## Permanent release signing
+
+Use the existing release keystore and verify its certificate before packaging. For Actions, see the [signing inputs](../../docs/ANDROID_ACTIONS_BUILD.md). For local builds, check the [release audit](../../docs/TRIAEVUM_ANDROID_RELEASE.md#signing). A debug or unsigned candidate cannot replace a signed installation.

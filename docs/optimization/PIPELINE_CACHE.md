@@ -44,6 +44,10 @@ Quando o programa especializado ainda está pendente e não existe uma alternati
 - A cada frame com draws, tenta uma receita, com no máximo uma criação especulativa pendente e somente se houver capacidade na fila. Confere esquema, perfil, amostras, anexos e módulos. Usa o mesmo conversor de estado do Forge. O pedido real só compartilha um objeto com a mesma identidade NRI, incluindo SPIR-V e estado de rasterização. O pool mantém seu limite normal de objetos ociosos.
 - O histórico fica fora dos modos Hybrid, Uber, síncrono, AOT estrito e prewarm explícito. A seleção reproduzível não coleta nem solicita receitas. Para comparar sem antecipação, use `TRIAEVUM_PIPELINE_HISTORY=0`. O primeiro uso, uma mudança de perfil ou um driver ocupado ainda podem causar esperas.
 
+### Reavaliação e persistência
+
+Uma receita de outra configuração de attachments, perfil ou amostragem pode voltar a ser elegível. A fila mantém a ordem de custo e permite três rodadas adicionais com pausas de 30, 120 e 480 quadros, sem guardar referências aos desenhos. Um fragmento ausente após a leitura do cache é descartado. Uma falha de gravação mantém o histórico pendente para o próximo intervalo de 240 quadros. O encerramento reaproveita o último checkpoint confirmado se o histórico não mudou.
+
 ### Como interpretar a comparação
 
 O relatório de duas sessões inclui os campos abaixo. A duração cobre a conclusão bloqueante de programas especializados, incluindo a aquisição da pipeline nessa etapa. A adoção do shader era somada em dois pontos e agora entra uma única vez. Valores antigos de `complete_ms` podem estar inflados.

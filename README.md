@@ -10,7 +10,7 @@ Port experimental de **The Legend of Zelda: Majora’s Mask 3D** para Android, b
 2. Escolha um APK nas Releases e confira as notas daquela versão. Para atualizar, preserve os dados do aplicativo e confira pacote, certificado e código de versão. Se o Android recusar a atualização, guarde o erro antes de tentar outra instalação.
 3. Abra **Moonfall Curse** e selecione no Forge uma imagem de cartucho descriptografada da sua própria cópia. A preparação inicial pode demorar. O APK não inclui o jogo.
 
-O [catálogo da principal](https://github.com/VictorGNW/MoonfallCurse-Android/blob/MM3D-Android/titles/mm3d/forge/supported_revisions.json) identifica a revisão **EUR**. A receita **USA v1.1** exige uma build que a inclua. Não basta renomear a imagem ou escolher outro idioma.
+O Forge para Android combina o [catálogo EUR](titles/mm3d/forge/supported_revisions.json) e a [variante USA v1.1](titles/mm3d/forge/android_usa_v11.json). A receita valida o executável comum e identifica os arquivos de cada região separadamente. Confirme a revisão incluída no APK que você baixou. A verificação física da variante USA nesta integração continua pendente.
 
 ## Qual versão estou usando?
 
@@ -22,15 +22,15 @@ O [catálogo da principal](https://github.com/VictorGNW/MoonfallCurse-Android/bl
 
 ## Renderização móvel experimental
 
-A branch `feature/hnr-sgsr-bcn-edge60` usa geometria nativa e materiais especializados para desenhos compatíveis. Os demais continuam pelo caminho geral PICA. A revisão de código [b6901a47](https://github.com/VictorGNW/MoonfallCurse-Android/commit/b6901a47af680636ddc514aeedca09de82e3633c) também separa o SGSR puro do SGSR com FXAA e prioriza a preparação dos pipelines mais lentos da sessão anterior.
+A principal `MM3D-Android` usa geometria nativa e materiais especializados para desenhos compatíveis. Os demais continuam pelo caminho geral PICA. A revisão de código [b6901a47](https://github.com/VictorGNW/MoonfallCurse-Android/commit/b6901a47af680636ddc514aeedca09de82e3633c) também separa o SGSR puro do SGSR com FXAA e prioriza a preparação dos pipelines mais lentos da sessão anterior.
 
 O APK de teste dessa revisão foi instalado no Edge 60. A [primeira medição em jogo](docs/PROGRESSO.md) cobre 7.440 quadros e registra uma pausa de 1,12 segundo na criação de um pipeline. Para testar ou criar um fork, consulte o [guia de validação e integração](docs/renderer/MOBILE_VALIDATION.md), o [renderizador híbrido](docs/renderer/HNR.md) e as [otimizações de memória compartilhada](docs/optimization/MOBILE_UMA.md).
 
 ## O que está em desenvolvimento
 
-Na principal `MM3D-Android`, a captura e a interpolação visual compartilham até duas threads auxiliares. A simulação continua separada da apresentação. O renderizador híbrido permite investigar os desenhos da cena e ainda usa PICA para desenhar o jogo. As mudanças no cache e na preparação de shaders precisam de medições com a mesma cena e o mesmo driver.
+Na integração de 17/12/2026, o renderizador volta a tentar pipelines adiados por incompatibilidade temporária e libera gradualmente imagens ociosas sob pressão de memória. A captura e a interpolação compartilham até duas threads auxiliares. A seleção depende dos núcleos disponíveis. O jogo mantém a ordem dos desenhos e recorre ao caminho PICA geral quando necessário.
 
-As opções de Turnip, SGSR Edge Direction, transcodificação de texturas e presets variam entre builds. Consulte o [estado por revisão](docs/DEVELOPMENT_STATUS.md) antes de comparar resultados. Vulkan 1.1 continua em avaliação separada.
+O [guia de validação](docs/renderer/MOBILE_VALIDATION.md) mostra como comparar duas sessões. Ainda faltam dados físicos desta integração em Mali, Adreno e Xclipse. O caminho de compatibilidade Vulkan 1.1 permanece experimental.
 
 ## Diagnóstico e contribuição
 

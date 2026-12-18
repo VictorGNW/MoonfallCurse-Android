@@ -1,31 +1,23 @@
 # Estado do Moonfall Curse Android
 
-Revisão documental de 13/12/2026. Os identificadores abaixo fixam o código analisado antes desta atualização. Para identificar uma instalação, consulte o manifesto do APK e o SHA registrado na build.
+Atualização de 17/12/2026. O pacote `org.triaevum.moonfallcurse` usa a variante `mc`, ARM64, API mínima 29 e versão de fonte `0.5.0-alpha.2`. Para identificar um APK, confira o SHA em `BUILD_INFO.txt` e seu certificado.
 
-## Onde está cada mudança
+## Integração atual
 
-| Base de código | Estado verificado | O que falta |
+| Componente | Evidência | Verificação pendente |
 |---|---|---|
-| [Base móvel · b6901a47](https://github.com/VictorGNW/MoonfallCurse-Android/commit/b6901a47af680636ddc514aeedca09de82e3633c) | Variante mc, ARM64, 0.5.0-alpha.2. Materiais nativos, memória UMA, SGSR, FXAA e histórico de pipelines. APK assinado e instalado no Edge 60. [7.440 quadros medidos em jogo](PROGRESSO.md). | [Comparar partidas](renderer/MOBILE_VALIDATION.md) e validar outros dispositivos. |
-| [MM3D-Android · 3654d34](https://github.com/VictorGNW/MoonfallCurse-Android/tree/3654d34549ef5d0cb086940f366791c6b56d1acf) | Gradle usa `mc`, ARM64, API mínima 29. [Metadados](../titles/mm3d/android.json) em `0.5.0-alpha.1`. Catálogo EUR. O backend moderno solicita Vulkan 1.2. | Verificar a versão e a assinatura antes de instalar sobre um APK publicado. |
-| [PR #12](https://github.com/VictorGNW/MoonfallCurse-Android/pull/12) | Integrado. Diagnóstico híbrido, trabalho em shaders e pipelines, captura e interpolação com auxiliares adaptativas. | Medir latência, consumo e regularidade dos quadros com o mesmo SHA. |
-| [PR #11](https://github.com/VictorGNW/MoonfallCurse-Android/pull/11) | Integrado. O workflow de artefato usa `3386942` por padrão. | Informar a revisão de teste em [source_ref](ANDROID_ACTIONS_BUILD.md). |
-| [PR #2 · 36fe5d3](https://github.com/VictorGNW/MoonfallCurse-Android/pull/2) | Fechado sem merge. Receita USA v1.1, mensagens EN/FR/ES, seleção de região e testes do empacotador. | Integrar os testes e verificar que o Forge aceita a revisão correta e rejeita combinações inválidas. |
-| [PR #10 · 43bf8fe](https://github.com/VictorGNW/MoonfallCurse-Android/pull/10) | Fechado sem merge. Metadados em `0.5.0-alpha.2`. Inclui Turnip, SGSR, presets móveis, transcodificação BCn e trabalho experimental em Vulkan 1.1 e geometria. | Conciliar com o agendador, os caches e o backend da principal. Verificar o CI e validar os caminhos por GPU. |
+| Renderizador | O [PR #13](https://github.com/VictorGNW/MoonfallCurse-Android/pull/13) integrou os materiais diretos, a geometria nativa, UMA, SGSR e as otimizações de cópia. | As [medições de dezembro](PROGRESSO.md) são anteriores a esta revisão. Comparar a imagem e os tempos na mesma cena. |
+| Pipelines | O histórico mantém até 24 receitas. Reavalia perfis temporariamente incompatíveis após 30, 120 e 480 quadros, mantendo um pedido especulativo por vez. O checkpoint falho volta à fila após o intervalo de gravação. | Medir se a espera de 1,12 s se repete com cache aquecido. O primeiro uso de uma combinação inédita ainda pode bloquear. |
+| Cópias | A cobertura considera a união das regiões antes de excluir bytes da CPU da chave. Até 32 regiões usam uma varredura por faixas. Imagens livres sob pressão seguem a política existente de 30 quadros. | Verificar efeitos com áreas parcialmente atualizadas e o pico de memória em sessões longas. |
+| CPU | Grupos de 16, 32 ou 64 desenhos conforme o tamanho da lista. Se uma thread de preparação não iniciar, o sistema usa as demais ou o caminho síncrono. | Medir uso das auxiliares, latência e temperatura com 2 e 4 núcleos rápidos. |
+| Forge | O catálogo Android reúne EUR e USA v1.1. O teste verifica o módulo compartilhado, o inventário e a rejeição de código incompatível. A verificação de assinatura cobre reuso do corpus e recópia. | Instalar uma atualização assinada, conferir idiomas, saves, retomada e recuperação em caso de erro. |
+| Drivers | O Turnip é opcional. O caminho Android Vulkan 1.1 é experimental. O conversor ASTC exige Vulkan 1.2 e capacidades adicionais. | Testar compatibilidade em aparelhos reais e conferir `TRIAEVUM_BCN_ASTC result=recorded`. |
 
-A [publicação de desempenho móvel](https://github.com/VictorGNW/MoonfallCurse-Android/releases/tag/v0.5.0-alpha.2-mobile-performance) é uma referência de distribuição. Uma tag, a versão em Gradle e o título de uma Release podem divergir. Confira os arquivos do APK em questão antes de atribuir recursos a ele.
+## Referências
 
-## Execução na principal
-
-- O [diagnóstico híbrido](renderer/HNR.md) observa os desenhos. A submissão passa por `SubmitPicaDraw`. O roteamento sintético nos testes de CPU ainda não substitui a renderização PICA.
-- A [interpolação](optimization/FRAME_GENERATION_SAFETY.md) prepara amostras visuais na CPU e a GPU desenha os quadros. No modo automático, até dois núcleos rápidos estimados usam zero auxiliares, três usam uma e quatro ou mais usam duas. A simulação A32 mantém sua ordem.
-- O [relatório de shaders](optimization/PIPELINE_CACHE.md) separa ausência de artefatos, compilação SPIR-V e persistência do cache NRI. Um miss isolado não identifica a causa de uma pausa.
-
-## Como evitar conflitos na integração
-
-As revisões `36fe5d3` e `43bf8fe` têm conteúdo idêntico em `android_usa_v11.json`, `mm3d_ui.rs` e `android_forge_package.py`. Preserve uma cópia de cada mudança. Confira a região em `oot3d_native_a32_window_setup.cpp` e incorpore os casos de `test_android_forge_package.py` do PR #2. Os testes não são idênticos nas duas linhas.
-
-Revise separadamente as alterações de runtime. Compare o caminho de criação de pipelines, a invalidação de caches e o agendador de apresentação antes de resolver trechos sobrepostos. Mantenha uma descrição comum nos READMEs e registre diferenças por revisão aqui. Atualize a tabela quando o código entrar na principal.
+- [Testes do Linux e Windows após ajustar o toolchain](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50204962228).
+- [Como validar esta revisão](renderer/MOBILE_VALIDATION.md) e [como compilar o APK](ANDROID_ACTIONS_BUILD.md).
+- A revisão de código de 13/12, [b6901a47](https://github.com/VictorGNW/MoonfallCurse-Android/commit/b6901a47af680636ddc514aeedca09de82e3633c), foi instalada no Edge 60. A marca da versão Android pode se repetir entre builds.
 
 ## Diagnóstico histórico de 22/11/2026
 - Motorola Edge 60, Android 17, Dimensity 7300, Mali-G615 MC2, Vulkan 1.3.247, driver r44p1.

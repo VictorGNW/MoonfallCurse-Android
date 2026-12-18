@@ -41,3 +41,18 @@ class ShaderReportTests(unittest.TestCase):
                          ["TRIAEVUM_NRI_PIPELINE_CACHE_STORE result=failed error=/private/data"])
         self.assertEqual(report["first"]["NRI_PIPELINE_CACHE"]["initial_cache_bytes"], 12)
         self.assertEqual(report["second"]["NRI_PIPELINE_CACHE_STORE"], {"result": "failed"})
+
+    def test_replay_and_partial_checkpoint_logs(self):
+        first = ["TRIAEVUM_PIPELINE_REPLAY prior=8 missing=8",
+                 "TRIAEVUM_PIPELINE_REPLAY local=8 path=/private",
+                 "TRIAEVUM_PIPELINE_CHECKPOINT observed=1 saved=0",
+                 "TRIAEVUM_PIPELINE_CHECKPOINT observed=2 saved=1",
+                 "TRIAEVUM_PIPELINE_CHECKPOINT observed=3 saved="]
+        report = compare(first, ["TRIAEVUM_PIPELINE_REPLAY prior=9 missing=3"])
+        self.assertEqual(report["first"]["replay"], {"prior": 8, "missing": 8, "local": 8})
+        self.assertNotIn("local", report["second"]["replay"])
+        self.assertEqual(report["first"]["checkpoint"], {"attempts": 2, "failures": 1,
+                                                        "last_saved": True, "observed": 2})
+        self.assertNotIn("/private", str(report))
+        with self.assertRaises(ValueError):
+            compare(first + first, first)

@@ -168,6 +168,8 @@ jobs:
           fi
 
       - name: Compile runtime, ARM64 title, Forge and APK
+        env:
+          TRIAEVUM_RELEASE_SIGNING_PASSPHRASE: ${{ secrets.TRIAEVUM_RELEASE_SIGNING_PASSPHRASE }}
         run: |
           set -euo pipefail
           argv=(python3 -I tools/android/android_release.py
