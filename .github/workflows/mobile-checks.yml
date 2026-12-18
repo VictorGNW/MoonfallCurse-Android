@@ -40,7 +40,16 @@ jobs:
           python3 -m unittest discover scripts/hnr
           python3 -m unittest discover tools/android -p 'test_shader_cache_report.py'
           python3 -m unittest discover tools/android -p 'test_android_release.py'
-      - name: Check ARM64 pacing and cache worker with the runner NDK
+      - name: Select the same NDK r29 as the native renderer build
+        run: |
+          version=29.0.14206865
+          ndk="$ANDROID_SDK_ROOT/ndk/$version"
+          if [[ ! -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang++" ]]; then
+            "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$version"
+          fi
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          grep 'Pkg.Revision' "$ndk/source.properties"
+      - name: Check ARM64 pacing and cache worker
         run: |
           "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang++" \
             -std=c++20 -fsyntax-only -Werror=format -Iruntime/three_ds_recomp/include \
