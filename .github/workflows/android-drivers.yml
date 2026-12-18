@@ -51,6 +51,7 @@ jobs:
           repository: libsdl-org/SDL
           ref: release-2.32.10
           path: .native-deps/sdl
+          sparse-checkout: android-project/app/src/main/java
           persist-credentials: false
       - uses: gradle/actions/setup-gradle@v4
         with:
