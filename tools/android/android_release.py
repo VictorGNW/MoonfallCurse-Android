@@ -63,10 +63,14 @@ def forge_rustflags() -> str:
 def recipe(title: str, *, ndk: Path, work: Path, translated_sources: Path, reference_package: Path,
            a32_registry: Path | None = None,
            source_commit: str, gradle: str = "gradle", windows: bool = os.name == "nt",
-           environ: dict | None = None, rustflags: str | None = None) -> list[tuple[str, list[str], dict]]:
+           environ: dict | None = None, rustflags: str | None = None,
+           isolated_test: bool = False) -> list[tuple[str, list[str], dict]]:
     """[(step, argv, extra environment)] for `title`."""
     facts = android_facts(title)
     environ = os.environ if environ is None else environ
+    if isolated_test and (title != "mm3d" or any(environ.get(k) for k in
+                                               (*SIGNING_VARIABLES, "TRIAEVUM_RELEASE_SIGNING_KEY"))):
+        raise ValueError("Isolated Moonfall test builds must not use publisher credentials")
     if len(source_commit) != 40 or any(c not in "0123456789abcdef" for c in source_commit):
         raise ValueError("--source-commit must be a full Git commit ID")
     # Rule D8: the MM3D runtime compiles the A32 registry a32_generated_overlay_r18 (its
@@ -111,10 +115,13 @@ def recipe(title: str, *, ndk: Path, work: Path, translated_sources: Path, refer
                            *(["--sign"] if environ.get("TRIAEVUM_RELEASE_SIGNING_KEY") else [])], {}),
     ]
     signed = all(environ.get(name) for name in SIGNING_VARIABLES)
-    steps.append(("apk", [gradle, "-p", str(ROOT / "ports/android"), f":app:assemble{flavor}Release",
+    variant = "Debug" if isolated_test else "Release"
+    apk_flags = (["-PtriaevumIsolatedTest=true"] if isolated_test else
+                 [] if signed else ["-PtriaevumUnsignedReleaseCandidate=true"])
+    steps.append(("apk", [gradle, "-p", str(ROOT / "ports/android"), f":app:assemble{flavor}{variant}",
                           f"-PtriaevumSdlSource={runtime / '_deps/sdl2-src'}", f"-PtriaevumNativeStage={stage}",
                           f"-PtriaevumForgePackage={package}",
-                          *([] if signed else ["-PtriaevumUnsignedReleaseCandidate=true"]),
+                          *apk_flags,
                           "--no-daemon", "--max-workers=2"], {}))
     return steps
 
@@ -176,11 +183,19 @@ def main(argv=None) -> int:
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--gradle", default="gradle")
     parser.add_argument("--apksigner", default="apksigner", help="Android SDK apksigner executable")
-    parser.add_argument("--unsigned-candidate", action="store_true", help="build an unsigned release candidate")
+    flavor_mode = parser.add_mutually_exclusive_group()
+    flavor_mode.add_argument("--unsigned-candidate", action="store_true", help="build an unsigned release candidate")
+    flavor_mode.add_argument("--isolated-test", action="store_true", help="Moonfall only: separate .test debug APK")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="check local prerequisites without building")
     mode.add_argument("--run", action="store_true", help="execute the steps (default: print them)")
     args = parser.parse_args(argv)
+    if args.isolated_test:
+        if args.title != "mm3d" or any(os.environ.get(k) for k in (*SIGNING_VARIABLES, "TRIAEVUM_RELEASE_SIGNING_KEY")):
+            parser.error("isolated tests require mm3d and no publisher credentials")
+        # The native package uses the existing non-publisher preparation path.
+        # Only assembleMcDebug signs the separate test app with the SDK's debug key.
+        args.unsigned_candidate = True
     if args.work.resolve().is_relative_to(ROOT):
         parser.error("--work must be outside the repository")
     environ = dict(os.environ)
@@ -213,7 +228,7 @@ def main(argv=None) -> int:
     steps = recipe(args.title, ndk=args.ndk, work=args.work, translated_sources=args.translated_sources,
                    a32_registry=args.a32_registry,
                    reference_package=args.reference_package, source_commit=args.source_commit, gradle=args.gradle,
-                   environ=environ)
+                   environ=environ, isolated_test=args.isolated_test)
     for step, command, extra in steps:
         prefix = " ".join(f"{key}={shlex.quote(value)}" for key, value in extra.items())
         print(f"# {step}\n{prefix + ' ' if prefix else ''}{shlex.join(command)}")

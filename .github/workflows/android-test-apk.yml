@@ -1,0 +1,95 @@
+name: Moonfall Curse isolated ARM64 test APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [MM3D-Android]
+    paths:
+      - ".github/workflows/android-test-apk.yml"
+      - "tools/android/mm3d_test_inputs.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mm3d-test-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test-apk:
+    name: Build separate Moonfall test app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify public source archives, A32 registry and desktop reference
+        run: |
+          python3 -m tools.android.mm3d_test_inputs "$RUNNER_TEMP/mm3d-inputs"
+          df -h "$RUNNER_TEMP"
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Gradle 8.13 (cached)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install NDK r29 and Android build tools
+        run: |
+          set -euo pipefail
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "ndk;29.0.14206865" "platform-tools"
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          echo "$ANDROID_SDK_ROOT/build-tools/35.0.0" >> "$GITHUB_PATH"
+
+      - name: Configure Rust, CMake, Ninja and Python cryptography
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-linux-android
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ninja-build python3-venv
+          python3 -m venv "$RUNNER_TEMP/build-venv"
+          "$RUNNER_TEMP/build-venv/bin/pip" install -q "cmake==3.30.9" cryptography
+          echo "$RUNNER_TEMP/build-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Compile the current native runtime, title and Forge, then assemble McDebug
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/mm3d-inputs"
+          args=(--title mm3d --isolated-test --work "$RUNNER_TEMP/test-build"
+                --ndk "$ANDROID_NDK_HOME" --source-commit "$GITHUB_SHA"
+                --translated-sources "$root/translated-sources"
+                --a32-registry "$root/a32-registry" --reference-package "$root/desktop-reference")
+          python3 -I tools/android/android_release.py "${args[@]}" --check
+          python3 -u -I tools/android/android_release.py "${args[@]}" --run
+      - name: Verify test package identity, ARM64 libraries and APK signature
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/mm3d-artifact"
+          mkdir -p "$out"
+          apk=ports/android/app/build/outputs/apk/mc/debug/app-mc-debug.apk
+          aapt2 dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='org.triaevum.moonfallcurse.test'" "$RUNNER_TEMP/badging.txt"
+          apksigner verify --print-certs "$apk" > "$out/certificate.txt"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/files.txt"
+          for name in SDL2 TriAevum triaevum_title_bootstrap triaevum_title_aot triaevum_forge c++_shared; do
+            grep -Fx "lib/arm64-v8a/lib$name.so" "$RUNNER_TEMP/files.txt"
+          done
+          grep -Fx "assets/forge-package/forge-package.json" "$RUNNER_TEMP/files.txt"
+          cp "$apk" "$out/Moonfall-Test-${GITHUB_SHA:0:8}-arm64.apk"
+          cd "$out"
+          sha256sum *.apk > SHA256SUMS.txt
+          printf 'source_commit=%s\npackage=org.triaevum.moonfallcurse.test\nsigning=debug\npublisher=false\n' "$GITHUB_SHA" > BUILD_INFO.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Moonfall-Test-${{ github.run_number }}-arm64
+          path: ${{ runner.temp }}/mm3d-artifact/
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0

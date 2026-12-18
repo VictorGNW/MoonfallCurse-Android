@@ -102,6 +102,12 @@ android {
         }
     }
     buildTypes {
+        getByName("debug") {
+            if (providers.gradleProperty("triaevumIsolatedTest").orNull == "true") {
+                applicationIdSuffix = ".test"
+                versionNameSuffix = "-test"
+            }
+        }
         getByName("release") {
             isDebuggable = false
             isJniDebuggable = false

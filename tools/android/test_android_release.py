@@ -24,6 +24,17 @@ def steps(title, environ=None):
 
 
 class AndroidReleaseRecipeTests(unittest.TestCase):
+    def test_isolated_test_never_builds_release_or_accepts_publisher_keys(self):
+        plan = recipe("mm3d", environ={}, isolated_test=True, **ARGS)
+        self.assertIn(":app:assembleMcDebug", plan[-1][1])
+        self.assertIn("-PtriaevumIsolatedTest=true", plan[-1][1])
+        self.assertNotIn("--sign", plan[-2][1])
+        for key in (*SIGNING_VARIABLES, "TRIAEVUM_RELEASE_SIGNING_KEY"):
+            with self.assertRaises(ValueError):
+                recipe("mm3d", environ={key: "dummy"}, isolated_test=True, **ARGS)
+        with self.assertRaises(ValueError):
+            recipe("oot3d", environ={}, isolated_test=True, **ARGS)
+
     def test_mc_recipe(self):
         result = steps("mm3d")
         self.assertIn("-DTRIAEVUM_ANDROID_TITLE=mm3d", result["title configure"][0])
