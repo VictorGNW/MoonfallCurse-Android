@@ -24,17 +24,36 @@ TURNIP_URL = ("https://github.com/nihui/mesa-turnip-android-driver/releases/down
 TURNIP_ZIP_SHA256 = "6a9bef1c83aa6280e2389d33a992f2d80199d1d13be629c7ff12d5f9f17b5803"
 TURNIP_ZIP_SIZE = 3519567
 
+PANVK_NAME = "panvk_faux123_universal_v2.0.0.adpkg.zip"
+PANVK_URL = "https://github.com/faux123/panvk-faux123-driver-rg556/releases/download/v2.0.0/" + PANVK_NAME
+PANVK_ZIP_SHA256 = "8f22191c20683d75e83bcd975a9263e1d24467a8ae8cc29df7d6b946ef425f1b"
+PANVK_ZIP_SIZE = 6652365
+
+
+def pinned_package(archive: Path | None, url: str, size: int, digest: str) -> bytes:
+    with (archive.open("rb") if archive else urlopen(url, timeout=45)) as source:
+        data = source.read(size + 1)
+    if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(f"Driver package does not match the pinned SHA-256 for {url}")
+    return data
+
+
+def stage_panvk(output: Path, enabled: bool) -> None:
+    # This optional 4 KiB driver must never be installed as a 16 KiB app library.
+    target = output / "driver-assets" / "drivers" / PANVK_NAME
+    if enabled:
+        archive = os.environ.get("TRIAEVUM_ANDROID_PANVK_ARCHIVE")
+        data = pinned_package(Path(archive) if archive else None, PANVK_URL, PANVK_ZIP_SIZE, PANVK_ZIP_SHA256)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        print(f"{PANVK_NAME}: {len(data)} bytes, verified SHA-256")
+    else:
+        target.unlink(missing_ok=True)
+
 
 def bundled_turnip_bytes(archive: Path | None = None) -> bytes:
     """Verify the exact pinned Android build before extracting the only payload."""
-    if archive is None:
-        with urlopen(TURNIP_URL, timeout=45) as response:
-            data = response.read(TURNIP_ZIP_SIZE + 1)
-    else:
-        with archive.open("rb") as source:
-            data = source.read(TURNIP_ZIP_SIZE + 1)
-    if len(data) != TURNIP_ZIP_SIZE or hashlib.sha256(data).hexdigest() != TURNIP_ZIP_SHA256:
-        raise ValueError("Turnip 26.3.0 package does not match the pinned SHA-256")
+    data = pinned_package(archive, TURNIP_URL, TURNIP_ZIP_SIZE, TURNIP_ZIP_SHA256)
     with ZipFile(BytesIO(data)) as package:
         return package.read("libvulkan_freedreno.so")
 
@@ -104,6 +123,7 @@ def stage(runtime: Path, title: Path, forge: Path, ndk: Path, output: Path) -> N
             raise ValueError(f"Unexpected dependencies for bundled Turnip: {needed}")
         subprocess.run([strip, "--strip-all", target], check=True)
         print(f"{BUNDLED_TURNIP_LIBRARY}: {target.stat().st_size} bytes; dependencies {sorted(needed)}")
+    stage_panvk(output, turnip[0] in source)
     # 16 KiB LOAD alignment, one NDK for the project, and libc++ symbol closure.
     problems = check_stage(destination)
     if problems:

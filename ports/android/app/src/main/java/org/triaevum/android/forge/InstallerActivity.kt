@@ -551,18 +551,21 @@ class InstallerActivity : Activity() {
     }
 
     private fun showGpuDrivers(gpu: TurnipDriver.Gpu) {
+        val mali = gpu.allows(TurnipDriver.Mode.PANVK)
         val modes = buildList {
             add(TurnipDriver.Mode.SYSTEM to R.string.forge_driver_use_system)
             if (gpu.allows(TurnipDriver.Mode.BUNDLED) && TurnipDriver.bundledAvailable(this@InstallerActivity))
                 add(TurnipDriver.Mode.BUNDLED to R.string.forge_turnip_use_bundled)
             if (gpu.allows(TurnipDriver.Mode.IMPORTED) && TurnipDriver.imported(this@InstallerActivity))
                 add(TurnipDriver.Mode.IMPORTED to R.string.forge_turnip_use_imported)
-            if (gpu.allows(TurnipDriver.Mode.PANVK) && TurnipDriver.panvkImported(this@InstallerActivity))
+            if (gpu.allows(TurnipDriver.Mode.PANVK_BUNDLED))
+                add(TurnipDriver.Mode.PANVK_BUNDLED to R.string.forge_panvk_use_bundled)
+            if (mali && TurnipDriver.panvkImported(this@InstallerActivity))
                 add(TurnipDriver.Mode.PANVK to R.string.forge_panvk_use_imported)
         }
         val selectedMode = TurnipDriver.mode(this)
         val builder = AlertDialog.Builder(this)
-            .setTitle(if (gpu == TurnipDriver.Gpu.MALI) R.string.forge_panvk_title else R.string.forge_gpu_driver)
+            .setTitle(if (mali) R.string.forge_panvk_title else R.string.forge_gpu_driver)
             .setSingleChoiceItems(modes.map { (mode, label) ->
                 if (TurnipDriver.hasUnfinishedTrial(this, mode)) {
                     getString(R.string.forge_turnip_retry, getString(label))
@@ -581,7 +584,7 @@ class InstallerActivity : Activity() {
             }
             .setNegativeButton(android.R.string.cancel, null)
         if (gpu != TurnipDriver.Gpu.OTHER) {
-            val label = if (gpu == TurnipDriver.Gpu.MALI) R.string.forge_panvk_import else R.string.forge_turnip_import
+            val label = if (mali) R.string.forge_panvk_import else R.string.forge_turnip_import
             builder.setPositiveButton(label) { _, _ ->
                 val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("application/zip")

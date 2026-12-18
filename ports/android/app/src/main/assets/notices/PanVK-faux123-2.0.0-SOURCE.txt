@@ -1,0 +1,10 @@
+PanVK faux123 universal v2.0.0, experimental Android ARM64 driver for mali_kbase.
+Mesa 26.3.0-devel (5a07217f034b), Panfrost/PanVK and contributors.
+https://gitlab.freedesktop.org/mesa/mesa/-/tree/5a07217f034b
+https://github.com/zenithblue-oss/panvk-kbase-android/tree/5b87b74d3e25
+https://github.com/faux123/panvk-faux123-driver-rg556/releases/tag/v2.0.0
+
+Original package panvk_faux123_universal_v2.0.0.adpkg.zip
+SHA-256 8f22191c20683d75e83bcd975a9263e1d24467a8ae8cc29df7d6b946ef425f1b
+libvulkan_panfrost.so
+SHA-256 31fdc15e5a8becd21e813bcd363eec4fcb50efc7f9df957149b696e72a6b15ba

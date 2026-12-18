@@ -17,26 +17,32 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Enumeration;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import java.util.zip.ZipInputStream;
 
 /** Vulkan driver selection shared by the launcher and game processes. */
 public final class TurnipDriver {
     private static final String DRIVER = "libturnip.so";
     private static final String PANVK_DRIVER = "libvulkan_panfrost.so";
+    private static final String PANVK_PACKAGE = "panvk_faux123_universal_v2.0.0";
+    private static final String PANVK_SHA256 = "31fdc15e5a8becd21e813bcd363eec4fcb50efc7f9df957149b696e72a6b15ba";
     private static final String PANVK_TRIAL = "startup-trial-panvk";
     private static final String BUNDLED_DRIVER = "libturnip_bundled.so";
     private static final String BUNDLED_TRIAL = "startup-trial-bundled-26.3.0";
     private static final String MODE = "selection";
     // Keep IMPORTED and the original directory for existing Turnip installations.
-    public enum Mode { BUNDLED, IMPORTED, PANVK, SYSTEM }
+    public enum Mode { BUNDLED, IMPORTED, PANVK, PANVK_BUNDLED, SYSTEM }
     public enum Gpu {
-        MALI, ADRENO_6XX, ADRENO, OTHER;
+        MALI, MALI_BUNDLED, ADRENO_6XX, ADRENO, OTHER;
 
         public boolean allows(Mode mode) {
             switch (mode) {
-                case PANVK: return this == MALI;
+                case PANVK: return this == MALI || this == MALI_BUNDLED;
+                case PANVK_BUNDLED: return this == MALI_BUNDLED;
                 case IMPORTED: return this == ADRENO || this == ADRENO_6XX;
                 case BUNDLED: return this == ADRENO_6XX;
                 default: return mode == Mode.SYSTEM;
@@ -71,6 +77,7 @@ public final class TurnipDriver {
         try {
             System.loadLibrary("triaevum_vulkan");
             int family = systemGpuFamily();
+            if (family == -2) return Gpu.MALI_BUNDLED;
             if (family == -1) return Gpu.MALI;
             if (family == 6) return Gpu.ADRENO_6XX;
             return family > 0 ? Gpu.ADRENO : Gpu.OTHER;
@@ -85,8 +92,14 @@ public final class TurnipDriver {
     }
 
     public static Mode mode(Context context) {
-        File root = directory(context);
-        return readMode(root, imported(context));
+        Mode configured = readMode(directory(context), imported(context));
+        // BUNDLED is the historical default. Keep explicit System and ZIP selections.
+        return configured == Mode.BUNDLED ? automaticMode(systemGpu()) : configured;
+    }
+
+    static Mode automaticMode(Gpu gpu) {
+        if (gpu.allows(Mode.PANVK_BUNDLED)) return Mode.PANVK_BUNDLED;
+        return gpu.allows(Mode.BUNDLED) ? Mode.BUNDLED : Mode.SYSTEM;
     }
 
     static Mode readMode(File root, boolean imported) {
@@ -112,6 +125,7 @@ public final class TurnipDriver {
     }
 
     private static String trialName(Mode mode) {
+        if (mode == Mode.PANVK_BUNDLED) return "startup-trial-" + PANVK_PACKAGE;
         if (mode == Mode.PANVK) return PANVK_TRIAL;
         return mode == Mode.BUNDLED ? BUNDLED_TRIAL : STARTUP_TRIAL;
     }
@@ -141,7 +155,7 @@ public final class TurnipDriver {
             (mode == Mode.PANVK && !panvkImported(context)) ||
             (mode == Mode.BUNDLED && !bundledAvailable(context))) return "system_vulkan";
         if (!systemGpu().allows(mode)) return "system_vulkan";
-        boolean panvk = mode == Mode.PANVK;
+        boolean panvk = mode == Mode.PANVK || mode == Mode.PANVK_BUNDLED;
         String kind = panvk ? "panvk" : "turnip";
         try {
             ensureDirectory(root);
@@ -151,10 +165,14 @@ public final class TurnipDriver {
                 return kind + "_previous_startup_incomplete_using_system";
             }
             String nativeDir = context.getApplicationInfo().nativeLibraryDir;
-            boolean bundled = mode == Mode.BUNDLED;
-            if (selectNative(nativeDir, bundled ? nativeDir : root.getAbsolutePath(), bundled, panvk)) {
+            boolean bundled = mode == Mode.BUNDLED || mode == Mode.PANVK_BUNDLED;
+            String driverDir = mode == Mode.BUNDLED ? nativeDir : root.getAbsolutePath();
+            if (mode == Mode.PANVK_BUNDLED)
+                driverDir = prepareBundledPanvk(context).getAbsolutePath();
+            if (selectNative(nativeDir, driverDir, bundled, panvk)) {
                 activeTrial = trial;
-                selectedDiagnostic = bundled ? "turnip_bundled_26.3.0_selected" : kind + "_imported_selected";
+                selectedDiagnostic = !bundled ? kind + "_imported_selected" :
+                    (panvk ? "panvk_bundled_2.0.0_selected" : "turnip_bundled_26.3.0_selected");
                 return selectedDiagnostic;
             }
         } catch (IOException | UnsatisfiedLinkError error) {
@@ -198,7 +216,9 @@ public final class TurnipDriver {
                 boolean panvk = path.substring(path.lastIndexOf('/') + 1).equals(PANVK_DRIVER);
                 Mode mode = panvk ? Mode.PANVK : Mode.IMPORTED;
                 if (!gpu.allows(mode)) throw new IOException("Driver package does not match the system GPU");
-                install(root, zip, entry, panvk ? PANVK_DRIVER : DRIVER);
+                try (InputStream library = zip.getInputStream(entry)) {
+                    install(root, library, panvk ? PANVK_DRIVER : DRIVER);
+                }
                 // Only re-arm the imported driver, preserving other failed trials.
                 Files.deleteIfExists(new File(root, trialName(mode)).toPath());
                 writeMode(root, mode);
@@ -253,11 +273,52 @@ public final class TurnipDriver {
         return library;
     }
 
-    private static void install(File root, ZipFile zip, ZipEntry entry, String target) throws IOException {
+    // The signed APK carries the pinned ZIP. Never replace an imported HAL or its selection.
+    private static File prepareBundledPanvk(Context context) throws IOException {
+        File root = new File(context.getCodeCacheDir(), PANVK_PACKAGE);
+        ensureDirectory(root);
+        File library = new File(root, PANVK_DRIVER);
+        if (library.isFile() && matchesBundledPanvk(library)) return root;
+        try (InputStream asset = context.getAssets().open("drivers/" + PANVK_PACKAGE + ".adpkg.zip")) {
+            extractBundledPanvk(root, asset);
+        }
+        if (!matchesBundledPanvk(library)) throw new IOException("Incorrect bundled PanVK SHA-256");
+        return root;
+    }
+
+    private static boolean matchesBundledPanvk(File library) throws IOException {
+        try (InputStream file = Files.newInputStream(library.toPath())) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[64 * 1024];
+            for (int n; (n = file.read(buffer)) != -1;) digest.update(buffer, 0, n);
+            StringBuilder hex = new StringBuilder(64);
+            for (byte b : digest.digest()) {
+                hex.append(Character.forDigit((b & 0xff) >> 4, 16));
+                hex.append(Character.forDigit(b & 15, 16));
+            }
+            return PANVK_SHA256.contentEquals(hex);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IOException("Cannot verify PanVK", e);
+        }
+    }
+
+    static void extractBundledPanvk(File root, InputStream asset) throws IOException {
+        try (ZipInputStream zip = new ZipInputStream(asset)) {
+            for (ZipEntry entry; (entry = zip.getNextEntry()) != null;) {
+                if (PANVK_DRIVER.equals(entry.getName())) {
+                    install(root, zip, PANVK_DRIVER);
+                    return;
+                }
+            }
+        }
+        throw new IOException("Missing bundled PanVK HAL");
+    }
+
+    private static void install(File root, InputStream library, String target) throws IOException {
         File temporary = File.createTempFile("driver-", ".tmp", root);
         try {
-            try (DataInputStream input = new DataInputStream(zip.getInputStream(entry));
-                 FileOutputStream output = new FileOutputStream(temporary)) {
+            DataInputStream input = new DataInputStream(library);
+            try (FileOutputStream output = new FileOutputStream(temporary)) {
                 // Keep the loadable file read-only starting before the first write.
                 if (!temporary.setReadOnly()) throw new IOException("Cannot protect Vulkan driver file");
                 byte[] header = new byte[64];

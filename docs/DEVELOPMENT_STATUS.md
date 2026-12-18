@@ -15,7 +15,7 @@ O [código de 18/12](https://github.com/VictorGNW/MoonfallCurse-Android/commit/f
 | Cópias | A cobertura considera a união das regiões antes de excluir bytes da CPU da chave. Até 32 regiões usam uma varredura por faixas. Imagens livres sob pressão seguem a política existente de 30 quadros. | Verificar efeitos com áreas parcialmente atualizadas e o pico de memória em sessões longas. |
 | CPU | Grupos de 16, 32 ou 64 desenhos conforme o tamanho da lista. Se uma thread de preparação não iniciar, o sistema usa as demais ou o caminho síncrono. | Medir uso das auxiliares, latência e temperatura com 2 e 4 núcleos rápidos. |
 | Forge | O catálogo Android reúne EUR e USA v1.1. O teste verifica o módulo compartilhado, o inventário e a rejeição de código incompatível. A verificação de assinatura cobre reuso do corpus e recópia. | Instalar uma atualização assinada, conferir idiomas, saves, retomada e recuperação em caso de erro. |
-| Drivers | Turnip em Adreno e [PanVK experimental em Mali](renderer/MOBILE_VALIDATION.md) são opcionais. O caminho Android Vulkan 1.1 é experimental. O conversor ASTC exige Vulkan 1.2 e capacidades adicionais. | Testar compatibilidade em aparelhos reais e conferir `TRIAEVUM_BCN_ASTC result=recorded`. |
+| Drivers | Automático tenta Turnip na série Adreno 600 e [PanVK faux123 2.0.0 nas Mali-G57, G68 e G78 com páginas de 4 KiB](renderer/MOBILE_VALIDATION.md). O caminho Android Vulkan 1.1 é experimental. O conversor ASTC exige Vulkan 1.2 e capacidades adicionais. | Testar compatibilidade em aparelhos reais e conferir `TRIAEVUM_BCN_ASTC result=recorded`. |
 
 ## Referências
 

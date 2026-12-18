@@ -570,3 +570,10 @@ The Android publisher stage packages [Mesa Turnip 26.3.0](https://archive.mesa3d
 from the Android KGSL build by [nihui](https://github.com/nihui/mesa-turnip-android-driver/tree/5040c0fa26a19803bbff5cb917bcac6a9740535c).
 The matching source, build patches and Mesa license information are recorded
 in [Android notices](ports/android/app/src/main/assets/notices/Turnip-26.3.0-SOURCE.txt).
+
+### PanVK faux123 universal v2.0.0 (Android)
+
+The Android custom driver build includes the unmodified experimental PanVK package
+by faux123, based on Mesa and zenithblue-oss/panvk-kbase-android.
+See the [MIT license](ports/android/app/src/main/assets/notices/PanVK-faux123-2.0.0-LICENSE.txt)
+and [sources and hashes](ports/android/app/src/main/assets/notices/PanVK-faux123-2.0.0-SOURCE.txt).

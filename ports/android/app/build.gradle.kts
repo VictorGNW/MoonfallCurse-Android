@@ -123,7 +123,10 @@ android {
     kotlinOptions { jvmTarget = "17" }
     sourceSets.getByName("main") {
         if (sdlSource.isPresent) java.srcDir("${sdlSource.get()}/android-project/app/src/main/java")
-        if (nativeStage.isPresent) jniLibs.srcDir(nativeStage.get())
+        if (nativeStage.isPresent) {
+            jniLibs.srcDir(nativeStage.get())
+            assets.srcDir("${nativeStage.get()}/driver-assets")
+        }
         if (forgePackage.isPresent) assets.srcDir(forgePackage.get())
     }
     packaging {
@@ -180,6 +183,12 @@ tasks.register("checkNativeStage") {
         }
         val nativeArm64 = file("${nativeStage.get()}/arm64-v8a")
         if (nativeArm64.resolve("libtriaevum_vulkan.so").isFile) {
+            val panvk = nativeArm64.parentFile.resolve("driver-assets/drivers/panvk_faux123_universal_v2.0.0.adpkg.zip")
+            check(panvk.isFile && MessageDigest.getInstance("SHA-256").digest(panvk.readBytes())
+                .joinToString("") { "%02x".format(it.toInt() and 0xff) } ==
+                "8f22191c20683d75e83bcd975a9263e1d24467a8ae8cc29df7d6b946ef425f1b") {
+                "Re-stage the Android libraries with stage_native_app.py to include PanVK faux123 v2.0.0."
+            }
             check(nativeArm64.resolve("libturnip_bundled.so").isFile) {
                 "Re-stage the Android libraries with stage_native_app.py to include Turnip 26.3.0."
             }

@@ -125,7 +125,16 @@ public class TurnipDriverTest {
         assertEquals(Mode.PANVK, TurnipDriver.readMode(folder.toFile(), false));
     }
 
-    @Test public void neverAutoSelectsPanvkOrUsesTurnipOnMali() {
+    @Test public void selectsOnlyTheEligibleBundledDriver() {
+        assertEquals(Mode.PANVK_BUNDLED, TurnipDriver.automaticMode(Gpu.MALI_BUNDLED));
+        assertEquals(Mode.BUNDLED, TurnipDriver.automaticMode(Gpu.ADRENO_6XX));
+        for (Gpu gpu : new Gpu[]{Gpu.MALI, Gpu.ADRENO, Gpu.OTHER})
+            assertEquals(Mode.SYSTEM, TurnipDriver.automaticMode(gpu));
+        for (Gpu gpu : Gpu.values())
+            assertEquals(gpu == Gpu.MALI_BUNDLED, gpu.allows(Mode.PANVK_BUNDLED));
+        assertTrue(Gpu.MALI_BUNDLED.allows(Mode.PANVK));
+        assertFalse(Gpu.MALI_BUNDLED.allows(Mode.IMPORTED));
+        assertFalse(Gpu.MALI_BUNDLED.allows(Mode.BUNDLED));
         assertTrue(Gpu.ADRENO_6XX.allows(Mode.BUNDLED));
         assertFalse(Gpu.ADRENO.allows(Mode.BUNDLED));
         assertTrue(Gpu.ADRENO.allows(Mode.IMPORTED));
@@ -134,6 +143,30 @@ public class TurnipDriverTest {
         assertTrue(Gpu.MALI.allows(Mode.PANVK));
         assertFalse(Gpu.OTHER.allows(Mode.PANVK));
         assertTrue(Gpu.OTHER.allows(Mode.SYSTEM));
+    }
+
+    @Test public void bundledPanvkPreservesManualSelectionAndHasIndependentRecovery() throws Exception {
+        Path root = temporary.newFolder().toPath();
+        Path cache = temporary.newFolder().toPath();
+        String hal = "libvulkan_panfrost.so";
+        byte[] imported = arm64Library();
+        importPackage(root, Map.of(hal, imported), Gpu.MALI_BUNDLED);
+        assertTrue(TurnipDriver.beginTrial(root.toFile(), Mode.PANVK));
+        assertTrue(TurnipDriver.beginTrial(root.toFile(), Mode.PANVK_BUNDLED));
+        assertTrue(TurnipDriver.beginTrial(root.toFile(), Mode.BUNDLED));
+        byte[] bundled = arm64Library();
+        bundled[64] = 99;
+        TurnipDriver.extractBundledPanvk(cache.toFile(), archive(Map.of(hal, bundled)));
+        assertArrayEquals(bundled, Files.readAllBytes(cache.resolve(hal)));
+        assertArrayEquals(imported, Files.readAllBytes(root.resolve(hal)));
+        assertEquals(Mode.PANVK, TurnipDriver.readMode(root.toFile(), false));
+        assertFalse(TurnipDriver.beginTrial(root.toFile(), Mode.PANVK_BUNDLED));
+        assertFalse(TurnipDriver.beginTrial(root.toFile(), Mode.PANVK));
+        assertThrows(IOException.class, () ->
+            TurnipDriver.extractBundledPanvk(cache.toFile(), archive(Map.of("libturnip.so", bundled))));
+        assertThrows(IOException.class, () ->
+            TurnipDriver.extractBundledPanvk(cache.toFile(), archive(Map.of(hal, new byte[0]))));
+        assertArrayEquals(bundled, Files.readAllBytes(cache.resolve(hal)));
     }
 
     private static byte[] installedDriver(Path folder) throws IOException {
@@ -158,6 +191,10 @@ public class TurnipDriverTest {
     }
 
     private static Mode importPackage(Path folder, Map<String, byte[]> entries, Gpu gpu) throws Exception {
+        return TurnipDriver.importZip(folder.toFile(), archive(entries), gpu, 29);
+    }
+
+    private static ByteArrayInputStream archive(Map<String, byte[]> entries) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
             for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
@@ -166,6 +203,6 @@ public class TurnipDriverTest {
                 zip.closeEntry();
             }
         }
-        return TurnipDriver.importZip(folder.toFile(), new ByteArrayInputStream(bytes.toByteArray()), gpu, 29);
+        return new ByteArrayInputStream(bytes.toByteArray());
     }
 }

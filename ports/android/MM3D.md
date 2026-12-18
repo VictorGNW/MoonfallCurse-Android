@@ -82,13 +82,15 @@ The following notes describe [the integration snapshot](https://github.com/Victo
 The launcher uses the system Vulkan adapter to filter **GPU driver** choices.
 Only import trusted packages. The selected library runs native code inside the game.
 
-- **Mali** defaults to the system driver. Choose **Import PanVK ZIP** for an
-  Android Mesa PanVK HAL such as [faux123 universal v2.0.0](https://github.com/faux123/panvk-faux123-driver-rg556/releases/tag/v2.0.0).
-  Select the intact `panvk_faux123_universal_v2.0.0.adpkg.zip`. The importer
-  reads `meta.json` and installs `libvulkan_panfrost.so` in private storage.
-  This experimental driver uses the device's existing `mali_kbase` kernel
-  interface. Compatibility varies with the GPU and kernel. The app does not
-  bundle PanVK or install a system driver.
+- **Mali-G57, G68 and G78** on 4 KiB page systems default to a trial of
+  [PanVK faux123 universal v2.0.0](https://github.com/faux123/panvk-faux123-driver-rg556/releases/tag/v2.0.0).
+  The author tested G57. G68 and G78 are experimental here and absent from
+  that release's test list. Kernel and window buffer compatibility vary.
+  G52, G78AE, other Mali GPUs and 16 KiB systems default to system Vulkan.
+  Explicit system and imported driver choices take precedence.
+- **Import PanVK ZIP** remains available on Mali. The bundled HAL is extracted
+  to a versioned private code cache only when selected and checked against the
+  upstream SHA-256 before loading. It never replaces an import or a system file.
 - **Adreno** retains imported Turnip packages. **Auto** tries bundled Turnip
   26.3.0 only on Adreno 600-series GPUs. Other Adreno GPUs default to system
   Vulkan. **Import Turnip ZIP** selects an AdrenoTools-compatible package.
@@ -99,15 +101,17 @@ The ZIP must contain a single ARM64 library or a `meta.json` with
 The native loader verifies the requested Mesa driver ID, Vulkan 1.2 or newer,
 Android surface support and the swapchain extension. A rejected probe falls
 back to system Vulkan. If startup stops before the first frame, the next
-launch skips that import until you explicitly retry or reimport it.
+launch skips that driver until you explicitly retry it in the launcher.
 Check the **Complete** performance HUD for the active driver. The Mesa
 version can differ from the package version. Forge keeps using system Vulkan.
 System, Turnip and PanVK have separate pipeline caches and share portable SPIR-V.
 
-The publisher stage downloads the pinned Turnip 26.3.0 ZIP and verifies its
-SHA-256 before staging the library. For offline staging, set
-`TRIAEVUM_ANDROID_TURNIP_ARCHIVE` to the same ZIP. Native builds configured
-with `-DTRIAEVUM_ANDROID_TURNIP=OFF` omit the loader and driver.
+The publisher stage verifies both pinned ZIPs by SHA-256. Turnip ships as a
+native library. PanVK has 4 KiB ELF alignment and ships as the original ZIP
+in APK assets. No runtime download is needed. For offline staging set
+`TRIAEVUM_ANDROID_TURNIP_ARCHIVE` and `TRIAEVUM_ANDROID_PANVK_ARCHIVE`
+to the respective release ZIPs. Native builds configured with
+`-DTRIAEVUM_ANDROID_TURNIP=OFF` omit the loader and both drivers.
 
 The Android graphics menu offers Off, FXAA and SMAA. Old MSAA and TAA
 selections become FXAA. The texture filtering toggle selects up to 16×
