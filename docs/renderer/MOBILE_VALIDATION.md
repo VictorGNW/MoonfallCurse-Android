@@ -72,3 +72,18 @@ No Edge 60 com Mali-G615 MC2, a revisão **d9b4fff7** registrou 9.360 quadros em
 Na revisão **b6901a47**, passaram a compilação ARM64, os testes de host da ponte Vulkan, a validação SPIR-V das variantes de composição e os testes de cache e de persistência do histórico. A instalação por ADB foi verificada pelo hash do APK. O save verificado manteve o mesmo conteúdo.
 
 A [primeira medição de b6901a47](../PROGRESSO.md) abrange 7.440 quadros. A mediana dos P50 de GPU por janela foi de 21,778 ms. No quadro 6.264, a espera pela criação do pipeline passou de um segundo. Ainda faltam uma comparação controlada entre revisões, testes prolongados e validação física em Adreno e Xclipse. Não há ganho de FPS confirmado para essa revisão.
+
+## Testes de host em 17/12/2026
+
+No Mesa llvmpipe com LLVM 19, os modos de materiais diretos e complexos passaram em 4.096 casos cada. A referência escalar passou a dividir por 255 como o avaliador de produção. Isso eliminou as 22 divergências de arredondamento sem ampliar a tolerância. As cinco cópias de textura somaram 614.400 pixels sem diferenças.
+
+O teste procedural original excedia o limite de 30 segundos por envio. Os lotes menores preservam as 60 configurações. Com o compilador padrão, a execução atingiu o antigo limite total de 180 segundos. Com a opção de diagnóstico do Mesa abaixo, as 1.920 amostras passaram sem diferenças em 124 segundos. O limite total passou para 600 segundos e o limite por envio foi mantido. A execução completa com o compilador padrão ainda precisa ser confirmada.
+
+Em uma árvore CMake dos testes TEV já compilada, use os comandos abaixo. A variável do Mesa vale apenas para o segundo comando.
+
+```sh
+ctest --test-dir "$TEV_BUILD" -R '^pica_(tev_gpu|tev_direct_materials|tev_complex_materials|texture_copy_derive_gpu)$' --output-on-failure
+GALLIVM_PERF=nopt ctest --test-dir "$TEV_BUILD" -R '^pica_proctex_gpu$' --output-on-failure
+```
+
+Estes resultados verificam cálculos em Vulkan por software. O desempenho e a imagem em Android exigem medições no aparelho.

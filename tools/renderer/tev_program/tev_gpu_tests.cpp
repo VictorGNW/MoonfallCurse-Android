@@ -24,7 +24,9 @@ struct Case { PicaTevProgram Program; Inputs Input; };
 static_assert(sizeof(Inputs) == 224 && sizeof(Case) == 336);
 
 #include "vulkan_test_device.h"
-float Round(float value) { return std::floor(value * 255.0F + 0.5F) * (1.0F / 255.0F); }
+// GLSL and the CPU evaluator both divide by 255. A pre-rounded reciprocal
+// changes the last bit and can flip a later stage at a half-byte boundary.
+float Round(float value) { return std::floor(value * 255.0F + 0.5F) / 255.0F; }
 float Saturate(float value) { return std::clamp(value, 0.0F, 1.0F); }
 
 // Scalar test oracle; no generated GLSL or production arithmetic helpers.

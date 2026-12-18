@@ -23,7 +23,7 @@ python3 tools/android/android_release.py --title mm3d \
   --gradle "$GRADLE"
 ```
 
-Use a build directory outside the checkout. The command prints the build recipe. Append `--run` to execute it after setting up the signing inputs in the [Android release guide](../../docs/TRIAEVUM_ANDROID_RELEASE.md). Gradle uses `:app:assembleMcRelease` and writes its APK under `ports/android/app/build/outputs/apk/mc/release/`. Follow the release guide to audit the package before installing it. Forge verifies the signature of its install package on the phone.
+Use a build directory outside the checkout. The command prints the build recipe. Append `--check` to check the local manifests, registry files, tool paths and signing settings without invoking the compiler or printing secret values. Use absolute paths. This checks file presence only. The build still has to validate file contents and signatures. Replace `--check` with `--run` to execute the recipe after setting up the signing inputs in the [Android release guide](../../docs/TRIAEVUM_ANDROID_RELEASE.md). Gradle uses `:app:assembleMcRelease` and writes its APK under `ports/android/app/build/outputs/apk/mc/release/`. Follow the release guide to audit the package before installing it. Forge verifies the signature of its install package on the phone.
 
 ## Install and verify on a phone
 

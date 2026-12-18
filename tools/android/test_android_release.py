@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Tests of the Android release recipe (android_release.py): nothing is built."""
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import sys
 import subprocess
 import unittest
@@ -63,6 +66,40 @@ class AndroidReleaseRecipeTests(unittest.TestCase):
                 with patch("android_release.subprocess.run", return_value=verified):
                     with self.assertRaisesRegex(ValueError, "exactly one signer"):
                         android_release.verify_apk("apksigner", Path("moonfall-release.apk"), expected)
+
+    def test_local_preflight(self):
+        with TemporaryDirectory() as temp, patch("android_release.subprocess.run") as execute, \
+                patch("android_release.shutil.which", return_value="found"):
+            root = Path(temp)
+            argv = ["--check", "--title", "mm3d", "--work", temp, "--ndk", temp,
+                    "--translated-sources", temp, "--a32-registry", temp,
+                    "--reference-package", temp, "--source-commit", "a" * 40]
+            env = {name: "private-value" for name in SIGNING_VARIABLES}
+            env["TRIAEVUM_ANDROID_KEYSTORE"] = str(root / "private-store")
+            env["TRIAEVUM_RELEASE_SIGNING_KEY"] = str(root / "private-key")
+            with patch.dict("os.environ", env, clear=True):
+                errors = StringIO()
+                with redirect_stderr(errors), self.assertRaises(SystemExit):
+                    main(argv)
+                for label in ("--ndk", "--a32-registry", "--translated-sources", "--reference-package",
+                              "TRIAEVUM_RELEASE_SIGNING_KEY", "TRIAEVUM_ANDROID_KEYSTORE"):
+                    self.assertIn(label, errors.getvalue())
+                self.assertNotIn("private-", errors.getvalue())
+                for relative in ("build/cmake/android.toolchain.cmake", "registry.cpp", "oot3d_a32_generated.h",
+                                 "oot3d_a32_true_aot_generated.h", "oot3d_a32_true_aot_generated.cpp",
+                                 "TITLE_SOURCE_MANIFEST.json", "docs/release-manifest.json",
+                                 "private-store", "private-key"):
+                    (root / relative).parent.mkdir(parents=True, exist_ok=True)
+                    (root / relative).touch()
+                self.assertEqual(main(argv), 0)
+                with patch.dict("os.environ", TRIAEVUM_ANDROID_SIGNER_SHA256="0" * 64), \
+                        redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                    main(argv)
+            with patch.dict("os.environ", clear=True):
+                self.assertEqual(main([*argv, "--unsigned-candidate"]), 0)
+                with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                    main([*argv, "--run"])
+            execute.assert_not_called()
 
     def test_negative_bad_inputs(self):
         with self.assertRaises(ValueError):

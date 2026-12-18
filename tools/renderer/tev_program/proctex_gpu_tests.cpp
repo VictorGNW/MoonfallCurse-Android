@@ -32,9 +32,12 @@ results[n]=vec4(pt_unorm(n&255u,8u),pt_unorm(n,12u),endpoint.r,endpoint.a);}
             }
             std::cout<<"All 8-bit and 12-bit UNORM values match CPU decode exactly\n";
         }
-        constexpr unsigned configs=6, samples=32;
+        // Keep the canonical sampler switch small enough for software Vulkan
+        // compilers. Cover all 60 configurations with the same 32 samples.
+        constexpr unsigned totalConfigs = 60, configs = 2, samples = 32;
+        static_assert(totalConfigs % configs == 0);
         unsigned failures=0, byteFailures=0;float maximum=0;
-        for(unsigned batch=0;batch<10;++batch) {
+        for(unsigned batch=0;batch<totalConfigs/configs;++batch) {
         std::vector<PicaProcTexProgram> inputs(configs);
         std::vector<std::array<float,4>> outputs(configs*samples*2);
         auto packet=std::make_unique<Oot3dPicaDrawPacket>();
@@ -100,7 +103,7 @@ void main() {
             // Retain the lighting differential's float tolerance, and additionally
             // require identical clamped 8-bit output for these samples.
             if(!std::isfinite(a)||!std::isfinite(b)||error>1e-5F){
-                if(failures<8)std::cerr<<"case "<<i<<" channel "<<c<<" expected "<<a<<" got "<<b<<'\n';
+                if(failures<8)std::cerr<<"case "<<batch*configs*samples+i<<" channel "<<c<<" expected "<<a<<" got "<<b<<'\n';
                 ++failures;
             }
             const auto byte=[](float v){return std::lround(std::clamp(v,0.0F,1.0F)*255.0F);};
@@ -112,7 +115,7 @@ void main() {
         }
         std::cout<<"batch "<<batch<<" complete\n"<<std::flush;
         }
-        std::cout<<configs*10<<" configurations, "<<configs*samples*10<<" samples, max error "<<maximum<<", float failures "<<failures<<", byte failures "<<byteFailures<<'\n';
+        std::cout<<totalConfigs<<" configurations, "<<totalConfigs*samples<<" samples, max error "<<maximum<<", float failures "<<failures<<", byte failures "<<byteFailures<<'\n';
         Require(failures==0 && byteFailures==0,"procedural GPU differential failed");
         return 0;
     }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}

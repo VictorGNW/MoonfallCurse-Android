@@ -90,7 +90,11 @@ target_compile_features(tev_uniform_codec_tests PRIVATE cxx_std_20)
 target_include_directories(tev_uniform_codec_tests PRIVATE "${frontend}" "${game_runtime}" "${runtime}/include"
     "${CMAKE_CURRENT_LIST_DIR}/../../triaevum_release/vendor/include")
 add_test(NAME tev_uniform_codec COMMAND tev_uniform_codec_tests)
-set_tests_properties(pica_tev_gpu PROPERTIES TIMEOUT 180)
+add_test(NAME pica_tev_direct_materials COMMAND pica_tev_gpu_tests --direct-materials)
+add_test(NAME pica_tev_complex_materials COMMAND pica_tev_gpu_tests --complex-materials)
+# All three modes produce the same pair of optional framebuffer captures.
+set_tests_properties(pica_tev_gpu pica_tev_direct_materials pica_tev_complex_materials
+    PROPERTIES TIMEOUT 180 RESOURCE_LOCK pica_tev_captures)
 add_executable(pica_lighting_gpu_tests lighting_gpu_tests.cpp
     "${frontend}/oot3d_native_pica_fragment_lighting_gen.cpp"
     "${runtime}/src/fast/extension/pica_fragment_lighting.cpp")
@@ -245,7 +249,9 @@ if(WIN32)
         "${SHADERC_RUNTIME}" "$<TARGET_FILE_DIR:pica_proctex_gpu_tests>")
 endif()
 add_test(NAME pica_proctex_gpu COMMAND pica_proctex_gpu_tests)
-set_tests_properties(pica_proctex_gpu PROPERTIES TIMEOUT 180)
+# Each pair of procedural configurations generates its own shader. On CPU
+# Vulkan drivers compilation dominates. Each submission still has a 30 s limit.
+set_tests_properties(pica_proctex_gpu PROPERTIES TIMEOUT 600)
 add_executable(pica_pipeline_identity_tests pipeline_identity_tests.cpp)
 target_compile_features(pica_pipeline_identity_tests PRIVATE cxx_std_20)
 target_compile_definitions(pica_pipeline_identity_tests PRIVATE ENABLE_RENDERER3DS_VULKAN)

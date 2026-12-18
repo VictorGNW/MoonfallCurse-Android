@@ -8,13 +8,14 @@ Forge package (signed when TRIAEVUM_RELEASE_SIGNING_KEY is set), Gradle
 <flavor>Release (signed when the four TRIAEVUM_ANDROID_* signing variables
 are set, else an unsigned candidate), then the APK audit.
 
-By default the commands are printed, nothing runs. `--run` executes them in
+By default the commands are printed. `--check` checks local prerequisites
+without compiling or signing anything. `--run` executes the commands in
 order and stops at the first failure. Every path comes from the arguments:
 this file names no build machine, drive or user folder.
 
     python -I tools/android/android_release.py --title mm3d --ndk <ndk> --work <build dir> \\
         --translated-sources <dir> --reference-package <desktop release> --source-commit <40 hex> \\
-        --gradle <gradle> [--run]
+        --a32-registry <dir> --gradle <gradle> [--check | --run]
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/triaevum_release"))
 from android_release_policy import android_facts  # noqa: E402
+from common import release_manifest_path  # noqa: E402
 
 API = 29
 TARGET = "aarch64-linux-android"
@@ -127,6 +129,41 @@ def verify_apk(apksigner: str, apk: Path, expected_signer: str) -> None:
     print(verified.stdout, end="")
 
 
+def missing_inputs(args, environ: dict) -> list[str]:
+    """Report names only. Contents and signatures are verified by the build."""
+    missing = []
+    if not re.fullmatch(r"[0-9a-f]{40}", args.source_commit):
+        missing.append("--source-commit (full lowercase Git SHA)")
+    if not (args.ndk / "build/cmake/android.toolchain.cmake").is_file():
+        missing.append("--ndk (android.toolchain.cmake)")
+    if not (args.translated_sources / "TITLE_SOURCE_MANIFEST.json").is_file():
+        missing.append("--translated-sources (TITLE_SOURCE_MANIFEST.json)")
+    if not release_manifest_path(args.reference_package).is_file():
+        missing.append("--reference-package (release-manifest.json)")
+    if args.title == "mm3d":
+        registry_files = ("registry.cpp", "oot3d_a32_generated.h",
+                          "oot3d_a32_true_aot_generated.h", "oot3d_a32_true_aot_generated.cpp")
+        if not args.a32_registry or not all((args.a32_registry / name).is_file() for name in registry_files):
+            missing.append("--a32-registry (incomplete A32 registry)")
+    for name, tool in (("cmake", "cmake"), ("ninja", "ninja"), ("cargo", "cargo"), ("--gradle", args.gradle)):
+        if not shutil.which(tool):
+            missing.append(name)
+    if not args.unsigned_candidate:
+        if not shutil.which(args.apksigner):
+            missing.append("--apksigner")
+        for name in SIGNING_VARIABLES:
+            if not environ.get(name):
+                missing.append(name)
+        store = environ.get("TRIAEVUM_ANDROID_KEYSTORE")
+        if store and not (ROOT / "ports/android/app" / store).is_file():
+            missing.append("TRIAEVUM_ANDROID_KEYSTORE (file)")
+        if args.title == "mm3d":
+            key = environ.get("TRIAEVUM_RELEASE_SIGNING_KEY")
+            if not key or not (ROOT / key).is_file():
+                missing.append("TRIAEVUM_RELEASE_SIGNING_KEY")
+    return missing
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--title", required=True, choices=("oot3d", "mm3d"))
@@ -140,19 +177,25 @@ def main(argv=None) -> int:
     parser.add_argument("--gradle", default="gradle")
     parser.add_argument("--apksigner", default="apksigner", help="Android SDK apksigner executable")
     parser.add_argument("--unsigned-candidate", action="store_true", help="build an unsigned release candidate")
-    parser.add_argument("--run", action="store_true", help="execute the steps (default: print them)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="check local prerequisites without building")
+    mode.add_argument("--run", action="store_true", help="execute the steps (default: print them)")
     args = parser.parse_args(argv)
     if args.work.resolve().is_relative_to(ROOT):
         parser.error("--work must be outside the repository")
     environ = dict(os.environ)
     signed = not args.unsigned_candidate and all(environ.get(name) for name in SIGNING_VARIABLES)
     expected_signer = environ.get("TRIAEVUM_ANDROID_SIGNER_SHA256", "").lower()
-    if args.title == "mm3d" and args.run and not args.unsigned_candidate:
+    if args.check:
+        missing = missing_inputs(args, environ)
+        if missing:
+            parser.error("missing or invalid prerequisites: " + ", ".join(missing))
+    if args.title == "mm3d" and (args.run or args.check) and not args.unsigned_candidate:
         pinned = (ROOT / "ports/android/signing/mm3d-apk-cert.sha256").read_text().strip()
         if expected_signer and expected_signer != pinned:
             parser.error("Moonfall Curse must use the signing certificate of the published app")
         expected_signer = pinned
-    if args.run and not args.unsigned_candidate:
+    if (args.run or args.check) and not args.unsigned_candidate:
         if not signed:
             parser.error("set all Android signing variables or pass --unsigned-candidate")
         if args.title == "mm3d" and not environ.get("TRIAEVUM_RELEASE_SIGNING_KEY"):
@@ -161,6 +204,9 @@ def main(argv=None) -> int:
             parser.error("set TRIAEVUM_ANDROID_SIGNER_SHA256 to the permanent certificate SHA-256")
         if shutil.which(args.apksigner) is None:
             parser.error("supply --apksigner from Android SDK Build Tools")
+    if args.check:
+        print("Required files and commands found. Contents, tool versions and signatures remain unverified.")
+        return 0
     if args.unsigned_candidate:
         for name in SIGNING_VARIABLES:
             environ.pop(name, None)
