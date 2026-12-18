@@ -149,21 +149,25 @@ class VisualDrawWorkers final {
 
   private:
     void Consume(size_t lane) {
-        constexpr size_t chunk = 16;
-        size_t draws = 0;
-        try {
-            for (;;) {
-                const auto begin = mNext.fetch_add(chunk, std::memory_order_relaxed);
-                if (begin >= mSize) break;
-                const auto end = std::min(begin + chunk, mSize);
-                mInvoke(mContext, lane, begin, end);
-                draws += end - begin;
-            }
-        } catch (...) {
-            mNext.store(mSize, std::memory_order_relaxed);
-            std::lock_guard lock(mMutex);
-            if (!mFailure) mFailure = std::current_exception();
+      // Reduce atomic claims on large scenes while retaining at least
+      // sixteen work units per lane. Small lists keep the previous granularity.
+      const size_t chunk = mSize >= 3072 ? 64 : mSize >= 1536 ? 32 : 16;
+      size_t draws = 0;
+      try {
+        for (;;) {
+          const auto begin = mNext.fetch_add(chunk, std::memory_order_relaxed);
+          if (begin >= mSize)
+            break;
+          const auto end = std::min(begin + chunk, mSize);
+          mInvoke(mContext, lane, begin, end);
+          draws += end - begin;
         }
+      } catch (...) {
+        mNext.store(mSize, std::memory_order_relaxed);
+        std::lock_guard lock(mMutex);
+        if (!mFailure)
+          mFailure = std::current_exception();
+      }
         mDraws[lane] += draws;
     }
     void Worker(size_t lane) {
@@ -192,10 +196,11 @@ class VisualDrawWorkers final {
     uint64_t mBatches = 0;
     std::array<uint64_t, Lanes> mDraws{};
     std::exception_ptr mFailure;
-    std::atomic<size_t> mNext{0};
     size_t mSize = 0;
     void* mContext = nullptr;
     void (*mInvoke)(void*, size_t, size_t, size_t) = nullptr;
+    // Do not invalidate the immutable invocation context with each claim.
+    alignas(64) std::atomic<size_t> mNext{0};
 };
 
 } // namespace Oot3dNativeGame

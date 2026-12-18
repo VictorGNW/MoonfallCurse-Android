@@ -3,6 +3,8 @@
 #include "fast/extension/pica_pipeline_manifest.h"
 #include "fast/renderer/cache_file.h"
 #include <algorithm>
+#include <bit>
+#include <optional>
 
 namespace Fast::Extension {
 
@@ -98,6 +100,51 @@ class PicaPipelineHistory {
     std::filesystem::path mPath;
     std::vector<Entry> mPrior;
     std::vector<Sample> mSlow;
+};
+
+// A loading screen can have different attachments and vertex artifacts from
+// the scene that recorded a recipe. Retry transient mismatches in later rounds.
+// Bit order preserves cost priority without allocating on the render thread.
+class PicaReplaySchedule {
+  public:
+    static_assert(PicaPipelineHistory::Capacity < 32);
+    void Reset(size_t count) {
+        *this = {};
+        mPending = (1U << std::min(count, PicaPipelineHistory::Capacity)) - 1U;
+    }
+
+    bool Due(uint64_t frame) const {
+        return mPending || (mDeferred && frame >= mResume);
+    }
+
+    std::optional<size_t> Take(uint64_t frame) {
+        if (!Due(frame))
+            return {};
+        if (!mPending) {
+            mPending = mDeferred;
+            mDeferred = 0;
+            ++mRound;
+        }
+        const size_t index = std::countr_zero(mPending);
+        mPending &= mPending - 1;
+        return index;
+    }
+
+    void Defer(size_t index, uint64_t frame) {
+        if (mRound >= 3) {
+            ++Expired;
+            return;
+        }
+        ++Deferred;
+        mDeferred |= 1U << index;
+        mResume = frame + (30ULL << (2 * mRound));
+    }
+
+    size_t Deferred = 0, Expired = 0;
+
+  private:
+    uint32_t mPending = 0, mDeferred = 0, mRound = 0;
+    uint64_t mResume = 0;
 };
 
 // Non-overlapping intervals on the render thread. Count a threshold once

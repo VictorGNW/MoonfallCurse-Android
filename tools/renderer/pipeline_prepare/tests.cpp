@@ -272,6 +272,25 @@ int main() {
               waits.FramesOver1000 == 1 && waits.FramesOver100 == 2 && waits.Freezes == 0 &&
               waits.Hitches == 3 && waits.SlowDraws == 3 && waits.MaximumCompleteMilliseconds == 900 &&
               waits.ShaderWaitMs == 110 && waits.PipelineWaitMs == 996);
+        Extension::PicaReplaySchedule schedule;
+        schedule.Reset(3);
+        Check(schedule.Take(0) == 0);
+        schedule.Defer(0, 0);
+        Check(schedule.Take(1) == 1 && schedule.Take(2) == 2);
+        schedule.Defer(2, 2);
+        Check(!schedule.Due(31) && !schedule.Take(31));
+        Check(schedule.Take(32) == 0 && schedule.Take(33) == 2);
+        schedule.Defer(2, 33);
+        Check(!schedule.Take(152) && schedule.Take(153) == 2);
+        schedule.Defer(2, 153);
+        Check(!schedule.Take(632) && schedule.Take(633) == 2);
+        schedule.Defer(2, 633);
+        Check(!schedule.Due(5000) && schedule.Deferred == 4 && schedule.Expired == 1);
+        schedule.Reset(0);
+        Check(!schedule.Take(0) && !schedule.Expired && !schedule.Deferred);
+        schedule.Reset(999);
+        for (size_t i = 0; i < Extension::PicaPipelineHistory::Capacity; ++i) Check(schedule.Take(i) == i);
+        Check(!schedule.Take(100));
         Extension::PicaPipelineHistory history;
         const auto historyPath = path.string() + ".slow.json";
         history.Open(historyPath);

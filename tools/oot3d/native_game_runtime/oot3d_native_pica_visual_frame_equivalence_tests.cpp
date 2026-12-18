@@ -100,6 +100,17 @@ void CheckVisualWorkers() {
         });
     } catch (const std::runtime_error&) { caught = true; }
     Require(caught, "worker failure was lost");
+    for (size_t size : {127U, 128U, 1535U, 1536U, 1537U, 3071U, 3072U, 3097U}) {
+      std::vector<std::atomic<unsigned>> visits(size);
+      VisualDrawWorkers::For(
+          &pool, size, [&](size_t, size_t first, size_t last) {
+            Require(first < last && last <= size, "invalid worker range");
+            for (size_t i = first; i < last; ++i)
+              ++visits[i];
+          });
+      for (const auto &count : visits)
+        Require(count == 1, "missing or duplicate draw");
+    }
     Oot3dPicaVisualFrameAccumulator accumulator;
     std::vector<uint64_t> expected;
     for (unsigned i = 0; i < 257; ++i) {

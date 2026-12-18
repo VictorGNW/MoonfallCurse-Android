@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <exception>
+#include <system_error>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -15,7 +16,16 @@ namespace Fast::Renderer3ds {
 
 PicaPreparationQueue::PicaPreparationQueue(unsigned threads) {
     mThreads.reserve(threads);
-    for (unsigned index = 0; index < threads; ++index) mThreads.emplace_back([this] { Worker(); });
+    // Unwinding a partially populated vector of joinable threads terminates
+    // the process. Retain the workers that did start, even under task limits.
+    for (unsigned index = 0; index < threads; ++index) {
+        try {
+            mThreads.emplace_back([this] { Worker(); });
+        } catch (const std::system_error&) {
+            std::fprintf(stderr, "TRIAEVUM_PREPARATION_LIMIT requested=%u started=%u\n", threads, index);
+            break;
+        }
+    }
 }
 
 PicaPreparationQueue::~PicaPreparationQueue() {

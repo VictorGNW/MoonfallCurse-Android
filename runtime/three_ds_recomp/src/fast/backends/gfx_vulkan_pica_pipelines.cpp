@@ -494,6 +494,9 @@ Renderer3ds::PicaDevicePipelineRecord& GfxRenderingAPIVulkan::GetOrCreateNativeP
 
 void GfxRenderingAPIVulkan::PumpNativePicaHistory(const GfxNativePicaDrawView& draw) {
     auto& replay = mPipelineReplay;
+    // Leave the opportunity for the first ordinary draw of this frame.
+    if (mNativePicaDrawGeometryGuideAtReset || mNativePicaPrepassVariant)
+        return;
     replay.Pump = false; // At most one speculative request per frame, one in flight.
     if (mFrameReproducibleProgramSelection || !mPreparationQueue ||
         !mNriPicaPipelineBridge.OwnedDrawsEnabled()) return;
@@ -514,26 +517,33 @@ void GfxRenderingAPIVulkan::PumpNativePicaHistory(const GfxNativePicaDrawView& d
         if (replay.Pending) return;
     }
     const auto prior = replay.History.Prior();
-    if (replay.Next == prior.size() || mPreparationQueue->Pending() >= mPreparationQueue->Threads()) return;
+    if (!replay.Schedule.Due(mFrameCounter) || mPreparationQueue->Pending() >= mPreparationQueue->Threads())
+        return;
     if (replay.Lookup && !replay.Lookup->Done()) return;
-    // A failed lookup needs no frame of its own. Only successful
-    // candidates can consume the single speculative request.
-    while (replay.Next < prior.size() && replay.Resident[replay.Next].Fragment.empty() &&
-           (!replay.Cached || !replay.Cached->Words[replay.Next])) ++replay.Next;
-    if (replay.Next == prior.size()) return;
-    const auto index = replay.Next++;
+    // A missing cached fragment cannot become available during this session's
+    // lookup. Skip it without spending a speculative request.
+    auto candidate = replay.Schedule.Take(mFrameCounter);
+    while (candidate && replay.Resident[*candidate].Fragment.empty() &&
+           (!replay.Cached || !replay.Cached->Words[*candidate])) {
+        ++replay.Missing;
+        candidate = replay.Schedule.Take(mFrameCounter);
+    }
+    if (!candidate)
+        return;
+    const auto index = *candidate;
     const auto& entry = prior[index];
     auto modules = replay.Resident[index];
-    if (modules.Fragment.empty() && replay.Cached && replay.Cached->Words[index])
+    if (modules.Fragment.empty())
         modules.Fragment = *replay.Cached->Words[index];
-    if (modules.Fragment.empty() || entry.DescriptorSchemaVersion != draw.CanonicalDescriptorSchemaVersion ||
+    if (entry.DescriptorSchemaVersion != draw.CanonicalDescriptorSchemaVersion ||
         entry.AttachmentRequirementsKey != ActivePicaAttachmentRequirements().Key() ||
-        entry.SampleCount != static_cast<uint8_t>(mNativePicaSampleCount) ||
-        mNativePicaDrawGeometryGuideAtReset || mNativePicaPrepassVariant) return;
+        entry.SampleCount != static_cast<uint8_t>(mNativePicaSampleCount))
+        return replay.Schedule.Defer(index, mFrameCounter);
     const auto features = Extension::ResolvePicaShaderProfileFeatures(
         mFrameGraphicsSettings.Effects, mTemporalMotionEnabled, Extension::PicaExtensionPassEnabled(
             mPicaExtensionGraph, Extension::PicaExtensionPass::DirectionalShadowLighting));
-    if (!entry.MatchesPrewarmProfile(features, mNativeFidelityProfile)) return;
+    if (!entry.MatchesPrewarmProfile(features, mNativeFidelityProfile))
+        return replay.Schedule.Defer(index, mFrameCounter);
     const auto& v = entry.VertexSource;
     for (const auto& artifact : draw.VertexArtifacts) {
         if (artifact.Source == Renderer3ds::PicaShaderSourceIdentity{v.Id, v.SecondaryHash, v.Size} &&
@@ -542,11 +552,13 @@ void GfxRenderingAPIVulkan::PumpNativePicaHistory(const GfxNativePicaDrawView& d
             break;
         }
     }
-    if (modules.Vertex.empty()) return;
+    if (modules.Vertex.empty())
+        return replay.Schedule.Defer(index, mFrameCounter);
     Extension::PicaPipelinePreparationItem item;
     try {
         item = Extension::BuildPicaPipelinePreparationItem(entry, mDepthFormat, modules.Vertex, modules.Fragment);
     } catch (const std::exception&) {
+        ++replay.Invalid;
         return; // Stale vertex layout. Never invalidate the live draw.
     }
     // Separate owner: only the bridge's complete state + module key can match

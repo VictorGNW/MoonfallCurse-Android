@@ -784,10 +784,18 @@ void GfxRenderingAPIVulkan::StartFrame() {
     }
     // A mobile process can exit without shutdown. Publish slow recipes on a worker.
     auto& replay = mPipelineReplay;
-    if (replay.Dirty && mPreparationQueue && mFrameCounter >= replay.NextSave &&
+    // Done() is the acquire boundary for the worker-owned result. A failed
+    // checkpoint must not clear subsequent observations or spin on disk.
+    if (replay.Checkpoint && replay.Checkpoint->Done() && !*replay.CheckpointSaved) {
+        replay.Checkpoint.reset();
+        replay.Dirty = true;
+    }
+    if (replay.Dirty && mPreparationQueue && mPreparationQueue->Threads() && mFrameCounter >= replay.NextSave &&
         (!replay.Checkpoint || replay.Checkpoint->Done()) && mPreparationQueue->Pending() == 0) {
-        replay.Checkpoint = mPreparationQueue->Submit([history = replay.History] {
+        replay.CheckpointSaved = std::make_shared<bool>(false);
+        replay.Checkpoint = mPreparationQueue->Submit([history = replay.History, result = replay.CheckpointSaved] {
             const bool saved = history.Save();
+            *result = saved;
             std::fprintf(stderr, "TRIAEVUM_PIPELINE_CHECKPOINT observed=%zu saved=%d\n",
                          history.Observed(), int(saved));
         });
@@ -795,8 +803,7 @@ void GfxRenderingAPIVulkan::StartFrame() {
         replay.NextSave = mFrameCounter + 240;
     }
     PrewarmNativePicaPipelines();
-    mPipelineReplay.Pump = mPipelineReplay.Pending ||
-        mPipelineReplay.Next < mPipelineReplay.History.Prior().size();
+    mPipelineReplay.Pump = mPipelineReplay.Pending || replay.Schedule.Due(mFrameCounter);
     markStart(2);
 
     CheckVk(vkWaitForFences(mDevice, 1, &mInFlightFences[mCurrentFrame], VK_TRUE,
