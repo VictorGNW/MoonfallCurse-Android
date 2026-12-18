@@ -30,6 +30,8 @@ O APK de teste dessa revisão foi instalado no Edge 60. A [primeira medição em
 
 Na integração de 17/12/2026, o renderizador volta a tentar pipelines adiados por incompatibilidade temporária e libera gradualmente imagens ociosas sob pressão de memória. A captura e a interpolação compartilham até duas threads auxiliares. A seleção depende dos núcleos disponíveis. O jogo mantém a ordem dos desenhos e recorre ao caminho PICA geral quando necessário.
 
+Em 18/12/2026, o [Forge](docs/optimization/PIPELINE_CACHE.md) passou a resolver as 72 entradas fixas modernas pelo catálogo embutido, incluindo SGSR com e sem FXAA. O renderizador prioriza os shaders do quadro atual, agrupa envios de mipmaps quando há espaço e reduz trabalho opcional sob pressão térmica severa. A criação de pipelines pelo driver ainda pode causar pausas.
+
 O [guia de validação](docs/renderer/MOBILE_VALIDATION.md) mostra como comparar duas sessões. Ainda faltam dados físicos desta integração em Mali, Adreno e Xclipse. O caminho de compatibilidade Vulkan 1.1 permanece experimental.
 
 ## Diagnóstico e contribuição

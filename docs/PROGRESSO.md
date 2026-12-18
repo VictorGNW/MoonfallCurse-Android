@@ -1,12 +1,20 @@
 # Moonfall Curse Android · progresso do renderizador
 
-**13 de dezembro de 2026 · Branch `feature/hnr-sgsr-bcn-edge60` · Código testado [b6901a47](https://github.com/VictorGNW/MoonfallCurse-Android/commit/b6901a47af680636ddc514aeedca09de82e3633c)**
+**18 de dezembro de 2026 · Branch `MM3D-Android` · [Código atualizado](https://github.com/VictorGNW/MoonfallCurse-Android/commit/f3e140ad33012eb13f883c4954f36e925890405f)**
 
-## O que mudou para quem joga?
+## O que mudou desde o último teste no celular
+
+- O Forge encontrou todas as 72 entradas modernas no pacote embutido. O teste anterior encontrou 65 de 70 e precisou de quatro compilações e uma leitura de cache. O catálogo de compatibilidade contém mais 35 entradas.
+- A fila atende primeiro os pedidos do quadro atual. O histórico pode recuperar módulos de vértice e fragmento na mesma busca. O upload Vulkan pode enviar vários níveis da textura de uma vez.
+- Quando o Android sinaliza aquecimento severo, o renderizador suspende novas antecipações opcionais e o limitador adapta a espera ativa. Os avisos de pouca memória permitem liberar recursos ociosos depois da conclusão do trabalho da GPU.
+
+O [guia de validação](renderer/MOBILE_VALIDATION.md) separa os testes sintéticos da medição no celular. **Os números de desempenho abaixo pertencem ao APK de 13/12, revisão [b6901a47](https://github.com/VictorGNW/MoonfallCurse-Android/commit/b6901a47af680636ddc514aeedca09de82e3633c).**
+
+## O que mostrou o teste de 13/12 no Edge 60?
 
 O jogo já usa o renderizador nativo para boa parte da cena. No Motorola Edge 60 com Mali-G615 MC2, **82,1% dos comandos de desenho registrados pela ponte gráfica usaram materiais diretos**. Isso inclui materiais com iluminação, transparência e combinações de cores mais complexas. A porcentagem descreve a cobertura do código. O custo de desenhar uma cena depende também do tamanho e da complexidade de cada objeto.
 
-**Ainda podem ocorrer travamentos perceptíveis.** Na partida mais recente, o tempo típico da GPU ficou em 21,78 ms por quadro. Em um momento específico, a criação de um pipeline gráfico levou 1,12 segundo. Para quem joga, essa espera pode parecer um congelamento mesmo quando os quadros vizinhos estão fluidos.
+**Ainda podem ocorrer travamentos perceptíveis.** Na partida de 13/12, o tempo típico da GPU ficou em 21,78 ms por quadro. Em um momento específico, a criação de um pipeline gráfico levou 1,12 segundo. Para quem joga, essa espera pode parecer um congelamento mesmo quando os quadros vizinhos estão fluidos.
 
 | Dúvida | Resposta curta |
 |---|---|

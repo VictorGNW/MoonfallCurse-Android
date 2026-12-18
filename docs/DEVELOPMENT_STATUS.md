@@ -1,11 +1,15 @@
 # Estado do Moonfall Curse Android
 
-Atualização de 17/12/2026. O pacote `org.triaevum.moonfallcurse` usa a variante `mc`, ARM64, API mínima 29 e versão de fonte `0.5.0-alpha.2`. Para identificar um APK, confira o SHA em `BUILD_INFO.txt` e seu certificado.
+Atualização de 18/12/2026. O pacote `org.triaevum.moonfallcurse` usa a variante `mc`, ARM64, API mínima 29 e versão de fonte `0.5.0-alpha.2`. Para identificar um APK, confira o SHA em `BUILD_INFO.txt` e seu certificado.
+
+O [código de 18/12](https://github.com/VictorGNW/MoonfallCurse-Android/commit/f3e140ad33012eb13f883c4954f36e925890405f) passou pela [verificação incremental com NDK r29](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50298168879). A [última verificação de pré-requisitos do APK](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50207120096) apontou a ausência do pacote privado do publisher e das configurações de assinatura Android e Forge. Ainda não há APK desta revisão validado no dispositivo.
 
 ## Integração atual
 
 | Componente | Evidência | Verificação pendente |
 |---|---|---|
+| Preparação de shaders | O [catálogo](optimization/PIPELINE_CACHE.md) cobre 72 entradas modernas e 35 de compatibilidade. Os pedidos do quadro atual têm prioridade sobre a antecipação. | Conferir a recorrência das mesmas esperas em sessões de duração semelhante. |
+| Energia e memória | O [limitador](optimization/ANDROID_FRAME_PACING.md) pode reduzir a espera ativa sob pressão térmica severa. Os avisos de memória baixa alimentam a [limpeza de recursos ociosos](optimization/MOBILE_UMA.md). | Medir a resposta térmica, os intervalos de apresentação, a memória e a energia em hardware. |
 | Renderizador | O [PR #13](https://github.com/VictorGNW/MoonfallCurse-Android/pull/13) integrou os materiais diretos, a geometria nativa, UMA, SGSR e as otimizações de cópia. | As [medições de dezembro](PROGRESSO.md) são anteriores a esta revisão. Comparar a imagem e os tempos na mesma cena. |
 | Pipelines | O histórico mantém até 24 receitas. Reavalia perfis temporariamente incompatíveis após 30, 120 e 480 quadros, mantendo um pedido especulativo por vez. O checkpoint falho volta à fila após o intervalo de gravação. | Medir se a espera de 1,12 s se repete com cache aquecido. O primeiro uso de uma combinação inédita ainda pode bloquear. |
 | Cópias | A cobertura considera a união das regiões antes de excluir bytes da CPU da chave. Até 32 regiões usam uma varredura por faixas. Imagens livres sob pressão seguem a política existente de 30 quadros. | Verificar efeitos com áreas parcialmente atualizadas e o pico de memória em sessões longas. |

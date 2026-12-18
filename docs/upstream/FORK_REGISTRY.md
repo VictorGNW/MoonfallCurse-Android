@@ -1,6 +1,8 @@
 # Acompanhamento de upstream e forks
 
-Referências consultadas em 22/11/2026; são candidatos a revisão, não código aprovado para importação.
+Em 18/12/2026, a consulta ao upstream TriAevum retornou [672d13f1](https://github.com/coccofresco/TriAevum/commit/672d13f15cb336bc7651c861d23cf45924a9f936). A revisão Android partiu de [7f0124d2](https://github.com/VictorGNW/MoonfallCurse-Android/commit/7f0124d257eefb891cb04c2c0ff7faeabe1806d0). As mudanças de preparação, memória, transferências Vulkan e ritmo de apresentação foram locais. Nenhum commit externo foi importado nesta rodada.
+
+As demais referências da tabela registram a consulta de 22/11/2026 e precisam de nova comparação antes de qualquer importação.
 
 | Projeto | Por que acompanhar |
 |---|---|

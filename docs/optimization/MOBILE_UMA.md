@@ -17,6 +17,14 @@ A geometria persistente com identidade, versão e assinatura de layout iguais po
 
 O carregamento do cache de pipelines valida a identidade e o checksum em blocos de 256 KiB, sem preencher previamente todo o destino com zeros. Para caches NRI importados de pelo menos 64 MiB em UMA, a persistência periódica exige 16 novos pipelines e 60 segundos. O fechamento normal mantém a gravação final. Uma interrupção abrupta pode perder compilações recentes.
 
+## Transferências e pressão de memória em 18/12/2026
+
+O caminho Vulkan direto agrupa os níveis completos de novas texturas RGBA8 e R32 em uma cópia com várias regiões se houver espaço na reserva atual. Sem espaço, mantém o envio por nível. Uma atualização de linhas preserva as linhas anteriores. O NRI mantém seu próprio controle de estados. O contador `batched_mips` soma níveis agrupados.
+
+As barreiras de leitura incluem computação somente se a família da fila gráfica oferecer essa capacidade. A criação do dispositivo registra os limites de dimensão e despacho, além dos recursos de armazenamento e transferência de R32_UINT. A cópia bruta consulta esses dados sem enumerar famílias de fila a cada operação. Orçamento e pressão de memória continuam dinâmicos.
+
+O monitor Android publica um aviso de memória baixa que a próxima varredura consome após a espera da fence. Isso permite reduzir recursos ociosos mesmo sem `VK_EXT_memory_budget`. Ocultar a janela, por si só, não dispara a liberação. O relatório conta os avisos consumidos em `android_memory_trims`. Um aviso não informa quantos bytes foram liberados.
+
 ## Como verificar
 
 - Na raiz, execute `VULKAN_INCLUDE=/caminho/para/Vulkan-Headers/include scripts/hnr/check-uma.sh` com GCC e C++20. Para Android, configure `ANDROID_NDK_HOME` e execute `scripts/hnr/check-uma.sh --android` com um único aparelho conectado. Os testes usam dados sintéticos.

@@ -31,16 +31,24 @@ Se o contrato mudar, conferir a compilação do APK. O Android pode mapear bibli
 
 - O Forge libera o conteúdo de entrada depois que o driver cria o cache. As capturas periódica e final verificam o limite antes de alocar a cópia. Uma falha temporária da captura periódica permite mais uma tentativa no intervalo seguinte.
 - O compilador AOT verifica o pacote temporário antes de substituir o anterior. Pacote, manifesto e relatório de preparação são publicados individualmente de forma atômica. Não há transação conjunta dos três arquivos.
-- Os testes com Shaderc real resolveram os 69 módulos fixos pelo catálogo embutido. O teste com fontes sintéticas recompilou zero módulos na segunda execução e um após corromper uma entrada. Uma compilação inválida preservou o pacote e o manifesto anteriores. Variantes de macro distintas mantiveram bytecode separado.
+- Os testes com Shaderc real resolveram as 72 entradas modernas da revisão de 18/12 pelo catálogo embutido. O teste com fontes sintéticas recompilou zero módulos na segunda execução e um após corromper uma entrada. Uma compilação inválida preservou o pacote e o manifesto anteriores. Variantes de macro distintas mantiveram bytecode separado.
 - As verificações locais cobrem arquivos, contratos, concorrência, compilação e análise de logs. Não medem stutter em hardware Android. O limite histórico de 128 MiB visto em um log antigo já era de 512 MiB na base desta alteração.
+
+### Catálogo fixo e preparação no Forge em 18/12
+
+Na base anterior, a preparação com diretório vazio encontrou 65 das 70 entradas modernas no catálogo. Quatro compilações atenderam às cinco consultas restantes porque uma delas reutilizou o cache. O pacote atualizado inclui as variantes SGSR com e sem FXAA. São 72 entradas modernas e 35 de compatibilidade, com 106 chaves distintas. A validação de SPIR-V cobriu os alvos Vulkan 1.2 e 1.1. A preparação das 72 entradas modernas terminou com zero compilações, leituras de módulos em disco ou gravações. Shaders dependentes da cena e pipelines de driver têm cobertura própria.
+
+O compilador libera os dados temporários após a serialização de cada item. O preparador de pipelines referencia as receitas no mapa original e libera o mapa antes de capturar o cache do driver. Se o sistema recusar novas threads, o Forge usa as disponíveis ou passa à execução sequencial. A indisponibilidade da thread de gravação periódica preserva a tentativa final de gravação no encerramento normal.
+
+A [verificação do catálogo](../../.github/workflows/forge-shaders.yml) configura o projeto CMake de `tools/renderer/pass_shader_prepare` com `TRIAEVUM_VERIFY_PASS_CATALOGUE=ON`. O teste `embedded_pass_catalogue` compila as fontes e confere a resolução de cada entrada. Para atualizar apenas as chaves alteradas, execute `build_pass_artifacts --refresh <arquivo.spvpack>` com o catálogo anterior embutido. A geração completa continua disponível sem `--refresh`. Recompile e rode `ctest` após atualizar o pacote.
 
 ## Esperas longas no modo Complete
 
 Quando o programa especializado ainda está pendente e não existe uma alternativa pronta, a thread de renderização precisa concluir o trabalho. A fila por si só não elimina essa espera. A implementação experimental preserva o draw e a ordem de submissão.
 
 - O cache SPIR-V do caminho PICA mantém até 32 entradas recentes em RAM, com orçamento de 4 MiB para fontes e palavras SPIR-V. Compara estágio e fonte completa. A reconfiguração descarta essas entradas. A gravação em disco continua imediata. O campo `memory_hits` em `TRIAEVUM_SHADER_REUSE` conta os acessos em RAM.
-- Em títulos preparados com NRI ativo e modo `Complete`, o renderizador registra até oito combinações distintas com maior espera de pipeline a partir de 16 ms. O encerramento normal publica o manifesto local `*.slow-v1.json` por título. Receitas anteriores preenchem as vagas restantes. Sem novas observações o arquivo permanece intacto.
-- Na abertura, o renderizador ignora arquivos inválidos ou maiores que 256 KiB. Resolve os fragmentos embutidos e módulos disponíveis no pacote AOT. O histórico contém descrições, sem bytecode ou objetos do driver. Um shader disponível apenas no cache de compilação em disco ainda depende da resolução normal.
+- Em títulos preparados com NRI ativo e modo `Complete`, o renderizador registra até 24 combinações distintas com maior espera de pipeline a partir de 16 ms. O encerramento normal publica o manifesto local `*.slow-v1.json` por título. Receitas anteriores preenchem as vagas restantes. Sem novas observações o arquivo permanece intacto.
+- Na abertura, o renderizador ignora arquivos inválidos ou maiores que 256 KiB. Resolve os fragmentos embutidos e módulos disponíveis no pacote AOT. O histórico contém descrições, sem bytecode ou objetos do driver. Quando faltam fragmentos, uma busca em segundo plano também procura vértices ausentes. Ela lê até 2.048 arquivos ou 8 MiB, valida o conteúdo e compartilha módulos iguais. Se todos os fragmentos já estiverem disponíveis, não há busca exclusiva por vértices. Pares já residentes podem avançar enquanto a busca continua.
 - A cada frame com draws, tenta uma receita, com no máximo uma criação especulativa pendente e somente se houver capacidade na fila. Confere esquema, perfil, amostras, anexos e módulos. Usa o mesmo conversor de estado do Forge. O pedido real só compartilha um objeto com a mesma identidade NRI, incluindo SPIR-V e estado de rasterização. O pool mantém seu limite normal de objetos ociosos.
 - O histórico fica fora dos modos Hybrid, Uber, síncrono, AOT estrito e prewarm explícito. A seleção reproduzível não coleta nem solicita receitas. Para comparar sem antecipação, use `TRIAEVUM_PIPELINE_HISTORY=0`. O primeiro uso, uma mudança de perfil ou um driver ocupado ainda podem causar esperas.
 
@@ -59,5 +67,9 @@ O relatório de duas sessões inclui os campos abaixo. A duração cobre a concl
 | `max_frame_wait_ms` e `worst_frame` | Maior soma e frame correspondente. Confrontar com o tempo total de frame, que também inclui outras tarefas. |
 | `loaded`, `requested`, `ready`, `failed`, `observed`, `save_failed` | Receitas lidas, pedidos de antecipação, objetos prontos, falhas, receitas lentas retidas na sessão e erro de publicação. Um objeto pronto pode nunca ser usado. |
 | `TRIAEVUM_HYBRID_PREPARATION` | Comparar conclusões bloqueantes e a aquisição de programas alternativos, registrada separadamente em `uber_acquire_ms`. |
+
+O [comparador](../../tools/android/shader_cache_report.py) mostra `wait_delta_second_minus_first` somente para métricas presentes nas duas sessões. Uma diferença negativa indica redução na segunda. Compare percursos de duração semelhante. `repeated_stall_fragment_samples` conta chaves distintas de fragmentos que aparecem nas amostras de espera de ambas as sessões. Uma mesma chave pode participar de vários pipelines.
+
+Use `flush_events` para separar gravações, falhas e adiamentos por memória. `flush_summary` contém os totais de encerramento e pode contar os mesmos eventos. Evite somá-los. `worker_unavailable` indica que a gravação periódica ficou indisponível. Em um log interrompido, `incomplete_pipeline_receipt` indica um registro inválido ou truncado.
 
 Se o congelamento durar 1–2 s com pouca espera registrada, investigar criação síncrona fora dessa etapa, uploads, fences, apresentação e I/O. O teste de host cobre equivalência de descritores, limites, recuperação de arquivo, identidade de módulos, concorrência e contagem por frame. Não há medição de ganho em GPU Android nesta rodada.

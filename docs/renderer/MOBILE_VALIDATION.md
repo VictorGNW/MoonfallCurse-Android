@@ -2,7 +2,7 @@
 
 ## Escolha da revisão
 
-A principal `MM3D-Android` reúne as otimizações gerais do renderizador Android. A referência física anterior às mudanças de 17/12 é [b6901a47](https://github.com/VictorGNW/MoonfallCurse-Android/commit/b6901a47af680636ddc514aeedca09de82e3633c). A atualização documental posterior preserva o código desse APK. O número de versão Android pode se repetir entre builds. Registre também o SHA do código.
+A principal `MM3D-Android` reúne as otimizações gerais do renderizador Android. A referência física anterior às mudanças de 17 e 18/12 é [b6901a47](https://github.com/VictorGNW/MoonfallCurse-Android/commit/b6901a47af680636ddc514aeedca09de82e3633c). O número de versão Android pode se repetir entre builds. Registre também o SHA do código.
 
 | Área | Alteração | Limite |
 |---|---|---|
@@ -61,9 +61,21 @@ python3 tools/android/shader_cache_report.py primeira.log segunda.log
 ```
 
 - Observe o pior `sampled_stalls` e os campos `shader_ms` e `pipeline_ms`. São amostras de espera bloqueante na CPU. Os tempos da GPU e os intervalos de submissão têm medições próprias.
-- Confira `prior`, `missing`, `local` e as tentativas de checkpoint. Um fragmento recuperado ainda pode exigir criação de pipeline. `deferred` conta adiamentos, `expired` conta receitas que esgotaram as tentativas. Um relatório parcial pode não ter os totais de encerramento.
+- Confira `prior`, `missing`, `local`, `local_vertices` e as tentativas de checkpoint. Um fragmento recuperado ainda pode exigir criação de pipeline. `deferred` conta adiamentos, `expired` conta receitas que esgotaram as tentativas. Um relatório parcial pode não ter os totais de encerramento.
 - Para BCn, a disponibilidade do conversor é distinta do primeiro registro de um envio. A ausência do evento não comprova falha da GPU.
 - Compare imagem, sombras, transparências, HUD, suspensão e retomada. Evite alterar configurações no meio da comparação. Preserve os logs brutos localmente.
+
+## Validação de 18/12/2026
+
+| Verificação | Resultado e escopo |
+|---|---|
+| [Compilação ARM64](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50249333072) | O NDK r29 compilou a revisão `e7870e99` e ligou o renderizador PICA/Vulkan/NRI. O teste do monitor conferiu as assinaturas Java e JNI. Essa compilação antecede as mudanças posteriores de Forge, ritmo e filas Vulkan. |
+| [Verificação ARM64 incremental](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50298168879) | Em `da76af48`, o NDK r29 compilou o preparador de pipelines, o compilador AOT e o teste de mipmaps. Também verificou a sintaxe do limitador e da gravação periódica do cache. Essa etapa não instala o app. |
+| [Catálogo do Forge](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50251107791) | As 72 entradas modernas e 35 de compatibilidade passaram na verificação. Em teste separado, um pacote sintético com 139 módulos manteve conteúdo idêntico com cache frio, cache aquecido e criação de threads bloqueada. |
+| Transferência de mipmaps | Oito testes Vulkan em llvmpipe conferiram os bytes de RGBA8 e R32_UINT em 1×1, 63×17, 1×32 e 256×128. Nas imagens com mais de uma linha, o teste substituiu uma linha e verificou o restante. Máscaras sintéticas cobrem filas gráficas com e sem computação. |
+| [Ritmo de apresentação](../optimization/ANDROID_FRAME_PACING.md) | A troca de limite reinicia as janelas. O teste isolado no host cobriu atraso e recuperação. Ainda é preciso medir latência, energia e estabilidade sob carga no Android. |
+
+Ao testar no celular, confira o [histórico de pipelines](../optimization/PIPELINE_CACHE.md) e a [memória compartilhada](../optimization/MOBILE_UMA.md). Compare o maior bloqueio por quadro e a recorrência das pausas. Registre também quais filtros estavam ativos e se houve limitação térmica. Um pico de RSS descreve o processo inteiro, inclusive alocações anteriores à janela.
 
 ## Evidência disponível em 13/12/2026
 
