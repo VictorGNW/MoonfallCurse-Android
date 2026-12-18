@@ -13,7 +13,7 @@ A principal, desde a integração de `594413b`, usa até duas threads auxiliares
 - No fechamento do quadro, cada lote calcula as identidades dos desenhos em posições independentes. Um quadro único pode assumir o vetor de comandos inteiro quando sua capacidade não excede o dobro do tamanho necessário.
 - No renderizador, os lotes analisam mudanças entre desenhos correspondentes e interpolam vértices, uniformes, luzes e estado visual. Os contadores e o cache de luzes são locais a cada participante. A redução usa os mesmos percentis e critérios de continuidade.
 - A simulação, a correspondência de desenhos, o cálculo de movimento compartilhado de esqueletos, as transferências e a submissão Vulkan mantêm a ordem existente. Uma lista rejeitada durante a validação libera os IDs que acabou de reservar.
-- O limiar inicial é 128 desenhos. Cada participante reivindica 16 por vez. A thread que pediu o trabalho também processa lotes. A aplicação não fixa afinidade nem força frequências.
+- O limiar inicial é 128 desenhos. Cada participante reivindica 16 desenhos por vez, 32 em listas com pelo menos 1.536 e 64 a partir de 3.072. A thread que pediu o trabalho também processa lotes. A aplicação não fixa afinidade nem força frequências.
 
 ## Seleção de threads
 

@@ -1,6 +1,10 @@
 # Vulkan 1.1 e renderização híbrida
 
-## Estado por revisão
+## Estado em 17/12/2026
+
+O backend Android avalia a menor versão entre loader e dispositivo. A rota de compatibilidade 1.1 usa uma amostra por pixel e preserva a seleção moderna em 1.2+. A verificação da política cobre Vulkan 1.0, 1.1 e 1.2 e os requisitos de apresentação. O teste de composição gera e valida SPIR-V para os dois alvos. O encoder ASTC permanece restrito a 1.2 com os recursos necessários. Esses testes não comprovam a inicialização em hardware.
+
+## Histórico por revisão
 
 | Revisão | Caminho disponível |
 |---|---|

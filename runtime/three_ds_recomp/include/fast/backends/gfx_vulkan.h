@@ -1634,10 +1634,12 @@ public:
         };
         std::shared_ptr<CachedFragments> Cached;
         std::shared_ptr<Renderer3ds::PicaPreparationTask> Lookup, Checkpoint;
+        Extension::PicaReplaySchedule Schedule;
+        std::shared_ptr<bool> CheckpointSaved;
         bool Dirty = false;
         uint64_t NextSave = 0;
         Extension::NriPicaPipelineId Pending{};
-        size_t Next = 0, Requested = 0, Ready = 0, Failed = 0;
+        size_t Requested = 0, Ready = 0, Failed = 0, Missing = 0, Invalid = 0;
         bool Pump = false;
     } mPipelineReplay;
     std::set<uint64_t> mPicaPipelinePrewarmedProfiles;

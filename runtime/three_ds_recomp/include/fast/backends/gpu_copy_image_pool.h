@@ -15,6 +15,8 @@
 // Header-only and API-neutral so the policy (key equality, LRU reuse, bounds,
 // trimming) is unit-tested without a device.
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <list>
@@ -130,11 +132,11 @@ public:
     }
 
     // Releases entries idle for longer than MaxIdleFrames and enforces bounds.
-    std::vector<Evicted> Trim(uint64_t frame) {
+    std::vector<Evicted> Trim(uint64_t frame, uint64_t idleLimit = UINT64_MAX, size_t maxAgeEvictions = SIZE_MAX) {
+        const auto idle = std::min(idleLimit, mLimits.MaxIdleFrames);
         std::vector<Evicted> evicted;
-        for (auto it = mEntries.begin(); it != mEntries.end();) {
-            if (frame > it->ReleasedFrame &&
-                frame - it->ReleasedFrame > mLimits.MaxIdleFrames) {
+        for (auto it = mEntries.begin(); it != mEntries.end() && evicted.size() < maxAgeEvictions;) {
+            if (frame > it->ReleasedFrame && frame - it->ReleasedFrame > idle) {
                 evicted.push_back({it->Key, std::move(it->Value), it->Bytes});
                 mBytes -= it->Bytes;
                 it = mEntries.erase(it);
@@ -245,6 +247,41 @@ inline bool GpuCopyRectsCoverExactly(uint32_t width, uint32_t height,
     if (rects.size() == 1) {
         const auto& r = rects.front();
         return !r.X && !r.Y && r.Width >= width && r.Height >= height;
+    }
+    // A union can only change at a vertical edge of a rectangle. Sweep
+    // horizontal bands with intervals sorted once by X, without allocating
+    // a bitmap or walking every pixel. Clip before adding to avoid overflow.
+    if (rects.size() <= 32) {
+        struct Interval {
+            uint32_t Left, Right, Top, Bottom;
+        };
+        std::array<Interval, 32> intervals;
+        size_t n = 0;
+        for (const auto& r : rects) {
+            if (r.X >= width || r.Y >= height || !r.Width || !r.Height)
+                continue;
+            intervals[n++] = { r.X, r.X + std::min(r.Width, width - r.X), r.Y, r.Y + std::min(r.Height, height - r.Y) };
+        }
+        std::sort(intervals.begin(), intervals.begin() + n,
+                  [](const auto& a, const auto& b) { return a.Left < b.Left; });
+        for (uint32_t y = 0; y < height;) {
+            uint32_t end = 0, next = height;
+            for (size_t i = 0; i < n; ++i) {
+                const auto& band = intervals[i];
+                if (band.Top > y || band.Bottom <= y)
+                    continue;
+                if (band.Left > end)
+                    return false;
+                end = std::max(end, band.Right);
+                next = std::min(next, band.Bottom);
+                if (end == width)
+                    break;
+            }
+            if (end != width)
+                return false;
+            y = next;
+        }
+        return true;
     }
     std::vector<bool> covered(static_cast<size_t>(texels), false);
     uint64_t count = 0;

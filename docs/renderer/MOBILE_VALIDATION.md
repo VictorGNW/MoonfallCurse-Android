@@ -2,7 +2,7 @@
 
 ## Escolha da revisão
 
-A branch `feature/hnr-sgsr-bcn-edge60` reúne as otimizações gerais do renderizador Android. O código testado é [b6901a47](https://github.com/VictorGNW/MoonfallCurse-Android/commit/b6901a47af680636ddc514aeedca09de82e3633c). A atualização documental posterior preserva o código desse APK. O número de versão Android pode se repetir entre builds. Registre também o SHA do código.
+A principal `MM3D-Android` reúne as otimizações gerais do renderizador Android. A referência física anterior às mudanças de 17/12 é [b6901a47](https://github.com/VictorGNW/MoonfallCurse-Android/commit/b6901a47af680636ddc514aeedca09de82e3633c). A atualização documental posterior preserva o código desse APK. O número de versão Android pode se repetir entre builds. Registre também o SHA do código.
 
 | Área | Alteração | Limite |
 |---|---|---|
@@ -17,7 +17,7 @@ A branch `feature/hnr-sgsr-bcn-edge60` reúne as otimizações gerais do renderi
 Se o fork contém apenas a branch principal, execute estes comandos na raiz do clone do seu fork, com a árvore de trabalho limpa. Eles criam uma branch local de testes a partir da linha móvel.
 
 ```sh
-git fetch https://github.com/VictorGNW/MoonfallCurse-Android.git refs/heads/feature/hnr-sgsr-bcn-edge60
+git fetch https://github.com/VictorGNW/MoonfallCurse-Android.git refs/heads/MM3D-Android
 git switch -c testes-mobile FETCH_HEAD
 git rev-parse HEAD
 ```
@@ -49,6 +49,21 @@ python3 scripts/hnr/frame_report.py sessao.log
 ```
 
 Compare P50, P95 e P99 da GPU e confira as pausas de criação de pipelines. Os percentis apresentados são medianas de janelas de 240 quadros. Os passes têm amostragens distintas e seus tempos não devem ser somados. Confira também a imagem e a estabilidade térmica. Compartilhe o resumo após remover identificadores pessoais.
+
+## Comparação entre sessões
+
+Faça duas sessões manuais no mesmo trecho. Preserve o cache e os saves. Colete o primeiro log antes de reiniciar o aplicativo e o segundo após a repetição. Substitua os nomes de exemplo abaixo pelos arquivos que coletou.
+
+```sh
+python3 scripts/hnr/frame_report.py primeira.log
+python3 scripts/hnr/frame_report.py segunda.log
+python3 tools/android/shader_cache_report.py primeira.log segunda.log
+```
+
+- Observe o pior `sampled_stalls` e os campos `shader_ms` e `pipeline_ms`. São amostras de espera bloqueante na CPU. Os tempos da GPU e os intervalos de submissão têm medições próprias.
+- Confira `prior`, `missing`, `local` e as tentativas de checkpoint. Um fragmento recuperado ainda pode exigir criação de pipeline. `deferred` conta adiamentos, `expired` conta receitas que esgotaram as tentativas. Um relatório parcial pode não ter os totais de encerramento.
+- Para BCn, a disponibilidade do conversor é distinta do primeiro registro de um envio. A ausência do evento não comprova falha da GPU.
+- Compare imagem, sombras, transparências, HUD, suspensão e retomada. Evite alterar configurações no meio da comparação. Preserve os logs brutos localmente.
 
 ## Evidência disponível em 13/12/2026
 

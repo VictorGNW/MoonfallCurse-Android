@@ -131,6 +131,7 @@ void GfxRenderingAPIVulkan::OpenNativePicaHistory() {
     auto& replay = mPipelineReplay;
     path += ".slow-v1.json";
     replay.History.Open(std::move(path));
+    replay.Schedule.Reset(replay.History.Prior().size());
     // Pack lookup can read disk. Resolve it here, never from the draw pump.
     size_t i = 0;
     for (const auto& entry : replay.History.Prior()) {
@@ -448,24 +449,29 @@ void GfxRenderingAPIVulkan::FinishNativePicaAotShaders() {
             mNriPicaPipelineBridge.ForgetOwned(replay.Pending);
             replay.Pending = {};
         }
-        const bool saved = replay.History.Save();
+        // Shutdown drains workers. Reuse a successful checkpoint only if no
+        // subsequent observation changed its snapshot.
+        const bool saved = (!replay.Dirty && replay.Checkpoint && replay.Checkpoint->Done() && replay.CheckpointSaved &&
+                            *replay.CheckpointSaved) ||
+                           replay.History.Save();
         std::fprintf(stderr, "TRIAEVUM_FRAGMENT_LOOKAHEAD started=%llu used=%llu ready_on_draw=%llu\n",
                      static_cast<unsigned long long>(counters.LookaheadStarted),
                      static_cast<unsigned long long>(counters.LookaheadUsed),
                      static_cast<unsigned long long>(counters.LookaheadReady));
         const auto& waits = counters.Waits;
-        std::fprintf(stderr,
+        std::fprintf(
+            stderr,
             "TRIAEVUM_PIPELINE_WAITS shader_ms=%.3f pipeline_ms=%.3f max_shader_ms=%.3f max_pipeline_ms=%.3f "
             "max_frame_wait_ms=%.3f worst_frame=%llu frames_over100=%llu frames_over1000=%llu "
             "over16=%llu over100=%llu over1000=%llu history=%d loaded=%zu requested=%zu ready=%zu "
-            "failed=%zu observed=%zu save_failed=%d\n",
-            waits.ShaderWaitMs, waits.PipelineWaitMs, waits.MaxShaderWaitMs, waits.MaxPipelineWaitMs,
-            waits.MaxFrameMs, static_cast<unsigned long long>(waits.WorstFrame),
-            static_cast<unsigned long long>(waits.FramesOver100), static_cast<unsigned long long>(waits.FramesOver1000),
-            static_cast<unsigned long long>(waits.SlowDraws), static_cast<unsigned long long>(waits.Hitches),
-            static_cast<unsigned long long>(waits.Freezes), int(replay.History.Enabled()),
-            replay.History.Prior().size(), replay.Requested, replay.Ready, replay.Failed,
-            replay.History.Observed(), int(!saved));
+            "failed=%zu observed=%zu save_failed=%d deferred=%zu expired=%zu missing=%zu invalid=%zu\n",
+            waits.ShaderWaitMs, waits.PipelineWaitMs, waits.MaxShaderWaitMs, waits.MaxPipelineWaitMs, waits.MaxFrameMs,
+            static_cast<unsigned long long>(waits.WorstFrame), static_cast<unsigned long long>(waits.FramesOver100),
+            static_cast<unsigned long long>(waits.FramesOver1000), static_cast<unsigned long long>(waits.SlowDraws),
+            static_cast<unsigned long long>(waits.Hitches), static_cast<unsigned long long>(waits.Freezes),
+            int(replay.History.Enabled()), replay.History.Prior().size(), replay.Requested, replay.Ready, replay.Failed,
+            replay.History.Observed(), int(!saved), replay.Schedule.Deferred, replay.Schedule.Expired, replay.Missing,
+            replay.Invalid);
         std::fprintf(stderr,
                      "TRIAEVUM_HYBRID_PREPARATION specialized_draws=%llu uber_draws=%llu completed_draws=%llu "
                      "complete_ms=%.3f max_complete_ms=%.3f program_tasks=%llu uber_programs=%llu "

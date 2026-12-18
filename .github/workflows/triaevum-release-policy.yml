@@ -10,6 +10,8 @@ on:
       - "titles/**"
       - "tools/oot3d/native_a32_runtime/**"
       - "CMakeLists.txt"
+      - "ports/android/app/src/**"
+      - "ports/android/app/build.gradle.kts"
       - "tools/triaevum_release/**"
       - "scripts/triaevum/**"
       - "docs/TRIAEVUM_*.md"
@@ -25,6 +27,8 @@ on:
       - "titles/**"
       - "tools/oot3d/native_a32_runtime/**"
       - "CMakeLists.txt"
+      - "ports/android/app/src/**"
+      - "ports/android/app/build.gradle.kts"
       - "tools/triaevum_release/**"
       - "scripts/triaevum/**"
       - "docs/TRIAEVUM_*.md"
@@ -34,7 +38,8 @@ on:
 
 jobs:
   windows-forge-contracts:
-    runs-on: windows-latest
+    # Keep the installed LLVM and the VS 2022 STL on a compatible toolchain.
+    runs-on: windows-2022
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4

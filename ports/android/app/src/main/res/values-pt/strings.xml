@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="forge_no_game_assets">O aplicativo não inclui arquivos do jogo. A preparação é feita neste dispositivo a partir da sua própria cópia.</string>
     <string name="forge_no_package">Este APK precisa de um pacote do Forge ou de um jogo já preparado.</string>
     <string name="forge_cannot_open">Não foi possível abrir o arquivo selecionado.</string>
     <string name="forge_package_error">Não foi possível preparar o pacote do Forge: %1$s</string>

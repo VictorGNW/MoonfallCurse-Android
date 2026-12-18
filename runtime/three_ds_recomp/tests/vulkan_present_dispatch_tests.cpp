@@ -13,6 +13,25 @@ int main() {
     using namespace Fast::Extension;
     using Mode = VulkanPresentDispatchMode;
     try {
+        VulkanAdapterCandidate candidate{
+            0, "synthetic", VulkanAdapterClass::Integrated, 4096, true, true, true, true, true, 1, 0
+        };
+        Require(!IsVulkanAdapterSuitable(candidate), "Vulkan 1.0 must be rejected");
+        candidate.ApiMinor = 1;
+#ifdef __ANDROID__
+        Require(IsVulkanAdapterSuitable(candidate), "Android legacy path must accept Vulkan 1.1");
+#else
+        Require(!IsVulkanAdapterSuitable(candidate), "Android compatibility must stay isolated");
+#endif
+        candidate.ApiMinor = 2;
+        Require(IsVulkanAdapterSuitable(candidate), "Vulkan 1.2 must keep the modern path");
+        for (auto field : { &VulkanAdapterCandidate::HasGraphicsQueue, &VulkanAdapterCandidate::HasPresentQueue,
+                            &VulkanAdapterCandidate::HasSwapchainExtension, &VulkanAdapterCandidate::HasSurfaceFormats,
+                            &VulkanAdapterCandidate::HasPresentModes }) {
+            candidate.*field = false;
+            Require(!IsVulkanAdapterSuitable(candidate), "presentation capability is mandatory");
+            candidate.*field = true;
+        }
         Require(ParseVulkanPresentDispatchMode("") == Mode::Automatic, "default parser");
         Require(ParseVulkanPresentDispatchMode("auto") == Mode::Automatic, "auto parser");
         Require(ParseVulkanPresentDispatchMode("async") == Mode::Asynchronous, "async parser");

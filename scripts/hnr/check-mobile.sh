@@ -48,8 +48,10 @@ if grep -q 'oot3d_fxaa' "$tmp/pure.frag"; then exit 1; fi
 grep -q 'center = oot3d_fxaa' "$tmp/combined.frag"
 if grep -q 'scanout.aa_mode == 4u' "$tmp/combined.frag"; then exit 1; fi
 for mode in base sgsr pure combined; do
-    "$shader/glslc" --target-env=vulkan1.2 "$tmp/$mode.frag" -o "$tmp/$mode.spv"
-    "$shader/spirv-val" --target-env vulkan1.2 "$tmp/$mode.spv"
+    for target in vulkan1.1 vulkan1.2; do
+        "$shader/glslc" --target-env="$target" "$tmp/$mode.frag" -o "$tmp/$mode.spv"
+        "$shader/spirv-val" --target-env "$target" "$tmp/$mode.spv"
+    done
 done
 "$shader/spirv-val" --target-env vulkan1.2 "$ext/third_party/bcn_layer/astc_encoder.spv"
 echo 'Scanout, SGSR, BCn DDS and ASTC SPIR-V: ok'

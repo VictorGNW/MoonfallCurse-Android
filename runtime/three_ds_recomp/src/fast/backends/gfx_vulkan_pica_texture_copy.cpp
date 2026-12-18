@@ -587,7 +587,11 @@ void GfxRenderingAPIVulkan::TrimGpuCopyImagePool() {
             mGpuCopyImagePool.SetEnabled(false);
             evicted = mGpuCopyImagePool.ReleaseAll();
         } else {
-            evicted = mGpuCopyImagePool.Trim(mFrameCounter);
+            // Reuse the existing heap query. Only fenced images enter this
+            // pool. Pace age-based frees, but enforce hard bounds immediately.
+            const auto& residency = mNativePicaTextureResidency;
+            const uint64_t idle = residency.Pressure ? residency.Policy.PressureIdleFrames : UINT64_MAX;
+            evicted = mGpuCopyImagePool.Trim(mFrameCounter, idle, 4);
         }
     }
     DestroyGpuCopyImages(std::move(evicted));

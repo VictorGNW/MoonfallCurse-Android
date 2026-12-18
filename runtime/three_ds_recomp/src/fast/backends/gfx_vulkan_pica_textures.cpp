@@ -270,6 +270,26 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
             throw std::runtime_error(
                 "raw PICA copy samples cannot be resolved: " + derivationError);
         }
+        // A sum of areas can double-count overlapping producers. Prove
+        // coverage before excluding CPU-owned pixels from the texture key.
+        if (derivesCopy && derivation.CoversDeclaredLayout) {
+            const auto& groups = derivation.Groups;
+            if (groups.size() == 1 && groups.front().Regions.size() == 1) {
+                const auto& r = groups.front().Regions.front();
+                derivation.CoversDeclaredLayout =
+                    !r.DestinationX && !r.DestinationY && r.Width == texture.Width && r.Height == texture.Height;
+            } else {
+                std::vector<Fast::GpuCopyCoverRect> rects;
+                for (const auto& group : groups)
+                    for (const auto& region : group.Regions)
+                        rects.push_back({ region.DestinationX, region.DestinationY, region.Width, region.Height });
+                const bool disjoint = Fast::GpuCopyDisjointCover(texture.Width, texture.Height, rects);
+                derivation.CoversDeclaredLayout =
+                    disjoint || Fast::GpuCopyRectsCoverExactly(texture.Width, texture.Height, rects);
+                if (disjoint && mBatchCopyRegions)
+                    derivation.BatchedRegions = rects.size();
+            }
+        }
         key.GpuCopyIdentity = derivesCopy
             ? GpuTextureCopyReferenceIdentity(texture, renderTargetNamespace)
             : 0U;
@@ -321,24 +341,10 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                 }
                 return &exact->second;
             }
-            // A partial view fills all texels outside its producer strips. A fully
-            // owned one is written only by its regions, so it may reuse an
-            // image only when their union is exactly the declared layout.
-            bool allowPooledImage = !derivation.CoversDeclaredLayout;
-            if (!allowPooledImage) {
-                std::vector<Fast::GpuCopyCoverRect> rects;
-                for (const auto& group : derivation.Groups)
-                    for (const auto& region : group.Regions)
-                        rects.push_back({region.DestinationX, region.DestinationY,
-                                         region.Width, region.Height});
-                const bool disjoint = Fast::GpuCopyDisjointCover(texture.Width, texture.Height, rects);
-                allowPooledImage = disjoint || Fast::GpuCopyRectsCoverExactly(texture.Width, texture.Height, rects);
-                if (disjoint && mBatchCopyRegions && rects.size() > 1)
-                    derivation.BatchedRegions = rects.size();
-            }
-            TextureRecord* record = CreateGpuCopiedTextureRecord(
-                key, texture, derivation.ImageWidth, derivation.ImageHeight,
-                allowPooledImage);
+            // Every texel is initialized either by the proven region union
+            // or by the base pass plus any producer strips.
+            TextureRecord* record =
+                CreateGpuCopiedTextureRecord(key, texture, derivation.ImageWidth, derivation.ImageHeight, true);
             const auto finishDerivation = [&] {
                 mGpuProfiler.EndScope(mCurrentFrame, Extension::GpuProfileScope::TextureDerive,
                                       mCommandBuffers[mCurrentFrame]);

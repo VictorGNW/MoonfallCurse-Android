@@ -376,6 +376,11 @@ void GfxRenderingAPIVulkan::Init() {
         const unsigned hardware = std::max(1U, std::thread::hardware_concurrency());
         mPreparationQueue = std::make_unique<Renderer3ds::PicaPreparationQueue>(
             std::clamp(hardware / 4U, 1U, 3U));
+        if (!mPreparationQueue->Threads()) {
+            // No speculative I/O or preparation on the draw thread.
+            mPreparationQueue.reset();
+            mNativePicaPreparationMode = NativePicaPreparationMode::Synchronous;
+        }
     }
     OpenNativePicaHistory();
     std::fprintf(stderr, "TRIAEVUM_SHADER_PREPARATION mode=%s threads=%u libraries=%u all_libraries=%u\n",

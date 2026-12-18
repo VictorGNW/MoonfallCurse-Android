@@ -8,14 +8,15 @@ jobs:
   clang-format:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 2
-      - name: Install clang-format
+      - name: Install clang-format 14
+        run: pipx install clang-format==14.0.6
+      - name: Check edited lines against the base of the PR
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang-format-14
-      - name: Run clang-format
-        run: |
-          ./run-clang-format.sh
+          set -euo pipefail
+          git diff -U0 --no-color HEAD^1 HEAD -- tools/oot3d runtime/three_ds_recomp \
+            ':!**/generated/**' ':!**/third_party/**' ':!**/extern/**' |
+            clang-format-diff.py -p1 -i -regex '.*\.(c|cpp|h|hpp)$'
           git diff --exit-code

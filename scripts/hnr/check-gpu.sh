@@ -10,3 +10,12 @@ flags=(-std=c++20 -Iinclude -Wall -Wextra -Werror -UNDEBUG -D_GLIBCXX_ASSERTIONS
 "$tmp/check"
 "${CXX:-g++}" "${flags[@]}" tests/gpu_copy_image_pool_tests.cpp -o "$tmp/pool"
 "$tmp/pool"
+
+# Compile the same selection policy for both platform contracts, without a driver.
+for platform in desktop android; do
+    defines=()
+    if [[ $platform == android ]]; then defines+=(-D__ANDROID__); fi
+    "${CXX:-g++}" "${flags[@]}" "${defines[@]}" tests/vulkan_present_dispatch_tests.cpp \
+        src/fast/extension/vulkan_adapter_policy.cpp -o "$tmp/present-$platform"
+    "$tmp/present-$platform"
+done

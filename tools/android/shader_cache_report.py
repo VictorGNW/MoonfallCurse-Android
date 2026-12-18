@@ -15,6 +15,9 @@ def session(lines):
     compiled = set()
     misses = 0
     stalls = []
+    checkpoints = 0
+    failed = 0
+    replay = {}
     for line in lines:
         _, tag, body = line.partition("TRIAEVUM_")
         if not tag:
@@ -26,6 +29,20 @@ def session(lines):
             row = dict(FIELDS.findall(text))
             if all(row.get(k) for k in ("stage", "source", "bytes")):
                 compiled.add((row["stage"], row["source"], row["bytes"]))
+        elif name == "PIPELINE_REPLAY":
+            row = dict(FIELDS.findall(text))
+            for key in ("prior", "missing", "local"):
+                if re.fullmatch(r"[0-9]+", row.get(key, "")):
+                    if key in replay:
+                        raise ValueError("multiple replay sessions, supply one session per file")
+                    replay[key] = int(row[key])
+        elif name == "PIPELINE_CHECKPOINT":
+            row = dict(FIELDS.findall(text))
+            if row.get("saved") in ("0", "1") and row.get("observed", "").isdigit():
+                checkpoints += 1
+                failed += row["saved"] == "0"
+                result["checkpoint"] = {"attempts": checkpoints, "failures": failed,
+                                        "last_saved": row["saved"] == "1", "observed": int(row["observed"])}
         elif name == "PIPELINE_STALL":
             row = dict(FIELDS.findall(text))
             if all(re.fullmatch(r"[0-9]+(?:[.][0-9]+)?", row.get(k, ""))
@@ -42,6 +59,8 @@ def session(lines):
                 # Exclude paths and free-form error messages.
                 result[name] = {k: v for k, v in FIELDS.findall(text)
                                 if re.fullmatch(r"[0-9.]+", v) or k == "result"}
+    if replay:
+        result["replay"] = replay
     if stalls:
         result["sampled_stalls"] = stalls
     if not result and not compiled and not misses:

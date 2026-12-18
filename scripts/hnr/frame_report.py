@@ -3,39 +3,89 @@ import argparse
 from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import median
+from math import isfinite
 
 
 def summarize(lines):
     passes = defaultdict(list)
     counters = Counter()
     slow = []
+    stalls = []
+    pacing = defaultdict(list)
+    flags = {}
+    # GPU percentiles, submission intervals and blocking CPU waits describe
+    # different intervals. Never combine or double-count those samples.
     for line in lines:
-        if not line.startswith("TRIAEVUM_"):
+        _, tag, body = line.partition("TRIAEVUM_")
+        if not tag:
             continue
-        tag, *tokens = line.split()
+        tag, *tokens = (tag + body).split()
         fields = dict(token.split("=", 1) for token in tokens if "=" in token)
         try:
             if tag == "TRIAEVUM_GPU_PASS" and fields["window"] == "240":
                 row = (int(fields["samples"]), *(float(fields[k + "_ms"]) for k in ("p50", "p95", "p99")))
-                if row[0] > 0:
+                if row[0] > 0 and all(isfinite(q) and q >= 0 for q in row[1:]):
                     passes[fields["pass"]].append(row)
             elif tag in ("TRIAEVUM_MOBILE_DRAW", "TRIAEVUM_HNR") and "frame" in fields:
                 for key in ("scene_materials", "general_world", "general_projected_shadows",
-                            "geometry_binds_saved", "pool_binds_saved", "block_pixels", "split_mips"):
+                            "geometry_binds_saved", "pool_binds_saved", "block_pixels", "split_mips",
+                            "direct_materials", "draws", "native_geometry", "complex_materials",
+                            "color_mips", "shadow_barriers", "shadow_reused", "vk_fallback_sets"):
                     if key in fields:
                         counters[key] += int(fields[key])
             elif tag == "TRIAEVUM_PICA_PIPELINE_SLOW":
-                slow.append(float(fields["ms"]))
+                value = float(fields["ms"])
+                if isfinite(value) and value >= 0:
+                    slow.append(value)
+            elif tag == "TRIAEVUM_PIPELINE_STALL":
+                frame = int(fields["frame"])
+                shader, pipeline = float(fields["shader_ms"]), float(fields["pipeline_ms"])
+                if frame >= 0 and all(isfinite(x) and x >= 0 for x in (shader, pipeline)):
+                    stalls.append((shader + pipeline, frame, shader, pipeline))
+            elif tag == "TRIAEVUM_PACING":
+                target, p95, p99, peak = (float(fields[k]) for k in
+                                          ("target_ms", "submit_p95_ms", "submit_p99_ms", "submit_max_ms"))
+                if all(isfinite(x) and x >= 0 for x in (target, p95, p99, peak)):
+                    pacing[target].append((p95, p99, peak))
+            elif tag == "TRIAEVUM_BCN_ASTC":
+                if fields.get("mode") in ("available", "active", "disabled", "unsupported"):
+                    flags["astc_mode"] = fields["mode"]
+                if fields.get("result") == "recorded":
+                    flags["astc_upload_recorded"] = 1
+                if fields.get("fallback") in ("upload", "pipeline"):
+                    flags["astc_fallback"] = fields["fallback"]
+            elif tag in ("TRIAEVUM_PIPELINE_REPLAY", "TRIAEVUM_PIPELINE_WAITS",
+                         "TRIAEVUM_VISUAL_POOL", "TRIAEVUM_VISUAL_WORKERS", "TRIAEVUM_UMA"):
+                for key in ("prior", "missing", "local", "requested", "ready", "failed", "deferred",
+                            "expired", "invalid", "frames_over100", "frames_over1000", "save_failed",
+                            "helpers", "helper_draws", "caller_draws", "arena_reclaimed_bytes",
+                            "texture_upload_capacity", "vertex_capacity", "uniform_capacity"):
+                    if fields.get(key, "").isdigit():
+                        flags[tag[9:].lower() + "_" + key] = int(fields[key])
+            elif tag == "TRIAEVUM_PIPELINE_CHECKPOINT" and fields.get("saved") in ("0", "1"):
+                counters["checkpoint_attempts"] += 1
+                counters["checkpoint_failures"] += fields["saved"] == "0"
         except (KeyError, ValueError):
             continue  # The final log line can be incomplete during adb pull.
-    if not passes:
-        raise ValueError("No complete GPU windows")
-    print("pass windows samples median_p50_ms median_p95_ms median_p99_ms")
+    if not (passes or counters or flags or pacing or stalls or slow):
+        raise ValueError("No complete rendering records")
+    if passes:
+        print("pass windows samples median_p50_ms median_p95_ms median_p99_ms")
     for name, rows in sorted(passes.items()):
         samples, *quantiles = zip(*rows)
         print(name, len(rows), sum(samples), *(f"{median(q):.3f}" for q in quantiles))
     for key, count in sorted(counters.items()):
         print(key, count)
+    for key, value in sorted(flags.items()):
+        print(key, value)
+    for target, rows in sorted(pacing.items()):
+        p95, p99, peak = zip(*rows)
+        print("submit_intervals target_ms", target, "windows", len(rows),
+              "median_p95_ms", median(p95), "median_p99_ms", median(p99), "max_ms", max(peak))
+    if stalls:
+        total, frame, shader, pipeline = max(stalls)
+        print("sampled_stalls", len(stalls), "worst_frame", frame, "shader_ms", shader,
+              "pipeline_ms", pipeline, "wait_ms", round(total, 3))
     if slow:
         print("logged_slow_pipelines", len(slow), "max_ms", max(slow))
 

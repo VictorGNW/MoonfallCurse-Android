@@ -1,5 +1,6 @@
 #include "fast/backends/gpu_copy_image_pool.h"
 #include <iostream>
+#include <random>
 #include <stdexcept>
 
 using namespace Fast;
@@ -129,6 +130,44 @@ static void Coverage() {
     Require(!GpuCopyRectsCoverExactly(0, 4, {{0, 0, 4, 4}}), "an empty extent never covers");
 }
 
+static void CoverageAgainstReference() {
+    std::mt19937 rng(773);
+    for (int trial = 0; trial < 4096; ++trial) {
+        const uint32_t w = 1 + rng() % 15, h = 1 + rng() % 13;
+        std::vector<GpuCopyCoverRect> rects(trial % 36);
+        for (auto& r : rects) {
+            r.X = rng() % (w + 2);
+            r.Y = rng() % (h + 2);
+            r.Width = rng() % 17;
+            r.Height = rng() % 15;
+            if (rng() % 16 == 0)
+                r.Height = UINT32_MAX;
+            if (rng() % 16 == 0)
+                r.Width = UINT32_MAX;
+        }
+        bool full = true;
+        for (uint32_t y = 0; y < h; ++y)
+            for (uint32_t x = 0; x < w; ++x)
+                full &= std::any_of(rects.begin(), rects.end(), [&](const auto& r) {
+                    return x >= r.X && y >= r.Y && x - r.X < r.Width && y - r.Y < r.Height;
+                });
+        Require(GpuCopyRectsCoverExactly(w, h, rects) == full, "coverage differs from texel reference");
+    }
+}
+
+static void PressureTrim() {
+    GpuCopyImagePool<int> pool;
+    for (int i = 0; i < 10; ++i)
+        pool.Release(Key(2, 2), i, 16, 1);
+    Require(pool.Trim(31, 30, 4).empty(), "do not evict a recent entry");
+    Require(pool.Trim(32).empty(), "ordinary idle limit still applies");
+    Require(pool.Trim(32, 30, 4).size() == 4 && pool.Bytes() == 96, "pace age evictions");
+    auto limits = pool.Limits();
+    limits.MaxEntries = 1;
+    pool.SetLimits(limits);
+    Require(pool.Trim(33, 30, 1).size() == 5 && pool.Bytes() == 16, "hard cap takes precedence");
+}
+
 int main() {
     const GpuCaptureVersion original{9, 4, 81, 10, 320, 240, 0};
     Require(original.Matches(original), "identical capture refused");
@@ -145,6 +184,8 @@ int main() {
         IdleTrimAndReleaseAll();
         Disabled();
         Coverage();
+        CoverageAgainstReference();
+        PressureTrim();
     } catch (const std::exception&) {
         return 1;
     }
