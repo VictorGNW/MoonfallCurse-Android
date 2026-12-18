@@ -146,6 +146,19 @@ public final class TurnipDriver {
         return new File(root, trialName(mode)).createNewFile();
     }
 
+    // Use the loader result, including trial fallback. A new import can report
+    // the same Vulkan version and UUID as the previously installed library.
+    static String warmupSource(Context context, String result) {
+        return warmupSource(directory(context), result);
+    }
+
+    static String warmupSource(File root, String result) {
+        if (!result.endsWith("_selected")) return "system";
+        if (!result.endsWith("_imported_selected")) return result;
+        File library = new File(root, result.startsWith("panvk_") ? PANVK_DRIVER : DRIVER);
+        return result + "/" + library.length() + "/" + library.lastModified();
+    }
+
     public static synchronized String select(Context context) {
         if (selectedDiagnostic != null) return selectedDiagnostic;
         if (!available(context)) return "system_vulkan";

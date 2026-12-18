@@ -5,6 +5,15 @@
 #include "fast/backends/gfx_startup_preparation_abandon.h"
 #include "fast/extension/pica_startup_uber_modules.h"
 
+#if defined(__ANDROID__)
+#include "fast/backends/startup_checkpoints.h"
+#include "fast/extension/pica_builtin_fragment_families.h"
+#include "fast/extension/pica_pipeline_preparation.h"
+#include "fast/renderer/cache_file.h"
+#include "fast/renderer/preparation_host.h"
+#include <chrono>
+#endif
+
 #include <cstdio>
 #include <cstdlib>
 
@@ -617,10 +626,143 @@ void GfxRenderingAPIVulkan::PrepareNativePicaPrograms(
     }
 }
 
+#if defined(__ANDROID__)
+void GfxRenderingAPIVulkan::StartDriverWarmup() {
+    const char* root = std::getenv("TRIAEVUM_ANDROID_SHADER_CORPUS");
+    const char* source = std::getenv("TRIAEVUM_ANDROID_DRIVER_SOURCE");
+    if (!root || !source || !mNriPicaPipelineBridge.Available() || mPicaPipelinePrewarmEnabled) {
+        mDriverWarmupPending = false;
+        return;
+    }
+
+    const auto directory = VulkanShaderCacheDirectory();
+    if (directory.empty()) {
+        mDriverWarmupPending = false;
+        return;
+    }
+    // One marker across all driver subdirectories. Returning to a previously
+    // used driver replays its recipes against its own existing Vulkan cache.
+    const auto marker = directory / "last_driver_v1";
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(mPhysicalDevice, &properties);
+    const auto header = MakePipelineCacheHeader(properties);
+    std::ostringstream key;
+    key << source << '/' << header.RendererAbi << '/' << header.VendorId << '/' << header.DeviceId << '/'
+        << header.DriverVersion;
+    for (auto byte : header.Uuid)
+        key << '/' << unsigned(byte);
+    const auto features = Extension::ResolvePicaShaderProfileFeatures(
+        mFrameGraphicsSettings.Effects, mTemporalMotionEnabled,
+        Extension::PicaExtensionPassEnabled(mPicaExtensionGraph,
+                                            Extension::PicaExtensionPass::DirectionalShadowLighting));
+    const auto attachments = ActivePicaAttachmentRequirements().Key();
+    // Reserve a part until the manifest and the final result are published.
+    ++mStartupParts;
+    try {
+        mStartupPreparationThreads.emplace_back([this, marker, key = key.str(), corpus = std::filesystem::path(root),
+                                                 features, attachments, samples = uint8_t(mNativePicaSampleCount),
+                                                 native = mNativeFidelityProfile, depth = mDepthFormat] {
+            Renderer3ds::LowerPicaPreparationThreadPriority();
+            size_t remaining = 0;
+            const auto warm = [&] {
+                std::string previous;
+                if (std::getline(std::ifstream(marker), previous) && previous == key) {
+                    StartupCheckpoint("driver_warmup_unchanged");
+                    return;
+                }
+                const auto publish = [&](std::string_view value) {
+                    return Renderer::WriteCacheFileAtomically(
+                        marker, {}, { reinterpret_cast<const uint8_t*>(value.data()), value.size() });
+                };
+                // A cancelled B launch must not leave a successful A stamp.
+                if (!publish("pending"))
+                    StartupCheckpoint("driver_warmup_marker_unavailable");
+                StartupCheckpoint("driver_warmup_loading");
+                const auto lowMemory = [] {
+                    return Renderer::ShouldRetirePreparationWorker(Renderer::QueryHostMemory(), 2U);
+                };
+                if (lowMemory()) {
+                    StartupCheckpoint("driver_warmup_low_memory");
+                    return;
+                }
+                Extension::PicaAotShaderPack pack;
+                Extension::PicaGraphicsPipelineManifest manifest;
+                if (!pack.Load(corpus / "portable.o3ps") || !manifest.Load(corpus / "pipelines-0.json") ||
+                    pack.DescriptorSchemaVersion() != manifest.DescriptorSchemaVersion()) {
+                    StartupCheckpoint("driver_warmup_corpus_unavailable");
+                    return;
+                }
+                std::vector<const Extension::PicaGraphicsPipelineManifestEntry*> recipes;
+                for (const auto& entry : manifest.Entries()) {
+                    if (entry.NriFragmentAvailable && entry.SampleCount == samples &&
+                        entry.AttachmentRequirementsKey == attachments && entry.MatchesPrewarmProfile(features, native))
+                        recipes.push_back(&entry);
+                }
+                // Some effect combinations have no recorded graph. The native
+                // color-only recipes still warm the shared base shader modules.
+                if (recipes.empty() && attachments != 0) {
+                    for (const auto& entry : manifest.Entries()) {
+                        if (entry.NriFragmentAvailable && entry.SampleCount == samples &&
+                            entry.AttachmentRequirementsKey == 0 && entry.MatchesPrewarmProfile(features, true))
+                            recipes.push_back(&entry);
+                    }
+                }
+                std::stable_sort(recipes.begin(), recipes.end(),
+                                 [](auto a, auto b) { return a->ObservationCount > b->ObservationCount; });
+                remaining = recipes.size();
+                mStartupParts += remaining;
+                StartupCheckpointf("driver_warmup_started recipes=%zu", remaining);
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+                size_t prepared = 0;
+                for (const auto* entry : recipes) {
+                    if (StartupPreparation::Abandoned() || mDeviceLossReported.load())
+                        return;
+                    if (std::chrono::steady_clock::now() >= deadline || (remaining % 32 == 0 && lowMemory()))
+                        break;
+                    try {
+                        const auto item = Extension::ResolvePicaPipelinePreparationItem(
+                            *entry, pack, depth, &Extension::FindPicaBuiltInFragmentSpirv);
+                        if (mNriPicaPipelineBridge.PreparePipeline(item.Descriptor))
+                            ++prepared;
+                    } catch (const std::runtime_error&) {
+                        // A missing optional module does not invalidate other recipes.
+                    }
+                    --remaining;
+                    ++mStartupPreparedParts;
+                }
+                StartupCheckpointf("driver_warmup_result prepared=%zu attempted=%zu total=%zu", prepared,
+                                   recipes.size() - remaining, recipes.size());
+                // A bounded pass is enough. The usual draw path handles the tail.
+                if (prepared && !StartupPreparation::Abandoned() && !mDeviceLossReported.load() && !publish(key))
+                    StartupCheckpoint("driver_warmup_marker_unavailable");
+            };
+            try {
+                warm();
+            } catch (const std::exception&) { StartupCheckpoint("driver_warmup_failed"); }
+            mStartupPreparedParts += remaining + 1;
+        });
+    } catch (const std::exception&) {
+        StartupCheckpoint("driver_warmup_thread_unavailable");
+        ++mStartupPreparedParts;
+    }
+    mDriverWarmupPending = false;
+}
+#endif
+
 Renderer3ds::PicaPreparationStatus GfxRenderingAPIVulkan::PreparationStatus() const {
     Renderer3ds::PicaPreparationStatus status;
+#if defined(__ANDROID__)
+    // Read the scheduling flag before the counters. A pending check holds
+    // the guest even when there were no startup library parts on this GPU.
+    const bool pending = mDriverWarmupPending.load();
+    // The worker may expand the total before it publishes progress.
+    const auto prepared = mStartupPreparedParts.load();
+    status.Parts = mStartupParts.load() + size_t(pending);
+    status.PreparedParts = std::min(prepared, status.Parts);
+#else
     status.Parts = mStartupParts.load();
     status.PreparedParts = std::min(mStartupPreparedParts.load(), status.Parts);
+#endif
     status.ProgramsReady = status.PreparedParts == status.Parts;
     status.UpscalerReady = !mDlssPreparationPending.load();
     return status;

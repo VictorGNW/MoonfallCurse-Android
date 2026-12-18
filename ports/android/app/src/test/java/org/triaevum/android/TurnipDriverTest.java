@@ -31,6 +31,23 @@ import org.robolectric.annotation.Config;
 public class TurnipDriverTest {
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
 
+    @Test public void warmupTracksLoadedDriverAndReplacementEvenOnFallback() throws Exception {
+        java.io.File root = temporary.newFolder();
+        String system = TurnipDriver.warmupSource(root, "system_vulkan");
+        assertEquals(system, TurnipDriver.warmupSource(root, "turnip_unavailable_using_system"));
+        assertEquals(system, TurnipDriver.warmupSource(root, "panvk_previous_startup_incomplete_using_system"));
+        String bundled = TurnipDriver.warmupSource(root, "panvk_bundled_2.0.0_selected");
+        assertFalse(system.equals(bundled));
+        Path library = root.toPath().resolve("libvulkan_panfrost.so");
+        Files.write(library, arm64Library());
+        String imported = TurnipDriver.warmupSource(root, "panvk_imported_selected");
+        assertFalse(bundled.equals(imported));
+        assertEquals(imported, TurnipDriver.warmupSource(root, "panvk_imported_selected"));
+        Files.setLastModifiedTime(library, java.nio.file.attribute.FileTime.fromMillis(100000L));
+        assertFalse(imported.equals(TurnipDriver.warmupSource(root, "panvk_imported_selected")));
+        assertFalse(imported.equals(TurnipDriver.warmupSource(root, "turnip_imported_selected")));
+    }
+
     @Test public void replacesTheDriverOnlyAfterSuccessfulValidation() throws Exception {
         Path folder = temporary.newFolder().toPath();
         byte[] driver = arm64Library();

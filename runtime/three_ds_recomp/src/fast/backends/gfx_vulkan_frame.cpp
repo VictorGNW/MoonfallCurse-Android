@@ -814,6 +814,12 @@ void GfxRenderingAPIVulkan::StartFrame() {
         replay.Dirty = false;
         replay.NextSave = mFrameCounter + 240;
     }
+#if defined(__ANDROID__)
+    // Snapshot the first active graphics profile only after the startup program
+    // workers finish. Never compete with them for driver compilation memory.
+    if (mDriverWarmupPending.load() && mStartupPreparedParts.load() == mStartupParts.load())
+        StartDriverWarmup();
+#endif
     PrewarmNativePicaPipelines();
     mPipelineReplay.Pump = mPipelineReplay.Pending || replay.Schedule.Due(mFrameCounter);
     markStart(2);

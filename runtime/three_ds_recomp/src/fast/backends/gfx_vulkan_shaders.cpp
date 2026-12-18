@@ -242,6 +242,9 @@ void GfxRenderingAPIVulkan::ConfigureNativePicaAotShaders() {
     mPicaPipelineManifest.Clear();
     mPicaPipelinePrewarmedProfiles.clear();
     JoinStartupPreparation();
+#if defined(__ANDROID__)
+    mDriverWarmupPending = true;
+#endif
     if (mPreparationQueue) mPreparationQueue->Drain();
     mPicaAotShaderMissesLogged.clear();
     mPicaAotShaderHitIdentities.clear();

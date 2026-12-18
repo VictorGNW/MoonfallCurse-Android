@@ -1432,6 +1432,10 @@ public:
     // The title's startup uber modules (SetStartupUberModules); empty: all.
     std::vector<Renderer3ds::PicaShaderSourceIdentity> mStartupUberModules;
     // Startup preparation progress (PrepareNativePicaPrograms parts).
+#if defined(__ANDROID__)
+    void StartDriverWarmup();
+    std::atomic<bool> mDriverWarmupPending{ true };
+#endif
     std::atomic<size_t> mStartupParts{0};
     std::atomic<size_t> mStartupPreparedParts{0};
     // The DLSS features of the last run (renderer cache): created on the first

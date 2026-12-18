@@ -61,8 +61,18 @@ public final class TriAevumActivity extends SDLActivity {
 
     @Override public void loadLibraries() {
         StartupDiagnostics.stage(this, "libraries_loading");
-        if (TurnipDriver.available(this))
-            StartupDiagnostics.stage(this, TurnipDriver.select(this));
+        String driver = "system_vulkan";
+        if (TurnipDriver.available(this)) {
+            driver = TurnipDriver.select(this);
+            StartupDiagnostics.stage(this, driver);
+        }
+        try {
+            Os.setenv("TRIAEVUM_ANDROID_DRIVER_SOURCE", TurnipDriver.warmupSource(this, driver), true);
+            Os.setenv("TRIAEVUM_ANDROID_SHADER_CORPUS",
+                new File(getFilesDir(), "forge-package/forge/shader-corpus").getAbsolutePath(), true);
+        } catch (android.system.ErrnoException error) {
+            Log.w("TriAevum", "Unable to configure driver shader warmup", error);
+        }
         try {
             super.loadLibraries();
         } catch (RuntimeException | UnsatisfiedLinkError error) {

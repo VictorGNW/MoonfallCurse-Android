@@ -108,6 +108,19 @@ Check the **Complete** performance HUD for the active driver. The Mesa
 version can differ from the package version. Forge keeps using system Vulkan.
 System, Turnip and PanVK have separate pipeline caches and share portable SPIR-V.
 
+At the first game launch without a driver marker and after a driver change,
+the live NRI device replays compatible Forge recipes on one startup worker.
+This is separate from installation. The marker tracks the actual loader
+result (including fallback), imported library metadata and Vulkan cache
+identity. Switching back also triggers replay. An interrupted pass is retried.
+The most observed recipes go first. After 20 seconds of replay or under
+memory pressure, remaining pipelines are left to normal draw-time creation.
+A driver call already in progress can take longer. The preparation screen
+counts processed recipes. Diagnostics report `driver_warmup_result` with
+prepared, attempted and total counts, or `driver_warmup_unchanged`.
+Validate system → custom → same custom → system and an interrupted launch
+on hardware. Check that the first game frame follows each completed pass.
+
 The publisher stage verifies both pinned ZIPs by SHA-256. Turnip ships as a
 native library. PanVK has 4 KiB ELF alignment and ships as the original ZIP
 in APK assets. No runtime download is needed. For offline staging set

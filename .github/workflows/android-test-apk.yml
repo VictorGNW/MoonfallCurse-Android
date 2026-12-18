@@ -78,7 +78,12 @@ jobs:
           grep -F "package: name='org.triaevum.moonfallcurse.test'" "$RUNNER_TEMP/badging.txt"
           apksigner verify --print-certs "$apk" > "$out/certificate.txt"
           unzip -Z1 "$apk" > "$RUNNER_TEMP/files.txt"
-          # PanVK is imported at runtime. Its shared loader and the bundled Turnip path must ship together.
+          # Verify both automatic drivers and the recipes used after a driver change.
+          unzip -p "$apk" assets/drivers/panvk_faux123_universal_v2.0.0.adpkg.zip | sha256sum |
+            grep -F '8f22191c20683d75e83bcd975a9263e1d24467a8ae8cc29df7d6b946ef425f1b'
+          for file in pipelines-0.json portable.o3ps; do
+            grep -Fx "assets/forge-package/forge/shader-corpus/$file" "$RUNNER_TEMP/files.txt"
+          done
           for name in SDL2 TriAevum triaevum_title_bootstrap triaevum_title_aot triaevum_forge c++_shared \
                       triaevum_vulkan main_hook hook_impl turnip_bundled; do
             grep -Fx "lib/arm64-v8a/lib$name.so" "$RUNNER_TEMP/files.txt"
