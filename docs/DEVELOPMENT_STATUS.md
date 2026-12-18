@@ -2,7 +2,7 @@
 
 Atualização de 18/12/2026. O pacote `org.triaevum.moonfallcurse` usa a variante `mc`, ARM64, API mínima 29 e versão de fonte `0.5.0-alpha.2`. Para identificar um APK, confira o SHA em `BUILD_INFO.txt` e seu certificado.
 
-O [código de 18/12](https://github.com/VictorGNW/MoonfallCurse-Android/commit/f3e140ad33012eb13f883c4954f36e925890405f) passou pela [verificação incremental com NDK r29](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50298168879). A [última verificação de pré-requisitos do APK](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50207120096) apontou a ausência do pacote privado do publisher e das configurações de assinatura Android e Forge. Ainda não há APK desta revisão validado no dispositivo.
+O [código de 18/12](https://github.com/VictorGNW/MoonfallCurse-Android/commit/f3e140ad33012eb13f883c4954f36e925890405f) passou pela [verificação incremental com NDK r29](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50298168879). A [preparação das entradas de teste](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50300025955) encontrou e validou os três arquivos publicados. A [atualização assinada](ANDROID_ACTIONS_BUILD.md) ainda requer o keystore original, suas credenciais e a chave de assinatura do Forge. A variante de testes usa um identificador separado.
 
 ## Integração atual
 

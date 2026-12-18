@@ -13,6 +13,6 @@
 
 Em 18/12, a [verificação ARM64 do Forge](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50297935179) falhou ao compilar uma referência a `std::stop_token` com o NDK padrão do executor. A [verificação com NDK r29](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50298168879) passou. O workflow usa a mesma versão do NDK que a compilação nativa do renderizador.
 
-Em 17/12, os testes de variantes, assinatura e o teste de sinais passaram no [Actions para Linux e Windows](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50204962228). A emissão de um APK ainda depende de credenciais e insumos privados.
+Em 17/12, os testes de variantes, assinatura e o teste de sinais passaram no [Actions para Linux e Windows](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50204962228). Para uma atualização da instalação oficial, o APK e o pacote Forge ainda precisam das assinaturas originais.
 
 Na [execução de 43bf8fe](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/48885973920), falhou `test_flavors` e houve erro adicional no Windows. Na [execução de 36fe5d3](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/44889432291), apareceram falhas de dependência Python, caminhos do Windows e loader. Reproduza o teste relevante no mesmo ambiente antes de atribuir a causa à alteração de uma branch.

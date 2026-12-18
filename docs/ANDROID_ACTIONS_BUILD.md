@@ -2,7 +2,13 @@
 
 O [workflow de APK](../.github/workflows/android-apk-artifact.yml) gera um artefato por execução. A publicação de uma Release é uma etapa separada.
 
-## Escolha a revisão antes de compilar
+## APK de teste independente
+
+O [workflow de teste](https://github.com/VictorGNW/MoonfallCurse-Android/actions/workflows/android-test-apk.yml) usa o código da revisão selecionada, o runtime ARM64 em Release e o aplicativo `mcDebug`. O identificador `org.triaevum.moonfallcurse.test` permite instalar o teste ao lado do aplicativo oficial. O Android mantém os dados e os saves separados. A primeira execução exige preparar o próprio dump compatível no Forge.
+
+O APK usa a assinatura de depuração do SDK. O certificado de teste pode mudar entre execuções. Preserve os dados de teste antes de substituir uma instalação com certificado diferente. O teste não usa as chaves do publisher e não deve ser distribuído como atualização. O artefato `Moonfall-Test-<número>-arm64` inclui o APK verificado pelo `apksigner`, certificado público, SHA-256 e identificação da revisão. O Actions retém o ZIP por sete dias.
+
+## Atualização assinada
 
 1. Abra [Actions → Moonfall Curse Android APK](https://github.com/VictorGNW/MoonfallCurse-Android/actions/workflows/android-apk-artifact.yml) e selecione **Run workflow**.
 2. Selecione a branch que contém o workflow. Deixe `source_ref` vazio para usar o commit do evento ou informe um SHA completo para fixar outra revisão. Confira se os insumos correspondem a ele.
@@ -13,9 +19,11 @@ O workflow usa `github.sha` por padrão. A execução automática acompanha alte
 
 ## Insumos do publisher
 
-A árvore pública depende dos arquivos privados de compilação. O [guia local](../ports/android/MM3D.md) explica a relação entre o código traduzido, o registro A32 e a referência desktop. Mantenha ROMs, chaves, saves e insumos privados fora dos artefatos.
+Sem URL privada, a revisão atual baixa os arquivos A32 e de fontes traduzidas da [release de teste Android](https://github.com/VictorGNW/MoonfallCurse-Android/releases/tag/v0.5.0-beta.1-xclipse-sgsr-test) e usa a [referência desktop](https://github.com/coccofresco/TriAevum/releases/tag/moonfall-curse-v0.5.0-alpha.1). O [verificador](../tools/android/mm3d_test_inputs.py) confere o SHA-256 de cada ZIP, a identidade da tradução no catálogo, o inventário das fontes e a estrutura do registro. Qualquer divergência interrompe a preparação. A versão do aplicativo continua definida na árvore de código.
 
-Disponibilizar **fora do repositório** um ZIP do publisher acessível por URL HTTPS restrita; configurar `MM3D_PUBLISHER_BUNDLE_URL` como **GitHub Actions Secret**. Para autenticação por bearer token, configurar opcionalmente `MM3D_PUBLISHER_BUNDLE_TOKEN`. Pode-se configurar `MM3D_PUBLISHER_BUNDLE_SHA256` em **Actions Variables** para validar o download.
+O ZIP privado tem preferência quando configurado e continua necessário para revisões anteriores sem o verificador. O [guia local](../ports/android/MM3D.md) explica a relação entre o código traduzido, o registro A32 e a referência desktop. Mantenha ROMs, chaves, saves e insumos privados fora dos artefatos.
+
+Para usar um ZIP privado, mantenha-o fora do repositório e configure a URL HTTPS restrita no secret `MM3D_PUBLISHER_BUNDLE_URL`. Para autenticação por bearer token, configurar opcionalmente `MM3D_PUBLISHER_BUNDLE_TOKEN`. Pode-se configurar `MM3D_PUBLISHER_BUNDLE_SHA256` em **Actions Variables** para validar o download.
 
 O ZIP deve conter somente três diretórios na raiz:
 
@@ -30,7 +38,7 @@ A distribuição de material de jogo protegido deve respeitar os direitos aplic�
 ### Assinatura permanente (APK)
 
 Reutilizar os **Secrets** já usados em [android-signing-check.yml](../.github/workflows/android-signing-check.yml):
-`TRIAEVUM_ANDROID_KEYSTORE_B64`, `TRIAEVUM_ANDROID_KEYSTORE_PASS`, `TRIAEVUM_ANDROID_KEY_ALIAS`, `TRIAEVUM_ANDROID_KEY_PASS`, e **Variable** `TRIAEVUM_ANDROID_SIGNER_SHA256`.
+`TRIAEVUM_ANDROID_KEYSTORE_B64`, `TRIAEVUM_ANDROID_KEYSTORE_PASS`, `TRIAEVUM_ANDROID_KEY_ALIAS`, `TRIAEVUM_ANDROID_KEY_PASS`,. O workflow do APK lê a [impressão digital pública](../ports/android/signing/mm3d-apk-cert.sha256) e recusa uma variável `TRIAEVUM_ANDROID_SIGNER_SHA256` divergente. O verificador manual de assinatura também utiliza essa variável.
 
 O pacote Forge exige **outra chave**, Ed25519, cuja chave pública já seja confiável ao Forge distribuído. Para o workflow, fornecer `TRIAEVUM_RELEASE_SIGNING_KEY_B64` em Secret; **não gerar uma chave nova** para contornar falhas de assinatura. A etapa de compilação também lê `TRIAEVUM_RELEASE_SIGNING_PASSPHRASE` para PEM criptografado. Confirme esse suporte no YAML selecionado. Um APK assinado não basta quando o Forge package está sem assinatura válida.
 

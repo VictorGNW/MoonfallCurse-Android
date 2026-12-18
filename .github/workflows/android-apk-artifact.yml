@@ -42,7 +42,6 @@ jobs:
         id: check
         shell: bash
         env:
-          INPUT_URL: ${{ secrets.MM3D_PUBLISHER_BUNDLE_URL }}
           UNSIGNED: ${{ inputs.unsigned_candidate && 'true' || 'false' }}
           APK_KEYSTORE_B64: ${{ secrets.TRIAEVUM_ANDROID_KEYSTORE_B64 }}
           APK_STORE_PASS: ${{ secrets.TRIAEVUM_ANDROID_KEYSTORE_PASS }}
@@ -53,7 +52,6 @@ jobs:
         run: |
           set -euo pipefail
           missing=()
-          if [[ -z "$INPUT_URL" ]]; then missing+=(MM3D_PUBLISHER_BUNDLE_URL); fi
           if [[ "$UNSIGNED" != "true" ]]; then
             [[ -n "$APK_KEYSTORE_B64" ]] || missing+=(TRIAEVUM_ANDROID_KEYSTORE_B64)
             [[ -n "$APK_STORE_PASS" ]] || missing+=(TRIAEVUM_ANDROID_KEYSTORE_PASS)
@@ -80,7 +78,7 @@ jobs:
             exit 1
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
-            echo "Publisher inputs and required signing settings are configured." >> "$GITHUB_STEP_SUMMARY"
+            echo "Signing prerequisites checked. Input validation follows." >> "$GITHUB_STEP_SUMMARY"
           fi
 
   build-apk:
@@ -93,15 +91,6 @@ jobs:
       run:
         shell: bash
     env:
-      INPUT_URL: ${{ secrets.MM3D_PUBLISHER_BUNDLE_URL }}
-      INPUT_TOKEN: ${{ secrets.MM3D_PUBLISHER_BUNDLE_TOKEN }}
-      INPUT_SHA256: ${{ vars.MM3D_PUBLISHER_BUNDLE_SHA256 }}
-      APK_KEYSTORE_B64: ${{ secrets.TRIAEVUM_ANDROID_KEYSTORE_B64 }}
-      TRIAEVUM_ANDROID_KEYSTORE_PASS: ${{ secrets.TRIAEVUM_ANDROID_KEYSTORE_PASS }}
-      TRIAEVUM_ANDROID_KEY_ALIAS: ${{ secrets.TRIAEVUM_ANDROID_KEY_ALIAS }}
-      TRIAEVUM_ANDROID_KEY_PASS: ${{ secrets.TRIAEVUM_ANDROID_KEY_PASS }}
-      TRIAEVUM_ANDROID_SIGNER_SHA256: ${{ needs.prerequisites.outputs.certificate }}
-      FORGE_KEY_B64: ${{ secrets.TRIAEVUM_RELEASE_SIGNING_KEY_B64 }}
       UNSIGNED: ${{ inputs.unsigned_candidate && 'true' || 'false' }}
       CMAKE_BUILD_PARALLEL_LEVEL: "2"
     steps:
@@ -112,11 +101,25 @@ jobs:
           submodules: false
           persist-credentials: false
 
-      - name: Fetch private publisher inputs and verify layout
+      - name: Prepare verified public inputs or the configured publisher bundle
+        env:
+          INPUT_URL: ${{ secrets.MM3D_PUBLISHER_BUNDLE_URL }}
+          INPUT_TOKEN: ${{ secrets.MM3D_PUBLISHER_BUNDLE_TOKEN }}
+          INPUT_SHA256: ${{ vars.MM3D_PUBLISHER_BUNDLE_SHA256 }}
         run: |
           set -euo pipefail
           archive="$RUNNER_TEMP/mm3d-publisher-inputs.zip"
           root="$RUNNER_TEMP/mm3d-publisher-inputs"
+          if [[ -z "$INPUT_URL" ]]; then
+            if [[ ! -f tools/android/mm3d_test_inputs.py ]]; then
+              echo "::error::This older revision requires MM3D_PUBLISHER_BUNDLE_URL"
+              exit 1
+            fi
+            unset INPUT_TOKEN
+            python3 -m tools.android.mm3d_test_inputs "$root"
+            echo "MM3D_INPUT_ROOT=$root" >> "$GITHUB_ENV"
+            exit 0
+          fi
           if [[ -n "$INPUT_TOKEN" ]]; then
             curl --fail --silent --show-error --location --retry 2 -H "Authorization: Bearer $INPUT_TOKEN" -o "$archive" "$INPUT_URL"
           else
@@ -167,6 +170,9 @@ jobs:
           echo "$RUNNER_TEMP/build-venv/bin" >> "$GITHUB_PATH"
 
       - name: Reconstruct publisher signing keys in temporary files
+        env:
+          APK_KEYSTORE_B64: ${{ secrets.TRIAEVUM_ANDROID_KEYSTORE_B64 }}
+          FORGE_KEY_B64: ${{ secrets.TRIAEVUM_RELEASE_SIGNING_KEY_B64 }}
         run: |
           set -euo pipefail
           if [[ "$UNSIGNED" == "true" ]]; then
@@ -181,6 +187,10 @@ jobs:
 
       - name: Compile runtime, ARM64 title, Forge and APK
         env:
+          TRIAEVUM_ANDROID_KEYSTORE_PASS: ${{ secrets.TRIAEVUM_ANDROID_KEYSTORE_PASS }}
+          TRIAEVUM_ANDROID_KEY_ALIAS: ${{ secrets.TRIAEVUM_ANDROID_KEY_ALIAS }}
+          TRIAEVUM_ANDROID_KEY_PASS: ${{ secrets.TRIAEVUM_ANDROID_KEY_PASS }}
+          TRIAEVUM_ANDROID_SIGNER_SHA256: ${{ needs.prerequisites.outputs.certificate }}
           TRIAEVUM_RELEASE_SIGNING_PASSPHRASE: ${{ secrets.TRIAEVUM_RELEASE_SIGNING_PASSPHRASE }}
         run: |
           set -euo pipefail
