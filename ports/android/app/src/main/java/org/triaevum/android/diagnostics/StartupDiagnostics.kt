@@ -62,7 +62,8 @@ object StartupDiagnostics {
         val log = game ?: return
         // The heap first: a long stage (the driver's build string) is cut at the line limit.
         log.record("native [heap ${Debug.getNativeHeapAllocatedSize() shr 20} MiB] $stage")
-        if (stage.startsWith("first_frame_presented ")) TurnipDriver.firstFramePresented()
+        if (stage.startsWith("first_frame_presented ")) TurnipDriver.framePresented(false)
+        if (stage == "first_game_frame_presented") TurnipDriver.framePresented(true)
     }
 
     /**

@@ -1,5 +1,7 @@
+#include "fast/backends/startup_checkpoints.h"
 #include "oot3d_native_preparation_screen.h"
 #include "oot3d_native_window_responsiveness.h"
+#include <string_view>
 
 #include <cstdlib>
 #include <iostream>
@@ -60,6 +62,43 @@ int main() {
         slow.ObserveFrame(2000.0, now += milliseconds(2000));
     Require(slow.Done() && slow.FirstFramesSeconds() >= NativePreparationScreen::kFirstFramesLimitSeconds,
             "slow first frames held the screen past the limit");
+
+    // A queued preparation overlay, even one covering a PICA image, cannot
+    // validate a driver. Delayed presents keep their original classification.
+    Fast::StartupPresentation panvk;
+    constexpr auto faux =
+        "panvk_faux123 v2.0.0 (Mesa 26.3.0-devel (git-30dedff8e1))";
+    panvk.Configure(false, faux);
+    Require(!panvk.GuardStartup(), "incorrect driver ID accepted");
+    panvk.Configure(true, "panvk_faux123 v2.0.01");
+    Require(!panvk.GuardStartup(), "other driver version affected");
+    panvk.Configure(true, faux);
+    NativePreparationScreen mobile(start);
+    Require(!mobile.HoldsGuest(status, start), "ready programs held the guest");
+    panvk.Presented(panvk.Classify(false));
+    mobile.ObserveFrame(350, start + milliseconds(350), panvk.ReadyToReveal());
+    Require(!mobile.Done() && panvk.GuardStartup(),
+            "overlay accepted as a game frame");
+    const auto covered = panvk.Classify(true);
+    panvk.Presented(covered);
+    mobile.ObserveFrame(350, start + milliseconds(700), panvk.ReadyToReveal());
+    Require(mobile.Done() && panvk.GuardStartup(),
+            "first PICA scanout should only reveal the game");
+    panvk.FinishPreparation();
+    panvk.Presented(covered);
+    panvk.Presented(panvk.Classify(false));
+    Require(panvk.GuardStartup(),
+            "late overlay or non-PICA frame cleared the trial");
+    static int reports = 0;
+    Fast::SetStartupCheckpointSink([](const char *event) noexcept {
+      if (std::string_view(event) == "first_game_frame_presented")
+        ++reports;
+    });
+    panvk.Presented(panvk.Classify(true));
+    panvk.Presented(panvk.Classify(true));
+    Fast::SetStartupCheckpointSink(nullptr);
+    Require(!panvk.GuardStartup() && reports == 1,
+            "first visible game frame should complete startup once");
 
     // The window's responsiveness: the longest gap between two pumps.
     Oot3dNativeGame::NativeWindowResponsiveness responsiveness(start);

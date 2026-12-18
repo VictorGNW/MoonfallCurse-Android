@@ -45,13 +45,19 @@ class NativePreparationScreen {
     }
 
     // After a completed host frame of the guest.
-    void ObserveFrame(double milliseconds, Clock::time_point now) noexcept {
-        if (mPhase != Phase::FirstFrames) return;
-        ++mFirstFrames;
-        mSteadyFrames = milliseconds < kSteadyFrameMilliseconds ? mSteadyFrames + 1U : 0U;
-        mFirstFramesSeconds = Seconds(mFirstFramesStart, now);
-        if (mSteadyFrames >= kSteadyFrames || mFirstFramesSeconds >= kFirstFramesLimitSeconds)
-            mPhase = Phase::Done;
+    void ObserveFrame(double milliseconds, Clock::time_point now,
+                      bool revealScanout = false) noexcept {
+      if (mPhase != Phase::FirstFrames)
+        return;
+      ++mFirstFrames;
+      mSteadyFrames =
+          milliseconds < kSteadyFrameMilliseconds ? mSteadyFrames + 1U : 0U;
+      mFirstFramesSeconds = Seconds(mFirstFramesStart, now);
+      // A driver-specific early reveal requires a successful PICA presentation,
+      // not merely a host frame or the progress overlay.
+      if (revealScanout || mSteadyFrames >= kSteadyFrames ||
+          mFirstFramesSeconds >= kFirstFramesLimitSeconds)
+        mPhase = Phase::Done;
     }
 
     [[nodiscard]] Phase CurrentPhase() const noexcept { return mPhase; }

@@ -818,9 +818,24 @@ void GfxRenderingAPIVulkan::StartFrame() {
     mPipelineReplay.Pump = mPipelineReplay.Pending || replay.Schedule.Due(mFrameCounter);
     markStart(2);
 
-    CheckVk(vkWaitForFences(mDevice, 1, &mInFlightFences[mCurrentFrame], VK_TRUE,
-                            std::numeric_limits<uint64_t>::max()),
-            "vkWaitForFences");
+    // Before acquisition no semaphore or fence has been consumed. A timeout
+    // can safely yield to the Android event loop without recycling GPU work.
+    uint64_t startupWait = std::numeric_limits<uint64_t>::max();
+#if defined(__ANDROID__)
+    if (startupPresentation.GuardStartup())
+        startupWait = 250'000'000ULL;
+#endif
+    const auto frameWait = vkWaitForFences(mDevice, 1, &mInFlightFences[mCurrentFrame], VK_TRUE, startupWait);
+#if defined(__ANDROID__)
+    if (frameWait == VK_TIMEOUT && startupWait != std::numeric_limits<uint64_t>::max()) {
+        static bool reported = false;
+        if (!reported)
+            StartupCheckpoint("startup_frame_fence_timeout");
+        reported = true;
+        return;
+    }
+#endif
+    CheckVk(frameWait, "vkWaitForFences");
     markStart(3);
     // A fence handle is reused for another submission below. Retire all image
     // references to its completed submission before resetting it; otherwise a
@@ -896,12 +911,17 @@ void GfxRenderingAPIVulkan::StartFrame() {
         }
         {
             std::lock_guard swapchainLock(mSwapchainCallMutex);
-            acquire = vkAcquireNextImageKHR(
-                mDevice, mSwapchain, std::numeric_limits<uint64_t>::max(),
-                mImageAvailableSemaphores[mCurrentFrame], VK_NULL_HANDLE,
-                &mCurrentImage);
+            acquire = vkAcquireNextImageKHR(mDevice, mSwapchain, startupWait, mImageAvailableSemaphores[mCurrentFrame],
+                                            VK_NULL_HANDLE, &mCurrentImage);
         }
         if (acquire == VK_NOT_READY || acquire == VK_TIMEOUT) {
+#if defined(__ANDROID__)
+            static bool reported = false;
+            if (!reported && startupPresentation.GuardStartup()) {
+                StartupCheckpoint("startup_acquire_timeout");
+                reported = true;
+            }
+#endif
             return;
         }
         if (acquire == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -1231,6 +1251,13 @@ void GfxRenderingAPIVulkan::FinishRender() {
     bool nriPresented = false;
 #if defined(__ANDROID__)
     bool queuedForPresentation = false;
+    const auto startupFrame = startupPresentation.Classify(mNativePicaPresentedThisFrame);
+    if (mNativePicaPresentedThisFrame && startupPresentation.GuardStartup()) {
+        static bool submitted = false;
+        if (!submitted)
+            StartupCheckpoint("first_pica_submitted");
+        submitted = true;
+    }
 #endif
     if (mBenchmarkNoPresent) {
         // Throughput benchmark: the frame is complete once submitted.
@@ -1249,11 +1276,15 @@ void GfxRenderingAPIVulkan::FinishRender() {
         } else {
             nriPresented = true;
 #if defined(__ANDROID__)
+            startupPresentation.Presented(startupFrame);
             queuedForPresentation = true;
 #endif
         }
     } else if (mAsyncPresentSupported) {
         PresentRequest request;
+#if defined(__ANDROID__)
+        request.StartupFrame = startupFrame;
+#endif
         request.Swapchain = mSwapchain;
         request.WaitSemaphore = mRenderFinishedSemaphores[mCurrentImage];
         request.ImageIndex = mCurrentImage;
@@ -1282,6 +1313,8 @@ void GfxRenderingAPIVulkan::FinishRender() {
         }
 #if defined(__ANDROID__)
         queuedForPresentation = present == VK_SUCCESS || present == VK_SUBOPTIMAL_KHR;
+        if (queuedForPresentation)
+            startupPresentation.Presented(startupFrame);
 #endif
         if (present == VK_ERROR_OUT_OF_DATE_KHR) {
             std::fprintf(stderr, "TRIAEVUM_SWAPCHAIN_DIRTY reason=present_out_of_date\n");
@@ -1296,8 +1329,11 @@ void GfxRenderingAPIVulkan::FinishRender() {
             CheckVk(present, "vkQueuePresentKHR");
         }
     }
+#if defined(__ANDROID__)
+    if (queuedForPresentation)
+#endif
     {
-        // The startup report's last renderer step: the first frame was queued.
+        // The first queued frame can be the preparation overlay alone.
         static std::atomic<bool> firstPresentReported{false};
         if (!firstPresentReported.exchange(true, std::memory_order_relaxed))
             StartupCheckpointf("first_frame_presented %ux%u", mSwapchainExtent.width, mSwapchainExtent.height);

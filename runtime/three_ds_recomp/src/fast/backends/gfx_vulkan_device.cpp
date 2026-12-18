@@ -475,6 +475,11 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
         mNativePicaPreparationMode == NativePicaPreparationMode::Hybrid ||
             mNativePicaPreparationMode == NativePicaPreparationMode::Uber,
         driverProperties.driverID, deviceProperties.deviceName);
+#if defined(__ANDROID__)
+    startupPresentation.Configure(driverProperties.driverID == VK_DRIVER_ID_MESA_PANVK, driverProperties.driverInfo);
+    StartupCheckpointf("vulkan_startup gpl=%u panvk_guard=%u async_present=%u", unsigned(libraryPolicy.Enabled),
+                       unsigned(startupPresentation.GuardStartup()), unsigned(queuePlan.AsynchronousPresent));
+#endif
     if (!libraryPolicy.Enabled &&
         Renderer3ds::PicaXclipse960ConservativeCompilation(driverProperties.driverID, deviceProperties.deviceName)) {
         // Compile only pipelines needed by draws and avoid concurrent driver allocations.
@@ -1081,6 +1086,10 @@ void GfxRenderingAPIVulkan::PresentWorkerMain() {
             std::lock_guard swapchainLock(mSwapchainCallMutex);
             present = vkQueuePresentKHR(mPresentQueue, &presentInfo);
         }
+#if defined(__ANDROID__)
+        if (present == VK_SUCCESS || present == VK_SUBOPTIMAL_KHR)
+            startupPresentation.Presented(request.StartupFrame);
+#endif
         if (present == VK_ERROR_OUT_OF_DATE_KHR) {
             mPresentSwapchainDirty.store(true);
         } else if (present == VK_SUBOPTIMAL_KHR) {

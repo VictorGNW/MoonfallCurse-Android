@@ -43,7 +43,18 @@ No **Performance HUD** em modo **Completo**, confira o último campo da linha da
 
 Em Mali-G57, G68 e G78 com páginas de 4 KiB, **Driver da GPU → Automático** tenta o [PanVK faux123 v2.0.0](https://github.com/faux123/panvk-faux123-driver-rg556/releases/tag/v2.0.0) integrado. Dessas três, o autor testou apenas a G57. G68 e G78 precisam de validação em hardware. A G52 não consta na lista do autor e permanece no driver do sistema por padrão, assim como a G78AE, as demais Mali e os aparelhos com páginas de 16 KiB. Uma escolha manual anterior continua valendo.
 
-O diagnóstico registra `panvk_bundled_2.0.0_selected` para o integrado e `panvk_imported_selected` para um ZIP manual. A versão Mesa exibida no HUD pode diferir da versão do pacote. Se aparecer `panvk_unavailable_using_system` ou `panvk_previous_startup_incomplete_using_system`, o jogo voltou ao driver do sistema. Cada opção tem um registro de falha próprio. Se a inicialização parar antes do primeiro quadro, selecione novamente a opção no menu para repetir o teste.
+O diagnóstico registra `panvk_bundled_2.0.0_selected` para o integrado e `panvk_imported_selected` para um ZIP manual. A versão Mesa exibida no HUD pode diferir da versão do pacote. Se aparecer `panvk_unavailable_using_system` ou `panvk_previous_startup_incomplete_using_system`, o jogo voltou ao driver do sistema. Cada opção tem um registro de falha próprio. Se o PanVK parar antes do primeiro quadro do jogo após a preparação, a próxima abertura usará o sistema. Selecione novamente a opção no menu para repetir o teste.
+
+### PanVK e a tela de preparação
+
+O evento `first_frame_presented` pode corresponder apenas à tela de carregamento. Em `First frames`, a espera inicial pelos programas terminou. O jogo já pode produzir imagens sob a tela de preparação. Para o PanVK faux123 v2.0.0, a primeira apresentação PICA aceita pelo Vulkan permite retirar a tela sem esperar dez quadros consecutivos abaixo de 100 ms. Isso pode expor pausas de primeira utilização. Os demais drivers mantêm o critério de estabilidade. A compilação de shaders permanece inalterada.
+
+- `preparation_wait` informa quantos programas terminaram e se o upscaler está pronto. `preparation_first_frames` marca a transição.
+- `first_pica_submitted` marca o envio no caminho protegido. `first_pica_scanout_presented` indica que o Vulkan aceitou uma apresentação com imagem PICA, possivelmente sob a tela de preparação.
+- `preparation_complete` registra a saída. Só `first_game_frame_presented`, com uma imagem PICA posterior sem a tela de preparação, confirma a tentativa do PanVK. A aceitação pelo Vulkan não confirma o conteúdo exibido pelo painel.
+- `startup_frame_fence_timeout` e `startup_acquire_timeout` identificam esperas de 250 ms antes de adquirir a imagem com o faux123 v2.0.0. O loop volta a processar eventos e tenta novamente. O limite se aplica a cada tentativa, sem forçar a reutilização de recursos em uso.
+
+Compare com **Usar driver do sistema** no mesmo aparelho e registre o último evento. Se o painel continuar piscando após `first_game_frame_presented`, investigue a apresentação dos buffers pelo driver e pelo compositor.
 
 1. Registre aparelho, GPU, driver, SHA, resolução, preset, interpolação e temperatura inicial. Use o mesmo save, percurso e duração.
 2. Compare a primeira visita e a repetição com cache aquecido separadamente. Inclua cenas com transparências, sombras, vegetação e transições de interface.

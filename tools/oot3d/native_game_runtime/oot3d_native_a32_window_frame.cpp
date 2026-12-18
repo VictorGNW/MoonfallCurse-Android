@@ -11,6 +11,7 @@
 #include "three_ds_touch_overlay_settings.h"
 #if defined(__ANDROID__)
 #include "android_host.h"
+#include "fast/backends/startup_checkpoints.h"
 
 #include <unistd.h>
 #include <sched.h>
@@ -640,12 +641,15 @@ bool NativeA32WindowSession::RunFrame() {
     const bool previousRendererFrameInactive =
         rendererFrameWasInactive.exchange(false);
     const bool synchronousFrameBegin =
+#if defined(__ANDROID__)
+        // A timed-out startup acquire must not consume a guest refresh.
+        Fast::startupPresentation.GuardStartup() ||
+#endif
         forceSynchronous ||
         renderStream.CurrentMode() ==
             Oot3dNativeGame::NativeRenderCommandStream::Mode::Inline ||
         presentationTransactionActive || previousRendererFrameInactive ||
-        width != guestFrameBeginWidth ||
-        height != guestFrameBeginHeight ||
+        width != guestFrameBeginWidth || height != guestFrameBeginHeight ||
         renderSettings != guestFrameBeginSettings ||
         renderNativePresentation != guestFrameBeginNativePresentation;
     guestFrameBeginWidth = width;
@@ -666,6 +670,12 @@ bool NativeA32WindowSession::RunFrame() {
       renderStream.Submit(beginRendererFrame);
     }
     if (!rendererFrameActive) {
+#if defined(__ANDROID__)
+      if (!preparationScreen.Done() &&
+          preparationHeartbeat->Due(std::chrono::steady_clock::now()))
+        Fast::StartupCheckpointf("preparation_inactive frames=%u",
+                                 preparationScreen.FirstFrames());
+#endif
       // A minimized or changing surface is not a guest/PICA failure. Keep events
       // and UI balanced, but do not consume guest time without an acquired frame.
       if (!presentationScheduler.Restore(presentationStateBeforeFrame, &error)) {
@@ -682,6 +692,14 @@ bool NativeA32WindowSession::RunFrame() {
     preparationStatus = programPreparation != nullptr
         ? programPreparation->PreparationStatus()
         : Fast::Renderer3ds::PicaPreparationStatus{};
+#if defined(__ANDROID__)
+    const bool startingPreparation =
+        preparationScreen.CurrentPhase() ==
+        Oot3dNativeGame::NativePreparationScreen::Phase::Programs;
+    if (startingPreparation && preparationStatus.Ready())
+      Fast::StartupCheckpointf("preparation_first_frames parts=%zu",
+                               preparationStatus.Parts);
+#endif
     if (preparationScreen.HoldsGuest(preparationStatus,
                                      std::chrono::steady_clock::now())) {
       // The guest waits for the initial preparation: its clock does not run
@@ -695,6 +713,12 @@ bool NativeA32WindowSession::RunFrame() {
       renderStream.Submit([&] { window.EndFrame(); }, true);
       const auto holdNow = std::chrono::steady_clock::now();
       if (preparationHeartbeat->Due(holdNow)) {
+#if defined(__ANDROID__)
+        Fast::StartupCheckpointf(
+            "preparation_wait programs=%zu/%zu upscaler_ready=%u",
+            preparationStatus.PreparedParts, preparationStatus.Parts,
+            unsigned(preparationStatus.UpscalerReady));
+#endif
         std::fprintf(stderr,
                      "TRIAEVUM_PREPARATION_PROGRESS prepared=%zu parts=%zu upscaler_ready=%u "
                      "longest_unpumped_ms=%.0f\n",
@@ -1304,10 +1328,32 @@ bool NativeA32WindowSession::RunFrame() {
 #endif
   const auto completedFrameTime = std::chrono::steady_clock::now();
   if (!preparationScreen.Done()) {
+    bool revealScanout = false;
+#if defined(__ANDROID__)
+    revealScanout = Fast::startupPresentation.ReadyToReveal();
+#endif
     preparationScreen.ObserveFrame(
-        std::chrono::duration<double, std::milli>(completedFrameTime - lastCompletedFrameTime).count(),
-        completedFrameTime);
+        std::chrono::duration<double, std::milli>(completedFrameTime -
+                                                  lastCompletedFrameTime)
+            .count(),
+        completedFrameTime, revealScanout);
+#if defined(__ANDROID__)
+    if (!preparationScreen.Done() &&
+        preparationHeartbeat->Due(completedFrameTime))
+      Fast::StartupCheckpointf("preparation_frames count=%u steady=%u",
+                               preparationScreen.FirstFrames(),
+                               preparationScreen.SteadyFrames());
+#endif
     if (preparationScreen.Done()) {
+#if defined(__ANDROID__)
+      // This frame still contains the overlay. Only later frames qualify.
+      renderStream.Submit(
+          [] { Fast::startupPresentation.FinishPreparation(); });
+      Fast::StartupCheckpointf(
+          "preparation_complete frames=%u steady=%u scanout_exit=%u",
+          preparationScreen.FirstFrames(), preparationScreen.SteadyFrames(),
+          unsigned(revealScanout));
+#endif
       std::fprintf(stderr,
                    "TRIAEVUM_INITIAL_PREPARATION parts=%zu startup_seconds=%.3f wait_seconds=%.3f "
                    "first_frames=%u first_frames_seconds=%.3f\n",

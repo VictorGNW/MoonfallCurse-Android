@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
+#include <string_view>
 
 // Startup checkpoints: the named steps of the renderer's startup (Vulkan
 // instance, surface, physical device and driver, logical device, swapchain,
@@ -41,5 +42,47 @@ inline void StartupCheckpointf(const char* format, ...) noexcept {
     va_end(arguments);
     sink(text);
 }
+
+// Android game startup. The render stream snapshots whether the preparation
+// overlay covered this frame before it can reach an asynchronous present worker.
+class StartupPresentation {
+  public:
+    enum class Frame { OverlayOnly, CoveredPica, Game };
+
+    void Configure(bool panvk, std::string_view info) noexcept {
+        mEarlyScanout = panvk && (info == "panvk_faux123 v2.0.0" || info.starts_with("panvk_faux123 v2.0.0 ("));
+    }
+    bool GuardStartup() const noexcept {
+        return mEarlyScanout && !mReported.load();
+    }
+    bool ReadyToReveal() const noexcept {
+        return mEarlyScanout && mScanout.load();
+    }
+    void FinishPreparation() noexcept {
+        mPrepared = true;
+    }
+    Frame Classify(bool pica) const noexcept {
+        if (!pica)
+            return Frame::OverlayOnly;
+        return mPrepared ? Frame::Game : Frame::CoveredPica;
+    }
+
+    void Presented(Frame frame) noexcept {
+        if (frame == Frame::OverlayOnly || mReported.load(std::memory_order_relaxed))
+            return;
+        if (!mScanout.load() && !mScanout.exchange(true))
+            StartupCheckpoint("first_pica_scanout_presented");
+        if (frame == Frame::Game && !mReported.exchange(true))
+            StartupCheckpoint("first_game_frame_presented");
+    }
+
+  private:
+    bool mEarlyScanout = false; // set at device creation, before the frame loop
+    bool mPrepared = false;     // render stream only
+    std::atomic<bool> mScanout{ false };
+    std::atomic<bool> mReported{ false };
+};
+
+inline StartupPresentation startupPresentation;
 
 } // namespace Fast

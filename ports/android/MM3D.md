@@ -100,8 +100,10 @@ The ZIP must contain a single ARM64 library or a `meta.json` with
 `libraryName` beside the named library. The app checks `minApi` when present.
 The native loader verifies the requested Mesa driver ID, Vulkan 1.2 or newer,
 Android surface support and the swapchain extension. A rejected probe falls
-back to system Vulkan. If startup stops before the first frame, the next
-launch skips that driver until you explicitly retry it in the launcher.
+back to system Vulkan. Turnip confirms the first queued frame. PanVK requires
+a successful PICA present after the preparation overlay ends. An interrupted
+trial uses system Vulkan on the next launch until explicitly retried.
+See the [startup diagnostics](../../docs/renderer/MOBILE_VALIDATION.md).
 Check the **Complete** performance HUD for the active driver. The Mesa
 version can differ from the package version. Forge keeps using system Vulkan.
 System, Turnip and PanVK have separate pipeline caches and share portable SPIR-V.

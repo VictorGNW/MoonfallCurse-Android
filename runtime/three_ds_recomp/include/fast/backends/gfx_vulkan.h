@@ -1,5 +1,9 @@
 #pragma once
 
+#if defined(__ANDROID__)
+#include "fast/backends/startup_checkpoints.h"
+#endif
+
 #ifdef ENABLE_OOT3D_VULKAN
 
 #if defined(_WIN32) && !defined(VK_USE_PLATFORM_WIN32_KHR)
@@ -867,6 +871,9 @@ public:
     };
 
     struct PresentRequest {
+#if defined(__ANDROID__)
+        StartupPresentation::Frame StartupFrame = StartupPresentation::Frame::OverlayOnly;
+#endif
         VkSwapchainKHR Swapchain = VK_NULL_HANDLE;
         VkSemaphore WaitSemaphore = VK_NULL_HANDLE;
         uint32_t ImageIndex = 0;

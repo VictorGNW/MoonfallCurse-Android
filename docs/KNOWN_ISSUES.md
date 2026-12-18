@@ -6,6 +6,7 @@
 | O Android recusa a atualização | A versão declarada pela fonte pode ser anterior à instalada. | Registrar o erro e comparar application ID, versionCode e certificado. Preservar dados e saves. |
 | O Forge recusa USA v1.1 | O empacotador atual acrescenta USA v1.1 ao catálogo EUR. Builds anteriores podem ter apenas EUR. | Conferir a [revisão do pacote](DEVELOPMENT_STATUS.md) e os dados do cartucho. |
 | Pausas na primeira execução | O [diagnóstico histórico](DEVELOPMENT_STATUS.md) registrou misses PICA e atraso ao persistir o cache. O limite de tamanho mudou desde então. | [Comparar duas execuções](optimization/PIPELINE_CACHE.md) e correlacionar tempos de CPU e GPU. |
+| PanVK faux123 2.0.0 pisca em “First frames” | Relato na Mali-G615 MC2 com Android 17. O log anterior registrou o primeiro quadro em 1,787 s e encerramento pelo usuário, sem distinguir a tela de preparação do jogo. A causa da cintilação continua em investigação. | Comparar o driver do sistema com o PanVK e verificar os [marcos de apresentação](renderer/MOBILE_VALIDATION.md). |
 | Crash em Xclipse 540 | Há relato sem causa confirmada. | Obter versão do driver, log nativo e última etapa concluída. |
 | Inicialização em Vulkan 1.1 | O [caminho moderno](renderer/MODERN_VULKAN.md) solicita Vulkan 1.2. | Confirmar a seleção do [caminho de compatibilidade](renderer/LEGACY_VULKAN_1_1.md) e a criação da swapchain. |
 

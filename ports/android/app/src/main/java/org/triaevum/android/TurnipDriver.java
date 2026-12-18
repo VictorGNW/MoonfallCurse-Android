@@ -52,6 +52,7 @@ public final class TurnipDriver {
 
     private static final String STARTUP_TRIAL = "startup-trial";
     private static File activeTrial;
+    private static boolean waitForGameFrame;
     private static String selectedDiagnostic;
     private static final long MAX_BYTES = 128L * 1024 * 1024;
 
@@ -171,6 +172,7 @@ public final class TurnipDriver {
                 driverDir = prepareBundledPanvk(context).getAbsolutePath();
             if (selectNative(nativeDir, driverDir, bundled, panvk)) {
                 activeTrial = trial;
+                waitForGameFrame = panvk;
                 selectedDiagnostic = !bundled ? kind + "_imported_selected" :
                     (panvk ? "panvk_bundled_2.0.0_selected" : "turnip_bundled_26.3.0_selected");
                 return selectedDiagnostic;
@@ -181,8 +183,8 @@ public final class TurnipDriver {
         return kind + "_unavailable_using_system";
     }
 
-    public static synchronized void firstFramePresented() {
-        if (activeTrial != null) {
+    public static synchronized void framePresented(boolean gameFrame) {
+        if (activeTrial != null && (!waitForGameFrame || gameFrame)) {
             if (!activeTrial.delete() && activeTrial.exists())
                 Log.w("TriAevum", "Could not clear the Vulkan driver startup trial");
             activeTrial = null;
