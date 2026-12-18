@@ -365,6 +365,12 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
     VkPhysicalDeviceProperties deviceProperties{};
     vkGetPhysicalDeviceProperties(mPhysicalDevice, &deviceProperties);
     const auto& limits = deviceProperties.limits;
+    const VkQueueFlags graphicsFlags = graphicsQueueCount ? queueFamilyProperties[mGraphicsQueueFamily].queueFlags : 0U;
+    VkFormatProperties rawCopyFormat{};
+    if (graphicsFlags & VK_QUEUE_COMPUTE_BIT)
+        vkGetPhysicalDeviceFormatProperties(mPhysicalDevice, VK_FORMAT_R32_UINT, &rawCopyFormat);
+    mPicaTransferCaps =
+        Renderer3ds::PicaTransferCapabilities::From(graphicsFlags, rawCopyFormat.optimalTilingFeatures, limits);
     std::fprintf(stderr, "TRIAEVUM_VULKAN_LIMITS push_constants=%u color_attachments=%u sampled_images=%u samplers=%u uniform_buffers=%u storage_images=%u uniform_alignment=%llu storage_alignment=%llu\n",
         limits.maxPushConstantsSize, limits.maxColorAttachments,
         limits.maxPerStageDescriptorSampledImages, limits.maxPerStageDescriptorSamplers,
@@ -672,11 +678,10 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
     VkFormatProperties astcProperties{};
     vkGetPhysicalDeviceFormatProperties(mPhysicalDevice, VK_FORMAT_ASTC_4x4_UNORM_BLOCK, &astcProperties);
-    mBcnAstcEnabled = bcnRequested && hasVulkan12 && graphicsQueueCount > 0U &&
-        (queueFamilyProperties[mGraphicsQueueFamily].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0U &&
-        supportedFeatures.features.textureCompressionASTC_LDR == VK_TRUE &&
-        vulkan12.shaderFloat16 == VK_TRUE && vulkan12.shaderInt8 == VK_TRUE &&
-        (astcProperties.optimalTilingFeatures & astcRequired) == astcRequired;
+    mBcnAstcEnabled = bcnRequested && hasVulkan12 && mPicaTransferCaps.Compute &&
+                      supportedFeatures.features.textureCompressionASTC_LDR == VK_TRUE &&
+                      vulkan12.shaderFloat16 == VK_TRUE && vulkan12.shaderInt8 == VK_TRUE &&
+                      (astcProperties.optimalTilingFeatures & astcRequired) == astcRequired;
     if (mBcnAstcEnabled) {
         features.textureCompressionASTC_LDR = VK_TRUE;
         vkGetPhysicalDeviceFormatProperties(mPhysicalDevice, VK_FORMAT_ASTC_4x4_SRGB_BLOCK, &astcProperties);

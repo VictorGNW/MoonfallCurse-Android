@@ -765,36 +765,22 @@ bool GfxRenderingAPIVulkan::EnsureRawCopyEncodeResources(uint32_t encodedBytes,
     if (encodedBytes == 0U || mDevice == VK_NULL_HANDLE) {
         return fail("raw PICA copy GPU encode has no output extent");
     }
-    VkPhysicalDeviceProperties properties{};
-    vkGetPhysicalDeviceProperties(mPhysicalDevice, &properties);
-    // The dispatch is recorded on the graphics queue, so its family must be
-    // compute-capable; anything else is refused instead of silently failing at
-    // submit time.
-    uint32_t familyCount = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(mPhysicalDevice, &familyCount, nullptr);
-    std::vector<VkQueueFamilyProperties> families(familyCount);
-    vkGetPhysicalDeviceQueueFamilyProperties(mPhysicalDevice, &familyCount, families.data());
-    if (mGraphicsQueueFamily >= families.size() ||
-        (families[mGraphicsQueueFamily].queueFlags & VK_QUEUE_COMPUTE_BIT) == 0U) {
+    if (!mPicaTransferCaps.Compute) {
         return fail("raw PICA copy GPU encode needs a compute-capable graphics queue");
     }
     // R32_UINT storage is the format the shader needs; when it is absent the
     // copy must fail visibly rather than fall back to something else.
-    VkFormatProperties formatProperties{};
-    vkGetPhysicalDeviceFormatProperties(mPhysicalDevice, VK_FORMAT_R32_UINT, &formatProperties);
-    if ((formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) == 0U ||
-        (formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) == 0U) {
+    if (!mPicaTransferCaps.EncodeR32) {
         return fail("raw PICA copy GPU encode needs R32_UINT storage and transfer-source support");
     }
-    const uint32_t wordCount = (encodedBytes + 3U) / 4U;
+    const uint32_t wordCount = Renderer3ds::PicaRawCopyWords(encodedBytes);
     const uint32_t wordsPerRow = std::min<uint32_t>(wordCount, 1024U);
     const uint32_t rows = (wordCount + wordsPerRow - 1U) / wordsPerRow;
-    if (wordsPerRow == 0U || rows == 0U || rows > properties.limits.maxImageDimension2D ||
-        wordsPerRow > properties.limits.maxImageDimension2D) {
+    if (rows > mPicaTransferCaps.MaxDimension || wordsPerRow > mPicaTransferCaps.MaxDimension) {
         return fail("raw PICA copy GPU encode image extent is out of range");
     }
     const uint64_t groups = (uint64_t{wordCount} + 63U) / 64U;
-    if (groups == 0U || groups > properties.limits.maxComputeWorkGroupCount[0]) {
+    if (groups == 0U || groups > mPicaTransferCaps.MaxGroupsX) {
         return fail("raw PICA copy GPU encode dispatch exceeds the workgroup limit");
     }
     if (mRawCopyEncodeImage.Capacity < static_cast<VkDeviceSize>(wordCount) * 4U) {
@@ -934,7 +920,7 @@ bool GfxRenderingAPIVulkan::RecordRawCopyEncode(
         (uint64_t{width} * 2U + 1U) * imageWidth > 0xFFFFFFFFull) {
         throw std::runtime_error("raw PICA copy GPU encode refuses this geometry");
     }
-    const uint32_t wordCount = (encodedBytes + 3U) / 4U;
+    const uint32_t wordCount = Renderer3ds::PicaRawCopyWords(encodedBytes);
     VkDescriptorImageInfo sourceInfo{};
     sourceInfo.sampler = mRawCopyEncodeSampler;
     sourceInfo.imageView = sourceView;
@@ -1864,8 +1850,10 @@ bool GfxRenderingAPIVulkan::SubmitNativePicaTextureCopy(
         const uint32_t copyBpp = source->Key.ColorFormat == 0U   ? 4U
                                  : source->Key.ColorFormat == 1U ? 3U
                                                                  : 2U;
-        const uint32_t encodedBytes =
-            uint32_t{source->Key.Width} * source->Key.Height * copyBpp;
+        const uint64_t rawSize = uint64_t{ source->Key.Width } * source->Key.Height * copyBpp;
+        if (!rawSize || rawSize > UINT32_MAX)
+            throw std::runtime_error("raw PICA copy has an invalid encoded byte count");
+        const auto encodedBytes = static_cast<uint32_t>(rawSize);
         // The copy's byte walk in native addresses, before anything is recorded:
         // it decides whether the copy may be sampled as an image, and it is what
         // the guest writeback materializes.

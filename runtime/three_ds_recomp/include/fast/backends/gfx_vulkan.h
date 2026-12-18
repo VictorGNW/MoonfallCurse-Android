@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include "fast/backends/gpu_copy_image_pool.h"
+#include "fast/backends/pica_mip_transfer.h"
 #include "fast/renderer3ds/mobile_memory.h"
 #include "fast/extension/pica_uniform_layout.h"
 #include "fast/renderer/spirv_cache.h"
@@ -1399,6 +1400,7 @@ public:
     VkDevice mDevice = VK_NULL_HANDLE;
     VkPipelineCache mPipelineCache = VK_NULL_HANDLE;
     uint32_t mGraphicsQueueFamily = 0;
+    Renderer3ds::PicaTransferCapabilities mPicaTransferCaps{};
     uint32_t mPresentQueueFamily = 0;
     VkQueue mGraphicsQueue = VK_NULL_HANDLE;
     VkQueue mPresentQueue = VK_NULL_HANDLE;

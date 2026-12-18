@@ -1,7 +1,6 @@
 // Native PICA on Vulkan: texture records, storage, uploads and materials.
 #ifdef ENABLE_OOT3D_VULKAN
 #include "gfx_vulkan_pica_internal.h"
-#include "fast/backends/pica_mip_transfer.h"
 #include "fast/renderer3ds/mobile_resource_signals.h"
 #include "fast/extension/grass_gpu_memory.h"
 #include "oot3d/renderer/azahar_texture_pack.h"
@@ -995,7 +994,7 @@ void GfxRenderingAPIVulkan::CreateNativePicaTextureImage(
         auto copies = std::span(regions).first(mipLevels);
         Renderer3ds::FillMipCopies(copies, start, width, height);
         Renderer3ds::RecordMipTransfer(mCommandBuffers[mCurrentFrame], frame.VertexBuffer.Buffer, texture.Image, copies,
-                                       false);
+                                       false, mPicaTransferCaps);
         mMobileDrawStats.BatchedMips += mipLevels;
     } else {
         size_t offset = 0U;
@@ -1059,7 +1058,7 @@ void GfxRenderingAPIVulkan::UploadNativePicaTextureRows(
     copy.imageOffset.y = static_cast<int32_t>(rowOffset);
     copy.imageExtent = {width, rowCount, 1U};
     Renderer3ds::RecordMipTransfer(mCommandBuffers[mCurrentFrame], frame.VertexBuffer.Buffer, texture.Image,
-                                   std::span(&copy, 1), rowOffset != 0);
+                                   std::span(&copy, 1), rowOffset != 0, mPicaTransferCaps);
 }
 
 void GfxRenderingAPIVulkan::RetireNativePicaTexture(TextureRecord& texture) {

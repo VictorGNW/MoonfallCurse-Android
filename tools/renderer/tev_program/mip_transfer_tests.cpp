@@ -4,7 +4,8 @@
 
 using namespace Fast::Renderer3ds;
 
-static void RoundTrip(Gpu& gpu, VkFormat format, uint32_t width, uint32_t height, uint32_t levels) {
+static void RoundTrip(Gpu& gpu, VkFormat format, uint32_t width, uint32_t height, uint32_t levels,
+                      const PicaTransferCapabilities& caps) {
     const auto size = DecodedMipBytes(width, height, levels).value();
     const auto device = gpu.Device;
     auto source = gpu.MakeBuffer(size + 16, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
@@ -45,13 +46,13 @@ static void RoundTrip(Gpu& gpu, VkFormat format, uint32_t width, uint32_t height
 
     std::vector<VkBufferImageCopy> copies(levels);
     FillMipCopies(copies, 16, width, height);
-    RecordMipTransfer(cmd, source.Handle, image, copies, false);
+    RecordMipTransfer(cmd, source.Handle, image, copies, false, caps);
     // Exercise a partial replacement without discarding earlier rows.
     if (height > 1) {
         auto row = copies[0];
         row.imageOffset.y = 1;
         row.imageExtent.height = 1;
-        RecordMipTransfer(cmd, source.Handle, image, std::span(&row, 1), true);
+        RecordMipTransfer(cmd, source.Handle, image, std::span(&row, 1), true, caps);
     }
     VkImageMemoryBarrier read{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     read.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -98,12 +99,34 @@ int main() {
     try {
         Require(!DecodedMipBytes(1, 1, 2) && !DecodedMipBytes(8, 4, 0) &&
                 !DecodedMipBytes(0, 8, 1) && !DecodedMipBytes(UINT32_MAX, UINT32_MAX, 1), "invalid chain accepted");
+        static_assert(PicaRawCopyWords(0) == 0 && PicaRawCopyWords(4) == 1 &&
+                      PicaRawCopyWords(5) == 2 && PicaRawCopyWords(UINT32_MAX) == (1U << 30));
+        constexpr auto full = VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+        VkPhysicalDeviceLimits limits{};
+        limits.maxImageDimension2D = 1024;
+        limits.maxComputeWorkGroupCount[0] = 123;
+        const auto graphics = PicaTransferCapabilities::From(VK_QUEUE_GRAPHICS_BIT, full, limits);
+        Require(!graphics.Compute && !graphics.EncodeR32 &&
+                graphics.Readers() == (VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT),
+                "graphics-only barrier uses unsupported stages");
+        const auto both = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
+        const auto combined = PicaTransferCapabilities::From(both, full, limits);
+        Require(combined.Compute && combined.EncodeR32 && combined.MaxDimension == 1024 &&
+                combined.MaxGroupsX == 123 && (combined.Readers() & VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT),
+                "lost compute access or device limits");
+        for (auto missing : {VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT, VK_FORMAT_FEATURE_TRANSFER_SRC_BIT})
+            Require(!PicaTransferCapabilities::From(both, missing, limits).EncodeR32, "partial R32 support accepted");
         Gpu gpu;
+        uint32_t count = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(gpu.Physical, &count, nullptr);
+        std::vector<VkQueueFamilyProperties> families(count);
+        vkGetPhysicalDeviceQueueFamilyProperties(gpu.Physical, &count, families.data());
+        const auto caps = PicaTransferCapabilities::From(families.at(gpu.Family).queueFlags, 0, {});
         for (auto format : {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R32_UINT}) {
-            RoundTrip(gpu, format, 1, 1, 1);
-            RoundTrip(gpu, format, 63, 17, 6);
-            RoundTrip(gpu, format, 1, 32, 6);
-            RoundTrip(gpu, format, 256, 128, 9);
+            RoundTrip(gpu, format, 1, 1, 1, graphics);
+            RoundTrip(gpu, format, 63, 17, 6, graphics);
+            RoundTrip(gpu, format, 1, 32, 6, caps);
+            RoundTrip(gpu, format, 256, 128, 9, caps);
         }
         return 0;
     } catch (const std::exception& ex) {

@@ -6,6 +6,8 @@ on:
       - "runtime/three_ds_recomp/**"
       - "tools/oot3d/native_game_runtime/oot3d_native_presentation_pacer.*"
       - "tools/oot3d/native_game_runtime/android_wake_margin.h"
+      - "tools/oot3d/native_pica_frontend/oot3d_native_pica_aot_compiler.cpp"
+      - "tools/renderer/pipeline_prepare/**"
       - "tools/renderer/tev_program/presentation_pacer_tests.cpp"
       - "scripts/hnr/**"
       - "tools/renderer/tev_program/mip_transfer_tests.cpp"
@@ -16,6 +18,7 @@ on:
       - "tools/renderer/tev_program/mip_transfer_tests.cpp"
       - "tools/renderer/tev_program/presentation_pacer_tests.cpp"
       - "tools/oot3d/**"
+      - "tools/renderer/pipeline_prepare/**"
       - "tools/android/**"
       - "scripts/hnr/**"
       - ".github/workflows/mobile-checks.yml"
@@ -46,7 +49,28 @@ jobs:
       - name: Install Vulkan headers
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libvulkan-dev libshaderc-dev mesa-vulkan-drivers
+          sudo apt-get install -y --no-install-recommends libvulkan-dev libshaderc-dev mesa-vulkan-drivers nlohmann-json3-dev
+      - name: Fetch the renderer's pinned NRI revision for the Forge compile check
+        uses: actions/checkout@v4
+        with:
+          repository: NVIDIA-RTX/NRI
+          ref: 4b485316463969f182db15e67aad2aec2f40a3d7
+          path: .native-deps/nri
+          persist-credentials: false
+      - name: Compile Android Forge entry points and mip transfer test for ARM64
+        run: |
+          cmake -DNRI_SOURCE_DIR="$PWD/.native-deps/nri" \
+            -P runtime/three_ds_recomp/cmake/patches/nri_graphics_pipeline_libraries.cmake
+          # Keep host C/C++ system headers out of the Android compiler search path.
+          mkdir -p "$RUNNER_TEMP/forge-headers"
+          cp -R /usr/include/{nlohmann,shaderc} "$RUNNER_TEMP/forge-headers/"
+          "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang++" \
+            -std=c++20 -c -DTRIAEVUM_TOOL_LIBRARY -DTRIAEVUM_MM3D_BUILTIN_SHADER_PACKS=1 \
+            -DENABLE_RENDERER3DS_NRI -DENABLE_RENDERER3DS_VULKAN -I.native-deps/nri/Include \
+            -Iruntime/three_ds_recomp/include -Itools/oot3d/native_pica_frontend -I"$RUNNER_TEMP/forge-headers" \
+            tools/renderer/pipeline_prepare/main.cpp \
+            tools/oot3d/native_pica_frontend/oot3d_native_pica_aot_compiler.cpp \
+            tools/renderer/tev_program/mip_transfer_tests.cpp
       - name: Check bounded SPIR-V storage and Vulkan mip transfers
         run: |
           cmake -S tools/renderer/shader_cache -B "$RUNNER_TEMP/cache" -DTEST_SHADERC_COMPILER=OFF
