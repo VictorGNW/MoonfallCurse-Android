@@ -77,7 +77,7 @@ A [primeira medição de b6901a47](../PROGRESSO.md) abrange 7.440 quadros. A med
 
 No Mesa llvmpipe com LLVM 19, os modos de materiais diretos e complexos passaram em 4.096 casos cada. A referência escalar passou a dividir por 255 como o avaliador de produção. Isso eliminou as 22 divergências de arredondamento sem ampliar a tolerância. As cinco cópias de textura somaram 614.400 pixels sem diferenças.
 
-O teste procedural original excedia o limite de 30 segundos por envio. Os lotes menores preservam as 60 configurações. Com o compilador padrão, a execução atingiu o antigo limite total de 180 segundos. Com a opção de diagnóstico do Mesa abaixo, as 1.920 amostras passaram sem diferenças em 124 segundos. O limite total passou para 600 segundos e o limite por envio foi mantido. A execução completa com o compilador padrão ainda precisa ser confirmada.
+O teste procedural original excedia o limite de 30 segundos por envio. Os lotes menores preservam as 60 configurações. Com o compilador padrão, a execução atingiu o antigo limite total de 180 segundos. Com a opção de diagnóstico do Mesa abaixo, as 1.920 amostras passaram sem diferenças em 124 segundos. O limite total passou para 600 segundos e o limite por envio foi mantido. Com o novo limite e o compilador padrão, as mesmas 1.920 amostras passaram em 236 segundos com erro máximo zero.
 
 Em uma árvore CMake dos testes TEV já compilada, use os comandos abaixo. A variável do Mesa vale apenas para o segundo comando.
 
@@ -86,4 +86,6 @@ ctest --test-dir "$TEV_BUILD" -R '^pica_(tev_gpu|tev_direct_materials|tev_comple
 GALLIVM_PERF=nopt ctest --test-dir "$TEV_BUILD" -R '^pica_proctex_gpu$' --output-on-failure
 ```
 
-Estes resultados verificam cálculos em Vulkan por software. O desempenho e a imagem em Android exigem medições no aparelho.
+A [compilação nativa ARM64](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50207120117) da revisão `7be8826` passou com o NDK r29, inclusive na ligação do renderizador PICA/Vulkan/NRI. O artefato contém apenas o registro da compilação e o inventário das bibliotecas.
+
+Os testes de imagem verificam cálculos em Vulkan por software. O desempenho e a imagem em Android exigem medições no aparelho.
