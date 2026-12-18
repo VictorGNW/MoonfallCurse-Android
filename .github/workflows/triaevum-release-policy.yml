@@ -38,7 +38,8 @@ on:
 
 jobs:
   windows-forge-contracts:
-    runs-on: windows-latest
+    # Keep the installed LLVM and the VS 2022 STL on a compatible toolchain.
+    runs-on: windows-2022
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -52,12 +53,7 @@ jobs:
           # Avoid the runner's 8.3 user-profile alias in path identity fixtures.
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-        shell: cmd
-        run: |
-          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_ROOT=%%i"
-          if not defined VS_ROOT exit /b 1
-          call "%VS_ROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
-          python -m unittest discover tools/triaevum_release -p "test_*.py" -v
+        run: python -m unittest discover tools/triaevum_release -p "test_*.py" -v
       - name: Build and execute the real Windows title ABI with synthetic input
         shell: pwsh
         run: |
