@@ -1,10 +1,11 @@
-#include "fast/renderer/cache_file.h"
-#include <optional>
+#include "fast/extension/builtin_pass_shaders.h"
 #include "fast/extension/pica_aot_shader_pack.h"
 #include "fast/extension/pica_scanout_effects.h"
-#include "fast/extension/builtin_pass_shaders.h"
+#include "fast/renderer/cache_file.h"
+#include "fast/renderer/preparation_threads.h"
 #include "fast/renderer/shaderc_compiler.h"
 #include "fast/renderer/spirv_cache.h"
+#include <optional>
 
 #include <algorithm>
 #include <atomic>
@@ -362,10 +363,13 @@ int TriAevumPassCompilerMain(int argc, char** argv) {
         appendU32(header, static_cast<uint32_t>(jobs.size()));
         appendU32(header, 0U);
         header.resize(kHeaderBytes + jobs.size() * kEntryBytes, 0U);
-        packFile.write(reinterpret_cast<const char*>(header.data()), static_cast<std::streamsize>(header.size()));
-        std::vector<uint8_t> table;
-        table.reserve(jobs.size() * kEntryBytes);
+        packFile.write(reinterpret_cast<const char *>(header.data()),
+                       static_cast<std::streamsize>(header.size()));
         uint64_t packBytes = header.size();
+        // The placeholder has already been written. Reuse the same allocation
+        // for the completed index instead of keeping two full tables.
+        auto &table = header;
+        table.clear();
 
         const auto compileStart = std::chrono::steady_clock::now();
         const size_t batchSize = std::max<size_t>(64U, size_t{workers} * 16U);
@@ -373,34 +377,44 @@ int TriAevumPassCompilerMain(int argc, char** argv) {
         const size_t batchEnd = std::min(packOrder.size(), batchBegin + batchSize);
         std::atomic<size_t> next{batchBegin};
         std::atomic<bool> failed{false};
-        std::vector<std::thread> threads;
-        for (unsigned worker = 0; worker < workers; ++worker) {
-            threads.emplace_back([&] {
-                // A fully cached batch never initializes glslang.
-                std::optional<shaderc::Compiler> compiler;
-                for (size_t position = next++; position < batchEnd && !failed; position = next++) {
-                    auto& job = jobs[packOrder[position]];
-                    try {
-                        const auto compile = [&] {
-                            if (!compiler) compiler.emplace();
-                            return CompileShader(*compiler, job.Source, job.Stage, job.SourceName);
-                        };
-                        job.Spirv = cache.Enabled()
-                            ? cache.Resolve(job.Source,
-                                            job.Stage == PicaAotShaderStage::Vertex
-                                                ? Fast::Renderer::SpirvStage::Vertex
-                                                : Fast::Renderer::SpirvStage::Fragment,
-                                            compile)
-                            : compile();
-                    } catch (const std::exception& exception) {
-                        job.Error = exception.what();
-                        failed = true;
-                    }
-                }
-            });
+        const auto compileBatch = [&] {
+          // A fully cached batch never initializes glslang.
+          std::optional<shaderc::Compiler> compiler;
+          for (size_t position = next++; position < batchEnd && !failed;
+               position = next++) {
+            auto &job = jobs[packOrder[position]];
+            try {
+              const auto compile = [&] {
+                if (!compiler)
+                  compiler.emplace();
+                return CompileShader(*compiler, job.Source, job.Stage,
+                                     job.SourceName);
+              };
+              job.Spirv = cache.Enabled()
+                              ? cache.Resolve(
+                                    job.Source,
+                                    job.Stage == PicaAotShaderStage::Vertex
+                                        ? Fast::Renderer::SpirvStage::Vertex
+                                        : Fast::Renderer::SpirvStage::Fragment,
+                                    compile)
+                              : compile();
+            } catch (const std::exception &exception) {
+              job.Error = exception.what();
+              failed = true;
+            }
+          }
+        };
+        // The caller also compiles. Even if the system refuses every new
+        // thread, the batch is drained in the same deterministic pack order.
+        Fast::Renderer::PreparationThreads threads;
+        const auto participants =
+            std::min<size_t>(workers, batchEnd - batchBegin);
+        for (size_t worker = 1; worker < participants; ++worker) {
+          if (!threads.TryStart(compileBatch))
+            break;
         }
-        for (auto& thread : threads)
-            thread.join();
+        compileBatch();
+        threads.Join();
         for (size_t position = batchBegin; position < batchEnd; ++position) {
             auto& job = jobs[packOrder[position]];
             if (!job.Error.empty())
@@ -430,13 +444,15 @@ int TriAevumPassCompilerMain(int argc, char** argv) {
                 throw std::runtime_error("PICA AOT shader pack exceeds its size limit");
             job.SpirvWords = spirv.size();
             job.SpirvHash = HashWords(spirv);
-            job.Spirv = {};
-            job.Source = {};
+            // Assignment from {} can retain capacity across the whole pack.
+            std::vector<uint32_t>().swap(job.Spirv);
+            std::string().swap(job.Source);
         }
         }
         packFile.seekp(static_cast<std::streamoff>(kHeaderBytes));
         packFile.write(reinterpret_cast<const char*>(table.data()), static_cast<std::streamsize>(table.size()));
         packFile.close();
+        std::vector<uint8_t>().swap(table);
         if (!packFile) throw std::runtime_error("could not write PICA AOT shader pack");
         const double compileSeconds = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - compileStart).count();

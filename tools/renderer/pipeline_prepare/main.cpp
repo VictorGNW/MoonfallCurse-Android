@@ -8,6 +8,7 @@
 #include "headless_device.h"
 #include "fast/extension/pica_pipeline_preparation.h"
 #include "fast/renderer/preparation_host.h"
+#include "fast/renderer/preparation_threads.h"
 #include "fast/renderer/title_program_pack.h"
 #include <memory>
 #include "fast/renderer3ds/pipeline_cache_flusher.h"
@@ -99,28 +100,41 @@ struct ParallelPreparation {
         const auto begin = std::chrono::steady_clock::now();
         Threads = std::min<unsigned>(std::max(1U, workers),
                                      static_cast<unsigned>(std::min<size_t>(count, Renderer::kPreparationWorkerLimit)));
-        std::vector<std::thread> threads;
-        Running = Threads;
-        for (unsigned thread = 0; thread < Threads; ++thread) {
-            threads.emplace_back([&] {
-                Renderer::LowerPreparationThreadPriority();
-                while (!Cancelled) {
-                    // Decided before taking an item: the compiler working set
-                    // of one more concurrent creation may not fit this machine.
-                    if (Renderer::ShouldRetirePreparationWorker(Renderer::QueryHostMemory(), Running.load())) {
-                        unsigned running = Running.load();
-                        if (running > 1U && Running.compare_exchange_strong(running, running - 1U)) {
-                            ++RetiredForMemory;
-                            return;
-                        }
-                        continue;
+        // Publish the actual worker count before the first memory check.
+        // Otherwise a partial start can leave a phantom worker in Running.
+        std::mutex startup;
+        Renderer::PreparationThreads threads;
+        const auto run = [&] {
+            { std::lock_guard ready(startup); }
+            Renderer::LowerPreparationThreadPriority();
+            while (!Cancelled) {
+                unsigned running = Running.load();
+                if (running > 1 && Renderer::ShouldRetirePreparationWorker(Renderer::QueryHostMemory(), running)) {
+                    if (Running.compare_exchange_strong(running, running - 1U)) {
+                        ++RetiredForMemory;
+                        return;
                     }
-                    const size_t index = Next++;
-                    if (index >= count) break;
-                    Attempt(index, prepare);
+                    continue;
                 }
-                --Running;
-            });
+                const size_t index = Next++;
+                if (index >= count) break;
+                Attempt(index, prepare);
+            }
+            --Running;
+        };
+        {
+            std::lock_guard lock(startup);
+            const unsigned requested = Threads;
+            Threads = 0;
+            while (Threads < requested && threads.TryStart(run)) ++Threads;
+            Running = Threads;
+        }
+        if (!Threads) {
+            for (size_t index = 0; index < count; ++index) {
+                if (cancelled()) { Cancelled = true; break; }
+                Attempt(index, prepare);
+                progress(Attempted.load(), Prepared.load(), Failed.load(), LastError);
+            }
         }
         size_t reported = 0;
         while (Running != 0) {
@@ -132,7 +146,7 @@ struct ParallelPreparation {
             std::lock_guard lock(ErrorMutex);
             progress(attempted, Prepared.load(), Failed.load(), LastError);
         }
-        for (auto& worker : threads) worker.join();
+        threads.Join();
         std::vector<size_t> failed;
         {
             std::lock_guard lock(ErrorMutex);
@@ -261,14 +275,18 @@ int TriAevumPipelinePrepareMain(int argc, char** argv) {
                 throw std::runtime_error("pipeline manifest and shader pack schema differ");
             observations += manifest.Entries().size();
             for (const auto& entry : manifest.Entries()) {
-                auto [position, inserted] = unique.emplace(entry.StructuralId(), entry);
+                auto [position, inserted] = unique.try_emplace(entry.StructuralId(), entry);
                 if (!inserted && !position->second.StructurallyEquivalent(entry))
                     throw std::runtime_error("pipeline manifest structural collision");
                 if (unique.size() > 65536) throw std::runtime_error("pipeline union exceeds recipe budget");
             }
         }
-        std::vector<Fast::Extension::PicaGraphicsPipelineManifestEntry> entries;
-        for (auto& [id, entry] : unique) entries.push_back(std::move(entry));
+        // The map owns the recipes until all workers and retries finish.
+        // Index its stable nodes rather than allocating a second full copy.
+        std::vector<const Fast::Extension::PicaGraphicsPipelineManifestEntry*> entries;
+        entries.reserve(unique.size());
+        for (const auto& [id, entry] : unique) entries.push_back(&entry);
+        const size_t recipeCount = entries.size();
 #if defined(__ANDROID__)
         // The installer and the Vulkan driver share a constrained process.
         // Check immediately before opening the device, after reading recipes.
@@ -374,7 +392,7 @@ int TriAevumPipelinePrepareMain(int argc, char** argv) {
         }, cancelled, progress);
         if (!startup.Cancelled)
             recipes.Run(entries.size(), workers, [&](size_t index, std::string& why) {
-                const auto item = Fast::Extension::ResolvePicaPipelinePreparationItem(entries[index], pack, depthFormat,
+                const auto item = Fast::Extension::ResolvePicaPipelinePreparationItem(*entries[index], pack, depthFormat,
                                                                                 &Fast::Extension::FindPicaBuiltInFragmentSpirv);
                 const bool prepared = bridge.PreparePipeline(item.Descriptor);
                 if (!prepared) why = "NRI rejected pipeline " + std::to_string(index);
@@ -384,6 +402,8 @@ int TriAevumPipelinePrepareMain(int argc, char** argv) {
                          last.empty() ? startup.LastError : last);
             });
         flusher.Stop();
+        entries.clear();
+        unique.clear(); // Reclaim recipe storage before the driver snapshot.
         const auto flushes = flusher.Stats();
         const auto cache = bridge.GetPipelineCacheData();
         if (cache.empty()) {
@@ -404,7 +424,7 @@ int TriAevumPipelinePrepareMain(int argc, char** argv) {
         Json report{{"format", "triaevum_device_pipeline_preparation_v1"},
             {"device_pipeline_prewarm", complete ? "complete" : wasCancelled ? "cancelled" : "partial"},
             {"total", total}, {"prepared", prepared}, {"failed", failed}, {"error", lastError},
-            {"manifest_count", manifests.size()}, {"input_recipes", observations}, {"recipes", entries.size()},
+            {"manifest_count", manifests.size()}, {"input_recipes", observations}, {"recipes", recipeCount},
             {"startup_programs_requested", startupPrograms}, {"pipeline_libraries", device.PipelineLibraries},
             {"startup_parts", parts.size()}, {"startup_prepared", startup.Prepared.load()},
             {"startup_failed", startup.Failed.load()}, {"startup_threads", startup.Threads},

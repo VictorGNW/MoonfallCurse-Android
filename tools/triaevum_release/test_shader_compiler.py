@@ -32,7 +32,7 @@ class ShaderCompilerTests(unittest.TestCase):
                     check=True, capture_output=True, timeout=60)
                 return json.loads(manifest.read_text())
             cold = prepare()
-            self.assertGreaterEqual(cold["modules"], 22)
+            self.assertGreaterEqual(cold["modules"], 72)
             self.assertEqual(cold["builtin_hits"], cold["modules"])
             self.assertEqual(cold["compiled"], 0)
             self.assertEqual(cold["writes"], 0)
@@ -44,6 +44,34 @@ class ShaderCompilerTests(unittest.TestCase):
                 self.assertEqual(receipt["hits"], receipt["disk_hits"] + receipt["builtin_hits"])
                 self.assertEqual(receipt["compiled"], 0)
                 self.assertEqual(receipt["writes"], 0)
+
+    def test_multibatch_pack_order_across_worker_counts_and_cache_restart(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            inventory = root / "input.json"
+            shaders = [inventory_source(
+                f"#version 450\nvoid main(){{gl_Position=vec4({i}.0,0,0,1);}}\n") for i in range(67)]
+            inventory.write_text(json.dumps({"format": "oot3d_pica_effective_shader_inventory_v1",
+                "descriptor_schema_version": 3, "shaders": shaders}))
+
+            def prepare(name, jobs, cache):
+                pack, manifest = root / (name + ".o3ps"), root / (name + ".json")
+                subprocess.run([os.environ["TRIAEVUM_TEST_SHADER_COMPILER"],
+                    "--inventory", str(inventory), "--compile-cache", str(root / cache),
+                    "--jobs", str(jobs), "--pack", str(pack), "--manifest", str(manifest)],
+                    check=True, capture_output=True, timeout=60)
+                report = json.loads(manifest.read_text())
+                return pack.read_bytes(), report["shaders"], report["compilation"]["cache"]
+
+            serial = prepare("serial", 1, "cache1")
+            parallel = prepare("parallel", 3, "cache2")
+            warm = prepare("warm", 2, "cache2")
+            self.assertEqual(serial[:2], parallel[:2])
+            self.assertEqual(serial[:2], warm[:2])
+            self.assertGreaterEqual(serial[2]["compiled"], len(shaders))
+            self.assertEqual(parallel[2]["compiled"], serial[2]["compiled"])
+            self.assertEqual(warm[2]["hits"], serial[2]["compiled"])
+            self.assertEqual(warm[2]["compiled"], 0)
 
     def test_compile_cache_restart_damage_and_failed_publication(self):
         with tempfile.TemporaryDirectory() as temporary:

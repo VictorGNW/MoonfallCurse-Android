@@ -17,10 +17,12 @@ static void Check(bool ok, const std::string& message) {
 }
 
 int main(int argc, char** argv) try {
-    Check(argc == 2 || (argc == 3 && std::string_view(argv[1]) == "--compile-benchmark"),
-          "usage: build_pass_artifacts builtin_pass.spvpack|--check|--compile-benchmark ROUNDS");
-    const bool check = std::string_view(argv[1]) == "--check";
-    const bool benchmark = std::string_view(argv[1]) == "--compile-benchmark";
+    const std::string_view option = argc > 1 ? argv[1] : "";
+    const bool refresh = option == "--refresh";
+    const bool check = option == "--check";
+    const bool benchmark = option == "--compile-benchmark";
+    Check((refresh || benchmark) ? argc == 3 : argc == 2,
+          "usage: build_pass_artifacts [--refresh] builtin_pass.spvpack|--check|--compile-benchmark ROUNDS");
     auto passes = Fast::Extension::BuildBuiltinPassShaders();
     const auto nativePassCount = passes.size();
     // The compatibility scanout uses the older Vulkan 1.1 descriptor contract.
@@ -153,7 +155,14 @@ int main(int argc, char** argv) try {
             wrongDefines.emplace_back("UNDECLARED_VARIANT", "1");
             Check(FindPassShaderArtifact(BuiltinPassArtifacts(), pass.Source, pass.Stage, wrongDefines).empty(), "macro mutation accepted");
         }
-        auto& entry = pack.Add(Fast::Renderer::SpirvPackKind::Pass, {result.cbegin(), result.cend()});
+        // A catalogue refresh preserves the shipped binaries of unaffected
+        // passes. Full regeneration remains the default for toolchain changes.
+        const auto existing = refresh
+            ? FindPassShaderArtifact(BuiltinPassArtifacts(), pass.Source, pass.Stage, pass.Defines, minor)
+            : std::span<const uint32_t>{};
+        auto& entry = pack.Add(Fast::Renderer::SpirvPackKind::Pass, existing.empty()
+            ? std::vector<uint32_t>(result.cbegin(), result.cend())
+            : std::vector<uint32_t>(existing.begin(), existing.end()));
         entry.Stage = uint32_t(pass.Stage);
         entry.VulkanMinor = minor;
         entry.Source = pack.Keep(pass.Source);
@@ -165,6 +174,6 @@ int main(int argc, char** argv) try {
         Check(runtimeResolver.BuiltinArtifactHits() == nativePassCount && runtimeResolver.Stats().Requests == 0,
               "built-in resolution touched compiler/disk cache");
     }
-    else pack.Write(argv[1]);
+    else pack.Write(argv[refresh ? 2 : 1]);
     std::cout << "builtin_pass_artifacts=" << index << '\n';
 } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

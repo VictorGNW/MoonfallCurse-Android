@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <exception>
 #include <string>
+#include <system_error>
 #include <utility>
 
 namespace Fast::Renderer3ds {
@@ -34,7 +35,18 @@ void PipelineCacheFlusher::Start(std::filesystem::path path, VulkanPipelineCache
         mStatistics = {};
         mLastFlush = std::chrono::steady_clock::now();
     }
-    mThread = std::thread([this] { Worker(); });
+    try {
+        mThread = std::thread([this] { Worker(); });
+    } catch (const std::system_error&) {
+        // Periodic writes are optional. Both Forge and the renderer can
+        // still store the completed cache on their normal shutdown path.
+        mSnapshot = {};
+        {
+            std::lock_guard lock(mMutex);
+            mStopping = true;
+        }
+        std::fprintf(stderr, "TRIAEVUM_NRI_PIPELINE_CACHE_FLUSH result=worker_unavailable\n");
+    }
 }
 
 void PipelineCacheFlusher::Notice(uint64_t createdTotal) {
