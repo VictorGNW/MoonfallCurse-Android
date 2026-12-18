@@ -4,6 +4,9 @@
 #include <chrono>
 #include <cstdint>
 #include "native_presentation_thread_scope.h"
+#if defined(__ANDROID__)
+#include "android_wake_margin.h"
+#endif
 
 namespace Oot3dNativeGame {
 
@@ -87,6 +90,10 @@ class NativeRealtimeRefreshPacer final {
     std::chrono::steady_clock::time_point mLastPacingRelease;
     unsigned mTimingSamples = 0;
     unsigned mTimingNearTarget = 0;
+    AndroidWakeMargin mWakeMargin;
+    unsigned mShortSpins = 0;
+    double mWindowSpinStart = 0;
+    double mWindowSleepStart = 0;
     double mTimingTotal = 0;
     std::array<double, 120> mTimingIntervals{};
 #endif

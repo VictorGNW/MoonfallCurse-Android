@@ -5,6 +5,11 @@
 #include <cmath>
 #include <cstdio>
 #include <thread>
+#if defined(__ANDROID__)
+#include "fast/renderer3ds/mobile_resource_signals.h"
+#include <cstdlib>
+#include <sys/resource.h>
+#endif
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -19,7 +24,22 @@
 namespace Oot3dNativeGame {
 namespace {
 
+#if defined(__ANDROID__)
+bool AdaptiveWakeMargin() noexcept {
+  // Diagnostic override for paired runs. Normally only a severe Android
+  // thermal signal enables the reduction.
+  static const int mode = [] {
+    const char *value = std::getenv("TRIAEVUM_ANDROID_ADAPTIVE_SPIN");
+    if (value && (*value == '0' || *value == '1') && !value[1])
+      return *value - '0';
+    return -1;
+  }();
+  return mode < 0 ? Fast::Renderer3ds::MobileSignals.ThermalLimited()
+                  : mode == 1;
+}
+#else
 constexpr auto kMaximumSpinDuration = std::chrono::microseconds(500);
+#endif
 
 #ifdef _WIN32
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
@@ -164,15 +184,26 @@ void NativeRealtimeRefreshPacer::WaitForNextRefresh() {
         return;
     }
 
+#if defined(__ANDROID__)
+    const auto spinDuration =
+        std::min(mWakeMargin.Budget(AdaptiveWakeMargin()), period / 8);
+    if (spinDuration < std::min(AndroidWakeMargin::Maximum, period / 8))
+      ++mShortSpins;
+#else
     const auto spinDuration = std::min(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             kMaximumSpinDuration),
         period / 8);
+#endif
     const auto coarseDeadline = mNextDeadline - spinDuration;
     if (now < coarseDeadline) {
         const auto sleepStart = now;
         SleepUntil(coarseDeadline);
         now = std::chrono::steady_clock::now();
+#if defined(__ANDROID__)
+        mWakeMargin.Record(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            now - coarseDeadline));
+#endif
         mStats.SleepSeconds +=
             std::chrono::duration<double>(now - sleepStart).count();
     }
@@ -220,11 +251,25 @@ void NativeRealtimeRefreshPacer::ObservePresentation(
             const auto percentile = [&](size_t percent) {
                 return mTimingIntervals[(mTimingIntervals.size() * percent + 99U) / 100U - 1U];
             };
-            std::fprintf(stderr,
-                "TRIAEVUM_PACING target_ms=%.2f submit_mean_ms=%.2f submit_max_ms=%.2f within_2ms=%u/%u "
-                "submit_p50_ms=%.2f submit_p95_ms=%.2f submit_p99_ms=%.2f\n",
-                targetMs, mTimingTotal / mTimingSamples, mTimingIntervals.back(),
-                mTimingNearTarget, mTimingSamples, percentile(50U), percentile(95U), percentile(99U));
+            rusage usage{};
+            const long peakKiB =
+                getrusage(RUSAGE_SELF, &usage) == 0 ? usage.ru_maxrss : 0;
+            std::fprintf(
+                stderr,
+                "TRIAEVUM_PACING target_ms=%.2f submit_mean_ms=%.2f "
+                "submit_max_ms=%.2f within_2ms=%u/%u "
+                "submit_p50_ms=%.2f submit_p95_ms=%.2f submit_p99_ms=%.2f "
+                "window_spin_ms=%.3f window_sleep_ms=%.3f short_spins=%u "
+                "peak_rss_kib=%ld\n",
+                targetMs, mTimingTotal / mTimingSamples,
+                mTimingIntervals.back(), mTimingNearTarget, mTimingSamples,
+                percentile(50U), percentile(95U), percentile(99U),
+                (mStats.SpinSeconds - mWindowSpinStart) * 1000.0,
+                (mStats.SleepSeconds - mWindowSleepStart) * 1000.0, mShortSpins,
+                peakKiB);
+            mWindowSpinStart = mStats.SpinSeconds;
+            mWindowSleepStart = mStats.SleepSeconds;
+            mShortSpins = 0;
             mTimingSamples = mTimingNearTarget = 0;
             mTimingTotal = 0;
         }
@@ -267,6 +312,11 @@ void NativeRealtimeRefreshPacer::ResetDeadline() noexcept {
 #if defined(__ANDROID__)
     mTimingSamples = mTimingNearTarget = 0;
     mTimingTotal = 0;
+    mWakeMargin = {};
+    mShortSpins = 0;
+    mWindowSpinStart = mStats.SpinSeconds;
+    mWindowSleepStart = mStats.SleepSeconds;
+    mNextHitchLogTime = {};
 #endif
 }
 

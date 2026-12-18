@@ -54,3 +54,19 @@ class MobileReportTests(unittest.TestCase):
     def test_missing_values_are_not_zero(self):
         with self.assertRaises(ValueError):
             report("TRIAEVUM_PIPELINE_STALL frame=2 shader_ms=nan pipeline_ms=2")
+
+    def test_pacer_windows_do_not_mix_caps_or_add_process_peaks(self):
+        row = ("TRIAEVUM_PACING target_ms=16.67 submit_p95_ms=18 submit_p99_ms=21 submit_max_ms=31 "
+               "within_2ms=100/120 window_spin_ms=8.125 window_sleep_ms=900 short_spins=40 peak_rss_kib=456")
+        result = report(row, row.replace("456", "555"), row.replace("16.67", "33.33"),
+                        "TRIAEVUM_PRESENTATION_HITCH interval_ms=700.2 presentation=880",
+                        "TRIAEVUM_PRESENTATION_HITCH interval_ms=nan")
+        self.assertIn("cadence target_ms 16.67 within_2ms 200 samples 240", result)
+        self.assertIn("pacer_wait target_ms 16.67 windows 2 spin_ms 16.25 sleep_ms 1800.0 short_spins 80", result)
+        self.assertIn("pacer_wait target_ms 33.33 windows 1 spin_ms 8.125", result)
+        self.assertIn("process_peak_rss_kib 555", result)
+        self.assertIn("logged_presentation_hitches 1 max_interval_ms 700.2", result)
+        partial = report(row.split("short_spins")[0])
+        self.assertIn("submit_intervals", partial)
+        self.assertNotIn("pacer_wait", partial)
+        self.assertNotIn("peak_rss", partial)

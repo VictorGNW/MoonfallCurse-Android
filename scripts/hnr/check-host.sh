@@ -8,6 +8,12 @@ cxx=( "${CXX:-g++}" -std=c++20 -I. -I../native_pica_frontend
       -I../../../runtime/three_ds_recomp/include -I../../triaevum_release/vendor/include
       -I../../../titles/oot3d/{topscreen,environment,gameplay}
       -ffunction-sections -fdata-sections )
+# Exercise Android timing logic against the host clock, without starting SDL.
+"${cxx[@]}" -D__ANDROID__ oot3d_native_presentation_pacer.cpp \
+    ../../renderer/tev_program/presentation_pacer_tests.cpp -o "$tmp/pacer"
+"$tmp/pacer" 2>"$tmp/pacer.log"
+grep -q 'TRIAEVUM_PACING target_ms=16.67 .*within_2ms=120/120 .*window_spin_ms=0.000 window_sleep_ms=0.000 short_spins=0' "$tmp/pacer.log"
+echo 'Pacer deadline recovery, wake margin and cap reset: ok'
 "${cxx[@]}" -Wall -Wextra -Werror hybrid/hnr_tests.cpp -o "$tmp/unit"
 "$tmp/unit" 2>"$tmp/negative.log" || { cat "$tmp/negative.log"; exit 1; }
 grep -q 'expected=1 draws=2 mismatches=2' "$tmp/negative.log"

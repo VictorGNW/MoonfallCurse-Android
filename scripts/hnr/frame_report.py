@@ -12,6 +12,9 @@ def summarize(lines):
     slow = []
     stalls = []
     pacing = defaultdict(list)
+    waits = defaultdict(list)
+    cadence = defaultdict(Counter)
+    hitches = []
     flags = {}
     # GPU percentiles, submission intervals and blocking CPU waits describe
     # different intervals. Never combine or double-count those samples.
@@ -42,11 +45,29 @@ def summarize(lines):
                 shader, pipeline = float(fields["shader_ms"]), float(fields["pipeline_ms"])
                 if frame >= 0 and all(isfinite(x) and x >= 0 for x in (shader, pipeline)):
                     stalls.append((shader + pipeline, frame, shader, pipeline))
+            elif tag == "TRIAEVUM_PRESENTATION_HITCH":
+                interval = float(fields["interval_ms"])
+                if isfinite(interval) and interval > 0:
+                    hitches.append(interval)
             elif tag == "TRIAEVUM_PACING":
                 target, p95, p99, peak = (float(fields[k]) for k in
                                           ("target_ms", "submit_p95_ms", "submit_p99_ms", "submit_max_ms"))
-                if all(isfinite(x) and x >= 0 for x in (target, p95, p99, peak)):
-                    pacing[target].append((p95, p99, peak))
+                if not all(isfinite(x) and x >= 0 for x in (target, p95, p99, peak)):
+                    continue
+                pacing[target].append((p95, p99, peak))
+                if fields.get("peak_rss_kib", "").isdigit():
+                    rss = int(fields["peak_rss_kib"])
+                    if rss > 0:
+                        flags["process_peak_rss_kib"] = max(flags.get("process_peak_rss_kib", 0), rss)
+                near, _, count = fields.get("within_2ms", "").partition("/")
+                if near.isdigit() and count.isdigit() and 0 <= int(near) <= int(count) and int(count):
+                    cadence[target]["near"] += int(near)
+                    cadence[target]["samples"] += int(count)
+                if "window_spin_ms" in fields and "window_sleep_ms" in fields:
+                    spin, sleep = float(fields["window_spin_ms"]), float(fields["window_sleep_ms"])
+                    shortened = int(fields["short_spins"])
+                    if all(isfinite(x) and x >= 0 for x in (spin, sleep)) and shortened >= 0:
+                        waits[target].append((spin, sleep, shortened))
             elif tag == "TRIAEVUM_RESOURCE_PRESSURE" and fields.get("frame", "").isdigit():
                 if fields.get("thermal_limited") in ("0", "1"):
                     limited = int(fields["thermal_limited"])
@@ -89,6 +110,16 @@ def summarize(lines):
         p95, p99, peak = zip(*rows)
         print("submit_intervals target_ms", target, "windows", len(rows),
               "median_p95_ms", median(p95), "median_p99_ms", median(p99), "max_ms", max(peak))
+        if target in cadence:
+            print("cadence target_ms", target, "within_2ms", cadence[target]["near"],
+                  "samples", cadence[target]["samples"])
+        if target in waits:
+            spin, sleep, shortened = zip(*waits[target])
+            print("pacer_wait target_ms", target, "windows", len(spin),
+                  "spin_ms", round(sum(spin), 3), "sleep_ms", round(sum(sleep), 3),
+                  "short_spins", sum(shortened))
+    if hitches:
+        print("logged_presentation_hitches", len(hitches), "max_interval_ms", max(hitches))
     if stalls:
         total, frame, shader, pipeline = max(stalls)
         print("sampled_stalls", len(stalls), "worst_frame", frame, "shader_ms", shader,

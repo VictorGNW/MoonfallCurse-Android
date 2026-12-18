@@ -26,6 +26,10 @@ target_include_directories(oot3d_native_game_runtime PUBLIC
     titles/oot3d/environment
 )
 target_compile_options(oot3d_native_game_runtime PRIVATE "${WARNING_OVERRIDE}")
+if(ANDROID)
+    set_property(SOURCE tools/oot3d/native_game_runtime/oot3d_native_presentation_pacer.cpp
+        APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/runtime/three_ds_recomp/include")
+endif()
 target_link_libraries(oot3d_native_game_runtime PUBLIC
     oot3d_native_audio
     oot3d_native_a32_process
