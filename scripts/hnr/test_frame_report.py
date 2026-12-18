@@ -13,6 +13,17 @@ def report(*lines):
 
 
 class MobileReportTests(unittest.TestCase):
+    def test_resource_pressure(self):
+        result = report("TRIAEVUM_RESOURCE_PRESSURE frame=5 thermal_limited=1",
+                        "TRIAEVUM_RESOURCE_PRESSURE frame=10 trim=1",
+                        "TRIAEVUM_RESOURCE_PRESSURE frame=20 thermal_limited=0",
+                        "TRIAEVUM_RESOURCE_PRESSURE frame= trim=1",
+                        "TRIAEVUM_PIPELINE_REPLAY local=5 local_vertices=2")
+        self.assertIn("android_memory_trims 1", result)
+        self.assertIn("thermal_limit_events 1", result)
+        self.assertIn("thermal_limited_last 0", result)
+        self.assertIn("pipeline_replay_local_vertices 2", result)
+
     def test_partial_session_and_failed_checkpoint(self):
         result = report("adb: TRIAEVUM_PIPELINE_REPLAY prior=8 missing=6",
                         "TRIAEVUM_PIPELINE_REPLAY local=5",

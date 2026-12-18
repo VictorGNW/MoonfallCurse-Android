@@ -18,7 +18,7 @@ set(USE_OPENGLES ON CACHE BOOL "" FORCE)
 set(ENABLE_SCRIPTING OFF CACHE BOOL "" FORCE)
 get_filename_component(root "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
 add_subdirectory("${root}/runtime/three_ds_recomp" renderer)
-add_executable(triaevum_android_renderer_link_probe renderer_link_probe.cpp)
+add_executable(triaevum_android_renderer_link_probe renderer_link_probe.cpp ../runtime/android_resource_signals.cpp)
 target_link_libraries(triaevum_android_renderer_link_probe PRIVATE three_ds_recomp_runtime three_ds_recomp_shaderc NRI)
 target_compile_definitions(triaevum_android_renderer_link_probe PRIVATE
     $<TARGET_PROPERTY:three_ds_recomp_runtime,COMPILE_DEFINITIONS>)

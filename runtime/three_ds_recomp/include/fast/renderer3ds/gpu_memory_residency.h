@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <algorithm>
 
 namespace Fast::Renderer3ds {
 
@@ -27,5 +28,27 @@ struct GpuMemoryResidencyPolicy {
     const uint64_t idle = pressure ? policy.PressureIdleFrames : policy.IdleFrames;
     return frame > lastUsedFrame && frame - lastUsedFrame > idle;
 }
+
+// Materials are touched only at the current frame. A new entry or a hit
+// can never bring the earliest expiration forward. Preserve the exact
+// 240-frame lifetime without traversing the map on every presentation.
+struct MaterialSweep {
+    static constexpr uint64_t Lifetime = 240;
+    uint64_t Next = 0;
+
+    bool Begin(uint64_t frame) {
+        if (frame < Next)
+            return false;
+        Next = frame + Lifetime + 1;
+        return true;
+    }
+    bool Expired(uint64_t frame, uint64_t lastUsed) {
+        const auto expires = lastUsed + Lifetime + 1;
+        if (frame >= expires)
+            return true;
+        Next = std::min(Next, expires);
+        return false;
+    }
+};
 
 } // namespace Fast::Renderer3ds

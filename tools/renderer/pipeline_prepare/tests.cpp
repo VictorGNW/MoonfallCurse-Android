@@ -288,6 +288,12 @@ int main() {
         Check(!schedule.Due(5000) && schedule.Deferred == 4 && schedule.Expired == 1);
         schedule.Reset(0);
         Check(!schedule.Take(0) && !schedule.Expired && !schedule.Deferred);
+        schedule.Reset(4);
+        Check(!schedule.Take(0, 0) && schedule.Due(0));
+        Check(schedule.Take(1, 0b1010) == 1 && schedule.Take(2, 0b1010) == 3);
+        Check(!schedule.Take(3, 0b1010));
+        Check(schedule.Take(4) == 0 && schedule.Take(5) == 2);
+        Check(!schedule.Due(6) && !schedule.Deferred && !schedule.Expired);
         schedule.Reset(999);
         for (size_t i = 0; i < Extension::PicaPipelineHistory::Capacity; ++i) Check(schedule.Take(i) == i);
         Check(!schedule.Take(100));

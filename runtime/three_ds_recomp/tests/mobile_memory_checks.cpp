@@ -199,6 +199,13 @@ static void CheckCache(const std::filesystem::path& path) {
 }
 
 int main(int argc, char** argv) {
+    std::array<VertexContent, 2> slots{};
+    assert(!slots[0].Matches(0, 12, 1));
+    slots[0] = { 0, 12, 1 };
+    assert(slots[0].Matches(0, 12, 1) && !slots[1].Matches(0, 12, 1));
+    slots[1] = { 0, 24, 2 };
+    assert(!slots[0].Matches(0, 24, 2) && !slots[1].Matches(1, 24, 2));
+    assert(!slots[0].Matches(0, 12, 2) && slots[1].Matches(0, 24, 2));
     assert(argc == 2 && !std::filesystem::exists(argv[1]));
 #ifdef TEST_COLOR_TILES
     CheckColorTiles();

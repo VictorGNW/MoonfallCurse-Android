@@ -5,6 +5,8 @@
 #include "fast/renderer3ds/pica_fragment_lookahead.h"
 #include "fast/renderer3ds/pica_direct_material.h"
 #include "fast/renderer3ds/pica_preparation_queue.h"
+#include "fast/renderer3ds/gpu_memory_residency.h"
+#include "fast/renderer3ds/mobile_resource_signals.h"
 #include <cassert>
 #include <future>
 #include <cstdio>
@@ -12,6 +14,71 @@
 using namespace Fast;
 using namespace Fast::Extension;
 using Scope = GpuProfileScope;
+
+static void CheckBackgroundPriority() {
+    using namespace Fast::Renderer3ds;
+    using Priority = PicaPreparationQueue::Priority;
+    PicaPreparationQueue queue(1);
+    if (!queue.Threads())
+        return;
+    std::promise<void> started, release, finished;
+    auto signal = release.get_future();
+    queue.Submit([&] {
+        started.set_value();
+        signal.wait();
+    });
+    started.get_future().wait();
+    std::vector<int> order;
+    queue.Submit([&] { order.push_back(3); }, Priority::Background);
+    queue.Submit([&] { order.push_back(1); });
+    queue.Submit(
+        [&] {
+            order.push_back(4);
+            finished.set_value();
+        },
+        Priority::Background);
+    queue.Submit([&] { order.push_back(2); });
+    auto needed = queue.Submit([&] { order.push_back(0); }, Priority::Background);
+    queue.Complete(*needed); // A speculative hint has become mandatory.
+    release.set_value();
+    finished.get_future().wait();
+    queue.Drain();
+    assert((order == std::vector<int>{ 0, 1, 2, 3, 4 }));
+}
+
+static void CheckResourcePolicy() {
+    using namespace Fast::Renderer3ds;
+    MobileResourceSignals signals;
+    assert(!signals.ThermalLimited() && !signals.ConsumeTrim());
+    signals.SetThermalLimited(true);
+    signals.RequestTrim();
+    signals.RequestTrim();
+    assert(signals.ConsumeTrim() && !signals.ConsumeTrim() && signals.ThermalLimited());
+    signals.SetThermalLimited(false);
+    assert(!signals.ThermalLimited());
+    // Compare with the former full scan on every frame, including refreshes
+    // and entries inserted while a scan is skipped.
+    MaterialSweep sweep;
+    std::array<uint64_t, 32> last{};
+    std::array<bool, 32> live{};
+    unsigned scans = 0;
+    for (uint64_t frame = 1; frame < 4000; ++frame) {
+        if (sweep.Begin(frame)) {
+            ++scans;
+            for (size_t i = 0; i < last.size(); ++i)
+                if (live[i] && sweep.Expired(frame, last[i]))
+                    live[i] = false;
+        }
+        for (size_t i = 0; i < last.size(); ++i)
+            assert(live[i] == (last[i] != 0 && frame <= last[i] + 240));
+        if (frame % 13 == 0 || frame % 7 == 0) {
+            const auto slot = (frame * 19) % live.size();
+            last[slot] = frame;
+            live[slot] = true;
+        }
+    }
+    assert(scans < 1000);
+}
 
 static void CheckLookahead() {
     using namespace Fast::Renderer3ds;
@@ -158,6 +225,8 @@ int main() {
     assert(!GpuCopyDisjointCover(8, 8, {{0,0,8,8}, {0,0,0,1}}));
     assert(!GpuCopyDisjointCover(1, 33, std::vector<GpuCopyCoverRect>(33, {0,0,1,1})));
     CheckNativeDrawState();
+    CheckBackgroundPriority();
+    CheckResourcePolicy();
     CheckLookahead();
     CheckMaterials();
     GpuProfileFramePlan plan;

@@ -27,6 +27,7 @@ class PicaPreparationTask final {
 
   private:
     friend class PicaPreparationQueue;
+    bool mBackground = false;
     std::function<void()> mWork;
     std::atomic<State> mState{State::Queued};
 };
@@ -44,7 +45,9 @@ class PicaPreparationQueue final {
     PicaPreparationQueue(const PicaPreparationQueue&) = delete;
     PicaPreparationQueue& operator=(const PicaPreparationQueue&) = delete;
 
-    std::shared_ptr<PicaPreparationTask> Submit(std::function<void()> work);
+    enum class Priority { Draw, Background };
+    // Stable FIFO within each class. Never interrupt a running compilation.
+    std::shared_ptr<PicaPreparationTask> Submit(std::function<void()> work, Priority priority = Priority::Draw);
     // Runs a still-queued task inline, otherwise waits for its worker.
     void Complete(PicaPreparationTask& task);
     // Runs or waits for every submitted task (device teardown boundary).

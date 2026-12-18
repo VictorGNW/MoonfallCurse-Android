@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <exception>
+#include <iterator>
 #include <system_error>
 
 #ifdef _WIN32
@@ -38,7 +39,7 @@ PicaPreparationQueue::~PicaPreparationQueue() {
     for (auto& thread : mThreads) thread.join();
 }
 
-std::shared_ptr<PicaPreparationTask> PicaPreparationQueue::Submit(std::function<void()> work) {
+std::shared_ptr<PicaPreparationTask> PicaPreparationQueue::Submit(std::function<void()> work, Priority priority) {
     auto task = std::make_shared<PicaPreparationTask>(std::move(work));
     if (mThreads.empty()) {
         Run(*task);
@@ -47,7 +48,16 @@ std::shared_ptr<PicaPreparationTask> PicaPreparationQueue::Submit(std::function<
     }
     {
         std::lock_guard lock(mMutex);
-        mQueue.push_back(task);
+        task->mBackground = priority == Priority::Background;
+        if (!task->mBackground && !mQueue.empty() && mQueue.back()->mBackground) {
+            // The background suffix is small (bounded fragment lookahead).
+            auto first = mQueue.end();
+            while (first != mQueue.begin() && (*std::prev(first))->mBackground)
+                --first;
+            mQueue.insert(first, task);
+        } else {
+            mQueue.push_back(task);
+        }
     }
     mWake.notify_one();
     return task;

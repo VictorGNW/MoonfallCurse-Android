@@ -41,16 +41,17 @@ void GfxRenderingAPIVulkan::PrefetchPicaFragment(
         return setting && std::string_view(setting) == "1";
 #endif
     }();
-    if (!enabled || !mFrameActive || !mPreparationQueue || mPicaAotShaderStrict ||
+    if (!enabled || mThermalLimited || !mFrameActive || !mPreparationQueue || mPicaAotShaderStrict ||
         mNativePicaPreparationMode != NativePicaPreparationMode::Complete ||
-        !mFramePicaAttachmentRequirements.NativeColorOnly() ||
-        !mNriPicaPipelineBridge.OwnedDrawsEnabled()) return;
+        !mFramePicaAttachmentRequirements.NativeColorOnly() || !mNriPicaPipelineBridge.OwnedDrawsEnabled())
+        return;
     mFragmentLookahead.Offer(id, source, [&] {
         auto job = std::make_shared<NativePicaProgramPreparation>();
         job->Nri = true;
         job->Stem = "native_lookahead_" + std::to_string(fragmentKey);
         job->FragmentSource.assign(source);
-        job->Task = mPreparationQueue->Submit([this, job] { PrepareNativePicaProgram(*job); });
+        job->Task = mPreparationQueue->Submit([this, job] { PrepareNativePicaProgram(*job); },
+                                              Renderer3ds::PicaPreparationQueue::Priority::Background);
         ++mNativePicaPreparationCounters.ProgramTasks;
         ++mNativePicaPreparationCounters.LookaheadStarted;
         return job;
@@ -517,16 +518,19 @@ void GfxRenderingAPIVulkan::PumpNativePicaHistory(const GfxNativePicaDrawView& d
         if (replay.Pending) return;
     }
     const auto prior = replay.History.Prior();
-    if (!replay.Schedule.Due(mFrameCounter) || mPreparationQueue->Pending() >= mPreparationQueue->Threads())
+    if (mThermalLimited || !replay.Schedule.Due(mFrameCounter) ||
+        mPreparationQueue->Pending() >= mPreparationQueue->Threads())
         return;
-    if (replay.Lookup && !replay.Lookup->Done()) return;
+    // Access worker-owned vectors only after the acquire in Done().
+    const bool scanned = !replay.Lookup || replay.Lookup->Done();
+    const uint32_t eligible = scanned ? UINT32_MAX : replay.ResidentMask;
     // A missing cached fragment cannot become available during this session's
     // lookup. Skip it without spending a speculative request.
-    auto candidate = replay.Schedule.Take(mFrameCounter);
+    auto candidate = replay.Schedule.Take(mFrameCounter, eligible);
     while (candidate && replay.Resident[*candidate].Fragment.empty() &&
-           (!replay.Cached || !replay.Cached->Words[*candidate])) {
+           (!replay.Cached || !replay.Cached->Fragments[*candidate])) {
         ++replay.Missing;
-        candidate = replay.Schedule.Take(mFrameCounter);
+        candidate = replay.Schedule.Take(mFrameCounter, eligible);
     }
     if (!candidate)
         return;
@@ -534,7 +538,7 @@ void GfxRenderingAPIVulkan::PumpNativePicaHistory(const GfxNativePicaDrawView& d
     const auto& entry = prior[index];
     auto modules = replay.Resident[index];
     if (modules.Fragment.empty())
-        modules.Fragment = *replay.Cached->Words[index];
+        modules.Fragment = *replay.Cached->Fragments[index];
     if (entry.DescriptorSchemaVersion != draw.CanonicalDescriptorSchemaVersion ||
         entry.AttachmentRequirementsKey != ActivePicaAttachmentRequirements().Key() ||
         entry.SampleCount != static_cast<uint8_t>(mNativePicaSampleCount))
@@ -552,6 +556,8 @@ void GfxRenderingAPIVulkan::PumpNativePicaHistory(const GfxNativePicaDrawView& d
             break;
         }
     }
+    if (modules.Vertex.empty() && scanned && replay.Cached && replay.Cached->Vertices[index])
+        modules.Vertex = *replay.Cached->Vertices[index];
     if (modules.Vertex.empty())
         return replay.Schedule.Defer(index, mFrameCounter);
     Extension::PicaPipelinePreparationItem item;

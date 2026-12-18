@@ -1,6 +1,8 @@
 // Native PICA on Vulkan: texture records, storage, uploads and materials.
 #ifdef ENABLE_OOT3D_VULKAN
 #include "gfx_vulkan_pica_internal.h"
+#include "fast/backends/pica_mip_transfer.h"
+#include "fast/renderer3ds/mobile_resource_signals.h"
 #include "fast/extension/grass_gpu_memory.h"
 #include "oot3d/renderer/azahar_texture_pack.h"
 #include <chrono>
@@ -61,18 +63,7 @@ std::optional<uint64_t> ResolveNativeTextureBaseLevelContentHash(
 
 std::optional<size_t> NativePicaDecodedMipChainSize(
     uint32_t width, uint32_t height, uint32_t levels) {
-    if (width == 0U || height == 0U || levels == 0U) {
-        return std::nullopt;
-    }
-    uint64_t bytes = 0U;
-    for (uint32_t level = 0U; level < levels; ++level) {
-        bytes += static_cast<uint64_t>(std::max(1U, width >> level)) *
-                 std::max(1U, height >> level) * 4U;
-    }
-    if (bytes > std::numeric_limits<size_t>::max()) {
-        return std::nullopt;
-    }
-    return static_cast<size_t>(bytes);
+    return Renderer3ds::DecodedMipBytes(width, height, levels);
 }
 
 GfxNativeTextureFilter NativePicaMinFilter(
@@ -980,16 +971,44 @@ void GfxRenderingAPIVulkan::CreateNativePicaTextureImage(
         (!lowerLevels.empty() && pixels.size() != baseBytes))
         throw std::runtime_error("native PICA texture upload size is invalid");
     CreateNativePicaTextureStorage(texture, width, height, mipLevels, format, storageView);
-    size_t offset = 0U;
-    for (uint32_t level = 0U; level < mipLevels; ++level) {
-        const uint32_t mipWidth = std::max(1U, width >> level);
-        const uint32_t mipHeight = std::max(1U, height >> level);
-        const size_t bytes = static_cast<size_t>(mipWidth) * mipHeight * 4U;
-        const bool separate = !lowerLevels.empty() && level != 0U;
-        const auto source = separate ? lowerLevels.subspan(offset - baseBytes, bytes) : pixels.subspan(offset, bytes);
-        UploadNativePicaTextureRows(texture, source,
-            mipWidth, mipHeight, level, mipLevels, format, 0U, mipHeight);
-        offset += bytes;
+    // The NRI uploader owns its mip states. Only batch on the raw Vulkan
+    // path, and only when we can fit the chain without growing the arena.
+    auto& frame = mFrameResources[mCurrentFrame];
+    const auto fitsChain = [&] {
+        const auto start = (frame.VertexBytesUsed + 15U) & ~VkDeviceSize{ 15U };
+        return start <= frame.VertexBuffer.Size && *expectedBytes <= frame.VertexBuffer.Size - start;
+    };
+    if (mipLevels > 1 && !mNriPicaTextureUploadPass.Available() && fitsChain()) {
+        EndNativePicaRenderPass();
+        if (mRenderPassActive) {
+            vkCmdEndRenderPass(mCommandBuffers[mCurrentFrame]);
+            mRenderPassActive = false;
+            mOverlayRenderPassActive = false;
+        }
+        const auto start = EnsureFrameVertexCapacity(*expectedBytes);
+        auto* out = static_cast<uint8_t*>(frame.VertexBuffer.Mapped) + start;
+        std::memcpy(out, pixels.data(), pixels.size());
+        if (!lowerLevels.empty())
+            std::memcpy(out + pixels.size(), lowerLevels.data(), lowerLevels.size());
+        frame.VertexBytesUsed = start + *expectedBytes;
+        std::array<VkBufferImageCopy, 32> regions;
+        auto copies = std::span(regions).first(mipLevels);
+        Renderer3ds::FillMipCopies(copies, start, width, height);
+        Renderer3ds::RecordMipTransfer(mCommandBuffers[mCurrentFrame], frame.VertexBuffer.Buffer, texture.Image, copies,
+                                       false);
+        mMobileDrawStats.BatchedMips += mipLevels;
+    } else {
+        size_t offset = 0U;
+        for (uint32_t level = 0U; level < mipLevels; ++level) {
+            const uint32_t mipWidth = std::max(1U, width >> level);
+            const uint32_t mipHeight = std::max(1U, height >> level);
+            const size_t bytes = static_cast<size_t>(mipWidth) * mipHeight * 4U;
+            const bool separate = !lowerLevels.empty() && level != 0U;
+            const auto source =
+                separate ? lowerLevels.subspan(offset - baseBytes, bytes) : pixels.subspan(offset, bytes);
+            UploadNativePicaTextureRows(texture, source, mipWidth, mipHeight, level, mipLevels, format, 0U, mipHeight);
+            offset += bytes;
+        }
     }
     texture.UploadedMipLevels = mipLevels;
     texture.Uploaded = true;
@@ -1032,27 +1051,6 @@ void GfxRenderingAPIVulkan::UploadNativePicaTextureRows(
                 pixels.data(), pixels.size());
     frame.VertexBytesUsed = uploadOffset + pixels.size();
 
-    VkCommandBuffer commandBuffer = mCommandBuffers[mCurrentFrame];
-    VkImageMemoryBarrier toTransfer{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    toTransfer.oldLayout = rowOffset == 0U ? VK_IMAGE_LAYOUT_UNDEFINED :
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    toTransfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    toTransfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toTransfer.image = texture.Image;
-    toTransfer.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    toTransfer.subresourceRange.baseMipLevel = level;
-    toTransfer.subresourceRange.levelCount = 1U;
-    toTransfer.subresourceRange.layerCount = 1U;
-    // Sampled textures are read by the same stages as the NRI path's
-    // ShaderRead state: vertex, fragment and compute (GPU-derived copies).
-    constexpr VkPipelineStageFlags shaderReadStages = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-    toTransfer.srcAccessMask = rowOffset == 0U ? 0U : VK_ACCESS_SHADER_READ_BIT;
-    toTransfer.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    vkCmdPipelineBarrier(commandBuffer,
-        rowOffset == 0U ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : shaderReadStages,
-        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &toTransfer);
     VkBufferImageCopy copy{};
     copy.bufferOffset = uploadOffset;
     copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -1060,19 +1058,8 @@ void GfxRenderingAPIVulkan::UploadNativePicaTextureRows(
     copy.imageSubresource.layerCount = 1U;
     copy.imageOffset.y = static_cast<int32_t>(rowOffset);
     copy.imageExtent = {width, rowCount, 1U};
-    vkCmdCopyBufferToImage(commandBuffer, frame.VertexBuffer.Buffer, texture.Image,
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &copy);
-    VkImageMemoryBarrier toShaderRead{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    toShaderRead.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    toShaderRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    toShaderRead.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toShaderRead.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toShaderRead.image = texture.Image;
-    toShaderRead.subresourceRange = toTransfer.subresourceRange;
-    toShaderRead.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    toShaderRead.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        shaderReadStages, 0, 0, nullptr, 0, nullptr, 1, &toShaderRead);
+    Renderer3ds::RecordMipTransfer(mCommandBuffers[mCurrentFrame], frame.VertexBuffer.Buffer, texture.Image,
+                                   std::span(&copy, 1), rowOffset != 0);
 }
 
 void GfxRenderingAPIVulkan::RetireNativePicaTexture(TextureRecord& texture) {
@@ -1122,11 +1109,21 @@ void GfxRenderingAPIVulkan::ReleaseIdleNativePicaTextures() {
         return value == nullptr || *value == '\0' ? UINT64_MAX : std::strtoull(value, nullptr, 10) << 20U;
     }();
     if (residency.DeviceLocal) residency.DeviceLocal->Budget = std::min(residency.DeviceLocal->Budget, budgetCap);
-    const bool pressure = residency.DeviceLocal &&
-        Renderer3ds::DeviceLocalMemoryUnderPressure(residency.DeviceLocal->Usage, residency.DeviceLocal->Budget);
-    if (pressure != residency.Pressure) {
-        residency.Pressure = pressure;
-        if (pressure)
+    const bool heapPressure = residency.DeviceLocal && Renderer3ds::DeviceLocalMemoryUnderPressure(
+                                                           residency.DeviceLocal->Usage, residency.DeviceLocal->Budget);
+    // Consume low-memory callbacks at a normal fenced sweep. A trim applies
+    // for one interval even on drivers without VK_EXT_memory_budget.
+    bool trim = false;
+#ifdef __ANDROID__
+    trim = Renderer3ds::MobileSignals.ConsumeTrim();
+    if (trim)
+        std::fprintf(stderr, "TRIAEVUM_RESOURCE_PRESSURE frame=%u trim=1\n", mFrameCounter);
+#endif
+    const bool pressure = heapPressure || trim;
+    residency.Pressure = pressure;
+    if (heapPressure != residency.HeapPressure) {
+        residency.HeapPressure = heapPressure;
+        if (heapPressure)
             SPDLOG_WARN("VRAM budget: {} of {} MiB in use; releasing textures idle for {} frames",
                         residency.DeviceLocal->Usage >> 20U, residency.DeviceLocal->Budget >> 20U,
                         policy.PressureIdleFrames);

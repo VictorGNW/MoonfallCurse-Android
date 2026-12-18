@@ -245,15 +245,31 @@ int main() {
         warm.Resolve("vert", SpirvStage::Vertex, Compile);
         unsigned visits = 0;
         auto scan = [&] {
-            warm.VisitForPrewarm(SpirvStage::Fragment, [](size_t n){ return n == 4; },
-                [&](auto src, auto code) {
-                    Check(src == "frag" && code == module);
-                    ++visits;
-                    return false;
-                });
+            warm.VisitForPrewarm([](SpirvStage stage, size_t n) { return stage == SpirvStage::Fragment && n == 4; },
+                                 [&](auto, auto src, auto code) {
+                                     Check(src == "frag" && code == module);
+                                     ++visits;
+                                     return false;
+                                 });
         };
         scan();
         Check(visits == 1);
+        unsigned stages = 0;
+        warm.VisitForPrewarm([](auto, size_t n) { return n == 4; },
+                             [&](auto stage, auto src, auto code) {
+                                 Check(code == module && ((stage == SpirvStage::Vertex && src == "vert") ||
+                                                          (stage == SpirvStage::Fragment && src == "frag")));
+                                 stages |= static_cast<unsigned>(stage);
+                                 return false;
+                             });
+        Check(stages == 3);
+        unsigned stopped = 0;
+        warm.VisitForPrewarm([](auto, auto) { return true; },
+                             [&](auto, auto, auto) {
+                                 ++stopped;
+                                 return true;
+                             });
+        Check(stopped == 1);
         warm.Configure(probe, "other!");
         scan();
         warm.Configure(probe, "driver");

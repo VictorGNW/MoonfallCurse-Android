@@ -9,6 +9,18 @@
 
 namespace Fast::Renderer3ds {
 
+// Versions and lengths belong to the individual frame slot. Zero is a
+// valid caller version, so an empty allocation must never count as a hit.
+struct VertexContent {
+    uint64_t Version = 0;
+    size_t Floats = 0;
+    size_t Triangles = 0;
+
+    bool Matches(uint64_t version, size_t floats, size_t triangles) const {
+        return Floats != 0 && Version == version && Floats == floats && Triangles == triangles;
+    }
+};
+
 constexpr VkMemoryPropertyFlags kMappedUpload =
     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 

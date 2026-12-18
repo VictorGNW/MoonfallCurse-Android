@@ -35,8 +35,9 @@ class SpirvCache {
     void Configure(std::filesystem::path directory, std::string compilerContract, size_t residentBudget = 0);
     std::vector<uint32_t> Resolve(std::string_view source, SpirvStage stage, const Compile& compile);
     // Background prewarm only. A recipe cannot supply paths or bytecode.
-    void VisitForPrewarm(SpirvStage stage, const std::function<bool(size_t)>& wanted,
-        const std::function<bool(std::string_view, std::vector<uint32_t>)>& visit);
+    using PrewarmFilter = std::function<bool(SpirvStage, size_t)>;
+    using PrewarmVisitor = std::function<bool(SpirvStage, std::string_view, std::vector<uint32_t>)>;
+    void VisitForPrewarm(const PrewarmFilter& wanted, const PrewarmVisitor& visit);
     SpirvCacheStats Stats() const {
         std::lock_guard lock(mStatsMutex);
         return mStats;
@@ -68,8 +69,13 @@ class SpirvCache {
     std::list<Resident> mResident;
     size_t mResidentBudget = 0, mResidentBytes = 0;
     std::filesystem::path EntryPath(std::string_view source, SpirvStage stage) const;
-    bool Load(const std::filesystem::path& path, std::string_view source,
-              SpirvStage stage, std::vector<uint32_t>& words);
+    struct Scan {
+        const PrewarmFilter& Wanted;
+        const PrewarmVisitor& Visit;
+        size_t Remaining = 8 * 1024 * 1024;
+    };
+    bool Load(const std::filesystem::path& path, std::string_view source, SpirvStage stage,
+              std::vector<uint32_t>& words, Scan* scan = nullptr);
     bool Store(const std::filesystem::path& path, std::string_view source,
                SpirvStage stage, const std::vector<uint32_t>& words);
     std::filesystem::path mDirectory;

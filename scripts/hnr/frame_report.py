@@ -28,7 +28,7 @@ def summarize(lines):
                     passes[fields["pass"]].append(row)
             elif tag in ("TRIAEVUM_MOBILE_DRAW", "TRIAEVUM_HNR") and "frame" in fields:
                 for key in ("scene_materials", "general_world", "general_projected_shadows",
-                            "geometry_binds_saved", "pool_binds_saved", "block_pixels", "split_mips",
+                            "geometry_binds_saved", "pool_binds_saved", "block_pixels", "split_mips", "batched_mips",
                             "direct_materials", "draws", "native_geometry", "complex_materials",
                             "color_mips", "shadow_barriers", "shadow_reused", "vk_fallback_sets"):
                     if key in fields:
@@ -47,6 +47,13 @@ def summarize(lines):
                                           ("target_ms", "submit_p95_ms", "submit_p99_ms", "submit_max_ms"))
                 if all(isfinite(x) and x >= 0 for x in (target, p95, p99, peak)):
                     pacing[target].append((p95, p99, peak))
+            elif tag == "TRIAEVUM_RESOURCE_PRESSURE" and fields.get("frame", "").isdigit():
+                if fields.get("thermal_limited") in ("0", "1"):
+                    limited = int(fields["thermal_limited"])
+                    counters["thermal_limit_events"] += limited
+                    flags["thermal_limited_last"] = limited
+                if fields.get("trim") == "1":
+                    counters["android_memory_trims"] += 1
             elif tag == "TRIAEVUM_BCN_ASTC":
                 if fields.get("mode") in ("available", "active", "disabled", "unsupported"):
                     flags["astc_mode"] = fields["mode"]
@@ -56,7 +63,7 @@ def summarize(lines):
                     flags["astc_fallback"] = fields["fallback"]
             elif tag in ("TRIAEVUM_PIPELINE_REPLAY", "TRIAEVUM_PIPELINE_WAITS",
                          "TRIAEVUM_VISUAL_POOL", "TRIAEVUM_VISUAL_WORKERS", "TRIAEVUM_UMA"):
-                for key in ("prior", "missing", "local", "requested", "ready", "failed", "deferred",
+                for key in ("prior", "missing", "local", "local_vertices", "requested", "ready", "failed", "deferred",
                             "expired", "invalid", "frames_over100", "frames_over1000", "save_failed",
                             "helpers", "helper_draws", "caller_draws", "arena_reclaimed_bytes",
                             "texture_upload_capacity", "vertex_capacity", "uniform_capacity"):

@@ -1,6 +1,7 @@
 // Vulkan backend: presentation settings and the frame (StartFrame, EndFrame, FinishRender).
 #ifdef ENABLE_OOT3D_VULKAN
 #include "gfx_vulkan_internal.h"
+#include "fast/renderer3ds/mobile_resource_signals.h"
 #include "fast/extension/grass_stage_profile.h"
 #include "fast/renderer3ds/pica_fragment_balance.h"
 #include "fast/renderer3ds/pica_surface_debug.h"
@@ -766,22 +767,31 @@ void GfxRenderingAPIVulkan::StartFrame() {
         const auto& s = mMobileDrawStats;
         const auto layouts = mPicaGeometryRegistry.Stats();
         const auto n = [](uint64_t v) { return static_cast<unsigned long long>(v); };
-        std::fprintf(stderr, "TRIAEVUM_MOBILE_DRAW frame=%llu nri=%llu direct_instrumented=%llu "
-            "unclassified=%llu general=%llu alternate=%llu sampled_slots=%llu anisotropic=%llu "
-            "single_level=%llu shadow_barriers=%llu shadow_reused=%llu load_clears=%llu "
-            "vk_fallback_sets=%llu general_world=%llu general_ui=%llu general_projected_shadows=%llu "
-            "geometry_hits=%llu vertex_hits=%llu fragment_hits=%llu trimmed_bytes=%llu "
-            "general_world_parametric=%llu general_world_cmb=%llu general_world_unmatched=%llu "
-            "layout_hits_total=%llu layout_misses_total=%llu "
-            "scene_materials=%llu block_pixels=%llu color_mips=%llu split_mips=%llu\n",
-            n(mFrameCounter), n(s.Draws), n(s.Decorated), n(s.Unknown), n(s.General), n(s.Alternate),
-            n(s.Sampled), n(s.Anisotropic), n(s.SingleLevel), n(s.Barriers), n(s.Reused), n(s.LoadClears),
-            n(s.VulkanSets), n(s.World), n(s.Ui), n(s.ProjectedShadows),
-            n(s.GeometryHits), n(s.VertexHits), n(s.FragmentHits), n(s.TrimmedBytes),
-            n(s.WorldParametric), n(s.WorldCmb), n(s.WorldUnmatched), n(layouts.LayoutHits), n(layouts.LayoutMisses),
-            n(s.SceneMaterials), n(s.BlockPixels), n(s.ColorMips), n(s.SplitMips));
+        std::fprintf(stderr,
+                     "TRIAEVUM_MOBILE_DRAW frame=%llu nri=%llu direct_instrumented=%llu "
+                     "unclassified=%llu general=%llu alternate=%llu sampled_slots=%llu anisotropic=%llu "
+                     "single_level=%llu shadow_barriers=%llu shadow_reused=%llu load_clears=%llu "
+                     "vk_fallback_sets=%llu general_world=%llu general_ui=%llu general_projected_shadows=%llu "
+                     "geometry_hits=%llu vertex_hits=%llu fragment_hits=%llu trimmed_bytes=%llu "
+                     "general_world_parametric=%llu general_world_cmb=%llu general_world_unmatched=%llu "
+                     "layout_hits_total=%llu layout_misses_total=%llu "
+                     "scene_materials=%llu block_pixels=%llu color_mips=%llu split_mips=%llu batched_mips=%llu\n",
+                     n(mFrameCounter), n(s.Draws), n(s.Decorated), n(s.Unknown), n(s.General), n(s.Alternate),
+                     n(s.Sampled), n(s.Anisotropic), n(s.SingleLevel), n(s.Barriers), n(s.Reused), n(s.LoadClears),
+                     n(s.VulkanSets), n(s.World), n(s.Ui), n(s.ProjectedShadows), n(s.GeometryHits), n(s.VertexHits),
+                     n(s.FragmentHits), n(s.TrimmedBytes), n(s.WorldParametric), n(s.WorldCmb), n(s.WorldUnmatched),
+                     n(layouts.LayoutHits), n(layouts.LayoutMisses), n(s.SceneMaterials), n(s.BlockPixels),
+                     n(s.ColorMips), n(s.SplitMips), n(s.BatchedMips));
         mMobileDrawStats = {};
     }
+#ifdef __ANDROID__
+    // Read once per frame. Do not interrupt a draw or discard queued work.
+    const bool limited = Renderer3ds::MobileSignals.ThermalLimited();
+    if (limited != mThermalLimited) {
+        mThermalLimited = limited;
+        std::fprintf(stderr, "TRIAEVUM_RESOURCE_PRESSURE frame=%u thermal_limited=%d\n", mFrameCounter, int(limited));
+    }
+#endif
     // A mobile process can exit without shutdown. Publish slow recipes on a worker.
     auto& replay = mPipelineReplay;
     // Done() is the acquire boundary for the worker-owned result. A failed
@@ -793,12 +803,14 @@ void GfxRenderingAPIVulkan::StartFrame() {
     if (replay.Dirty && mPreparationQueue && mPreparationQueue->Threads() && mFrameCounter >= replay.NextSave &&
         (!replay.Checkpoint || replay.Checkpoint->Done()) && mPreparationQueue->Pending() == 0) {
         replay.CheckpointSaved = std::make_shared<bool>(false);
-        replay.Checkpoint = mPreparationQueue->Submit([history = replay.History, result = replay.CheckpointSaved] {
-            const bool saved = history.Save();
-            *result = saved;
-            std::fprintf(stderr, "TRIAEVUM_PIPELINE_CHECKPOINT observed=%zu saved=%d\n",
-                         history.Observed(), int(saved));
-        });
+        replay.Checkpoint = mPreparationQueue->Submit(
+            [history = replay.History, result = replay.CheckpointSaved] {
+                const bool saved = history.Save();
+                *result = saved;
+                std::fprintf(stderr, "TRIAEVUM_PIPELINE_CHECKPOINT observed=%zu saved=%d\n", history.Observed(),
+                             int(saved));
+            },
+            Renderer3ds::PicaPreparationQueue::Priority::Background);
         replay.Dirty = false;
         replay.NextSave = mFrameCounter + 240;
     }
@@ -831,14 +843,16 @@ void GfxRenderingAPIVulkan::StartFrame() {
 #ifdef __ANDROID__
     ResetBcnAstcFrame(frame, false);
 #endif
-    for (auto material = mNativePicaMaterials.begin(); material != mNativePicaMaterials.end();) {
-        if (mFrameCounter <= material->second.LastUsedFrame + 240U) {
-            ++material;
-            continue;
+    if (!mNativePicaMaterials.empty() && mMaterialSweep.Begin(mFrameCounter)) {
+        for (auto material = mNativePicaMaterials.begin(); material != mNativePicaMaterials.end();) {
+            if (!mMaterialSweep.Expired(mFrameCounter, material->second.LastUsedFrame)) {
+                ++material;
+                continue;
+            }
+            RetireNativePicaMaterial(material->second.Active);
+            RetireNativePicaMaterial(material->second.Pending);
+            material = mNativePicaMaterials.erase(material);
         }
-        RetireNativePicaMaterial(material->second.Active);
-        RetireNativePicaMaterial(material->second.Pending);
-        material = mNativePicaMaterials.erase(material);
     }
     // Retired into this slot, after its completed work was released: the
     // images are destroyed only once this frame's own submission completed.

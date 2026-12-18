@@ -20,6 +20,7 @@ import org.triaevum.android.diagnostics.StartupDiagnostics;
 
 /** SDL owns Surface/lifecycle. Game, renderer and title loading retain their native owners. */
 public final class TriAevumActivity extends SDLActivity {
+    private final AndroidResourceMonitor resourcesMonitor = new AndroidResourceMonitor();
     private InputOverlay touchOverlay;
     private TouchOverlayInput touchInput;
     private AzaharInputAdapter touchAdapter;
@@ -103,7 +104,13 @@ public final class TriAevumActivity extends SDLActivity {
         });
     }
 
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (!mBrokenLibraries) AndroidResourceMonitor.trim(level);
+    }
+
     @Override protected void onPause() {
+        if (!mBrokenLibraries) resourcesMonitor.stop();
         if (mSurface instanceof TriAevumSurface) {
             ((TriAevumSurface) mSurface).setFrameRateHintActive(false);
         }
@@ -124,6 +131,7 @@ public final class TriAevumActivity extends SDLActivity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (!mBrokenLibraries) resourcesMonitor.start(this);
         if (mSurface instanceof TriAevumSurface) {
             ((TriAevumSurface) mSurface).setFrameRateHintActive(true);
         }

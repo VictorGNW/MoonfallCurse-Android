@@ -274,9 +274,24 @@ bool GfxRenderingAPIVulkan::DrawTrianglesCached(uint64_t cacheId, uint64_t conte
                     return left.second.LastUsedFrame < right.second.LastUsedFrame;
                 });
             if (oldest != mOot3dCachedVertexBuffers.end()) {
-                CheckVk(vkDeviceWaitIdle(mDevice), "vkDeviceWaitIdle(evict cached vertex buffer)");
-                for (auto& buffer : oldest->second.Buffers) {
-                    DestroyBuffer(buffer);
+                // Already referenced by this unsubmitted frame? Keep the
+                // entire working set and stream overflow through the arena.
+                if (oldest->second.LastUsedFrame == mFrameCounter) {
+                    DrawTransientTriangles(bufVbo, bufVboLen, bufVboNumTris);
+                    return true;
+                }
+                // Each buffer belongs to one slot only. Its fence protects
+                // recycling, including when the other slot is still in use.
+                for (size_t slot = 0; slot < kFramesInFlight; ++slot) {
+                    auto& retired = oldest->second.Buffers[slot];
+                    if (!retired.Buffer)
+                        continue;
+                    if (slot == mCurrentFrame) {
+                        DestroyBuffer(retired);
+                    } else {
+                        mFrameResources[slot].RetiredVertexBuffers.push_back(retired);
+                        retired = {};
+                    }
                 }
                 mOot3dCachedVertexBuffers.erase(oldest);
             }
@@ -287,21 +302,21 @@ bool GfxRenderingAPIVulkan::DrawTrianglesCached(uint64_t cacheId, uint64_t conte
     auto& cached = cacheIt->second;
     const VkDeviceSize byteCount = static_cast<VkDeviceSize>(bufVboLen * sizeof(float));
     auto& buffer = cached.Buffers[mCurrentFrame];
-    if (buffer.Buffer == VK_NULL_HANDLE || buffer.Size < byteCount) {
-        DestroyBuffer(buffer);
-        buffer = CreateBuffer(byteCount, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                  VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                              true);
-        cached.ContentVersions[mCurrentFrame] = 0;
-    }
-    if (cached.ContentVersions[mCurrentFrame] != contentVersion ||
-        cached.FloatCount != bufVboLen || cached.TriangleCount != bufVboNumTris) {
+    auto& content = cached.Contents[mCurrentFrame];
+    if (!buffer.Buffer || !content.Matches(contentVersion, bufVboLen, bufVboNumTris)) {
+        // A prior command in this same frame may still read the old bytes.
+        if (buffer.Buffer && cached.LastUsedFrame == mFrameCounter) {
+            DrawTransientTriangles(bufVbo, bufVboLen, bufVboNumTris);
+            return true;
+        }
+        if (!buffer.Buffer || buffer.Size < byteCount) {
+            DestroyBuffer(buffer);
+            buffer = CreateBuffer(byteCount, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+        }
         std::memcpy(buffer.Mapped, bufVbo, static_cast<size_t>(byteCount));
-        cached.ContentVersions[mCurrentFrame] = contentVersion;
+        content = { contentVersion, bufVboLen, bufVboNumTris };
     }
-    cached.FloatCount = bufVboLen;
-    cached.TriangleCount = bufVboNumTris;
     cached.LastUsedFrame = mFrameCounter;
     DrawTrianglesFromBuffer(buffer.Buffer, 0, bufVboLen, bufVboNumTris);
     return true;
@@ -313,6 +328,10 @@ void GfxRenderingAPIVulkan::DrawTriangles(float bufVbo[], size_t bufVboLen,
         bufVbo == nullptr || bufVboLen == 0 || bufVboNumTris == 0) {
         return;
     }
+    DrawTransientTriangles(bufVbo, bufVboLen, bufVboNumTris);
+}
+
+void GfxRenderingAPIVulkan::DrawTransientTriangles(const float* bufVbo, size_t bufVboLen, size_t bufVboNumTris) {
     const VkDeviceSize byteCount = static_cast<VkDeviceSize>(bufVboLen * sizeof(float));
     const VkDeviceSize alignedOffset = EnsureFrameVertexCapacity(byteCount);
     auto& frame = mFrameResources[mCurrentFrame];

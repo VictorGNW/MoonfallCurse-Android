@@ -551,9 +551,7 @@ public:
 
     struct CachedVertexBuffer {
         std::array<BufferAllocation, kFramesInFlight> Buffers{};
-        std::array<uint64_t, kFramesInFlight> ContentVersions{};
-        size_t FloatCount = 0;
-        size_t TriangleCount = 0;
+        std::array<Renderer3ds::VertexContent, kFramesInFlight> Contents{};
         uint32_t LastUsedFrame = 0;
     };
 
@@ -1380,6 +1378,7 @@ public:
     void CreateNoPresentTargets(VkFormat format, VkExtent2D extent);
     void BeginRenderPassIfNeeded();
     void ApplyDynamicViewportAndScissor();
+    void DrawTransientTriangles(const float* vertices, size_t floats, size_t triangles);
     void DrawTrianglesFromBuffer(VkBuffer vertexBuffer, VkDeviceSize vertexOffset,
                                  size_t bufVboLen, size_t bufVboNumTris);
 
@@ -1628,11 +1627,13 @@ public:
             std::span<const uint32_t> Vertex, Fragment;
         };
         std::array<Modules, Extension::PicaPipelineHistory::Capacity> Resident{};
-        struct CachedFragments {
-            // Several pipeline recipes can share one validated fragment.
-            std::array<std::shared_ptr<const std::vector<uint32_t>>, Extension::PicaPipelineHistory::Capacity> Words{};
+        struct CachedModules {
+            // Several pipeline recipes can share one validated module per stage.
+            std::array<std::shared_ptr<const std::vector<uint32_t>>, Extension::PicaPipelineHistory::Capacity>
+                Fragments{}, Vertices{};
         };
-        std::shared_ptr<CachedFragments> Cached;
+        std::shared_ptr<CachedModules> Cached;
+        uint32_t ResidentMask = 0;
         std::shared_ptr<Renderer3ds::PicaPreparationTask> Lookup, Checkpoint;
         Extension::PicaReplaySchedule Schedule;
         std::shared_ptr<bool> CheckpointSaved;
@@ -1689,6 +1690,8 @@ public:
     uint64_t mNativePicaVulkanPipelineCreations = 0;
     uint64_t mNativePicaVulkanShaderPairCreations = 0;
     std::map<NativePicaTextureKey, TextureRecord> mNativePicaTextures;
+    Renderer3ds::MaterialSweep mMaterialSweep;
+    bool mThermalLimited = false;
     std::map<uint64_t, NativePicaMaterialEntry> mNativePicaMaterials;
     // The declared sampled source of a raw copy, resolved at the copy's order
     // boundary by the scene compositor: either the renderer-composed scene at
@@ -2103,7 +2106,7 @@ public:
         Renderer3ds::GpuMemoryResidencyPolicy Policy;
         uint64_t NextSweepFrame = 0;
         uint64_t NextReportFrame = 0;
-        bool Pressure = false;
+        bool Pressure = false, HeapPressure = false;
         std::optional<Renderer3ds::VulkanDeviceLocalMemory> DeviceLocal;
         uint64_t ReleasedRecords = 0;
         uint64_t ReleasedBytes = 0;
@@ -2141,7 +2144,7 @@ public:
         uint64_t Sampled = 0, Anisotropic = 0, SingleLevel = 0;
         uint64_t Barriers = 0, Reused = 0, LoadClears = 0;
         uint64_t VulkanSets = 0, World = 0, Ui = 0, ProjectedShadows = 0;
-        uint64_t SceneMaterials = 0, BlockPixels = 0, ColorMips = 0, SplitMips = 0;
+        uint64_t SceneMaterials = 0, BlockPixels = 0, ColorMips = 0, SplitMips = 0, BatchedMips = 0;
         uint64_t GeometryHits = 0, VertexHits = 0, FragmentHits = 0, TrimmedBytes = 0;
         uint64_t WorldParametric = 0, WorldCmb = 0, WorldUnmatched = 0;
     } mMobileDrawStats;

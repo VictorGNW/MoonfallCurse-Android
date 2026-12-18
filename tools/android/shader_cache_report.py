@@ -31,7 +31,7 @@ def session(lines):
                 compiled.add((row["stage"], row["source"], row["bytes"]))
         elif name == "PIPELINE_REPLAY":
             row = dict(FIELDS.findall(text))
-            for key in ("prior", "missing", "local"):
+            for key in ("prior", "missing", "local", "local_vertices"):
                 if re.fullmatch(r"[0-9]+", row.get(key, "")):
                     if key in replay:
                         raise ValueError("multiple replay sessions, supply one session per file")

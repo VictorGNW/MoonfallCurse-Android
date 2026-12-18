@@ -267,17 +267,15 @@ bool NriPicaTextureUploadPass::Execute(
 
     const uintptr_t textureKey = reinterpret_cast<uintptr_t>(desc.Image);
     const auto stateKey = std::pair{textureKey, desc.MipLevel};
-    const auto current = mImpl->TextureMipStates.find(stateKey);
-    const ResourceState before = current == mImpl->TextureMipStates.end()
-                                     ? ResourceState{}
-                                     : current->second;
+    auto& state = mImpl->TextureMipStates[stateKey];
+    const ResourceState before = state;
     const ResourceTransition writable{
         textureKey, before, {ResourceAccess::TransferWrite, 0}};
     if (!NriInteropAccess::CmdTextureBarrier(
             *mImpl->Interop, desc.FrameIndex, desc.Image, writable,
             desc.MipLevel, 1U))
         return false;
-    mImpl->TextureMipStates[stateKey] = writable.After;
+    state = writable.After;
 
     nri::TextureRegionDesc region{};
     region.width = static_cast<nri::Dim_t>(desc.Width);
@@ -297,7 +295,7 @@ bool NriPicaTextureUploadPass::Execute(
             *mImpl->Interop, desc.FrameIndex, desc.Image, readable,
             desc.MipLevel, 1U))
         return false;
-    mImpl->TextureMipStates[stateKey] = readable.After;
+    state = readable.After;
     upload->Used = layout->RequiredSize;
     if (upload != &frame.Buffers.front()) frame.QuietFrames = 0;
     mImpl->LastUploadedBytes = desc.Pixels.size();
@@ -309,12 +307,11 @@ void NriPicaTextureUploadPass::ForgetTexture(VkImage image) {
     if (image == VK_NULL_HANDLE)
         return;
     const uintptr_t key = reinterpret_cast<uintptr_t>(image);
-    for (auto it = mImpl->TextureMipStates.begin();
-         it != mImpl->TextureMipStates.end();) {
-        it = it->first.first == key
-                 ? mImpl->TextureMipStates.erase(it)
-                 : std::next(it);
-    }
+    // The ordered key groups every mip of one image contiguously.
+    auto& states = mImpl->TextureMipStates;
+    auto it = states.lower_bound({ key, 0U });
+    while (it != states.end() && it->first.first == key)
+        it = states.erase(it);
 }
 
 uint64_t NriPicaTextureUploadPass::ReleaseIdleOverflow(uint32_t frameIndex) {

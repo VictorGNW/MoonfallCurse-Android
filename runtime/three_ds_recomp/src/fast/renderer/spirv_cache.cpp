@@ -65,12 +65,13 @@ std::filesystem::path SpirvCache::EntryPath(std::string_view source, SpirvStage 
     return mDirectory / name.str();
 }
 
-bool SpirvCache::Load(const std::filesystem::path& path, std::string_view source,
-                      SpirvStage stage, std::vector<uint32_t>& words) {
+bool SpirvCache::Load(const std::filesystem::path& path, std::string_view source, SpirvStage stage,
+                      std::vector<uint32_t>& words, Scan* scan) {
     words.clear();
     std::error_code error;
     const auto size = std::filesystem::file_size(path, error);
-    if (error) return false;
+    if (error || (scan && size > scan->Remaining))
+        return false;
     const auto reject = [&] {
         std::lock_guard lock(mStatsMutex);
         ++mStats.Rejected;
@@ -81,15 +82,30 @@ bool SpirvCache::Load(const std::filesystem::path& path, std::string_view source
     std::array<uint8_t, kHeaderBytes> header{};
     if (!input.read(reinterpret_cast<char*>(header.data()), header.size())) return reject();
     const auto count = Read(header, 20, 4);
+    const auto length = Read(header, 16, 4);
+    if (scan) {
+        stage = static_cast<SpirvStage>(Read(header, 8, 4));
+        if (!length || length > 128 * 1024 || !scan->Wanted(stage, length))
+            return false;
+    }
     if (Read(header, 0, 4) != kMagic || Read(header, 4, 4) != kVersion ||
-        Read(header, 8, 4) != static_cast<uint32_t>(stage) ||
-        Read(header, 12, 4) != mCompilerContract.size() || Read(header, 16, 4) != source.size() ||
-        count < 5 || Read(header, 24, 8) != size - kHeaderBytes ||
-        mCompilerContract.size() + source.size() + count * 4 != size - kHeaderBytes) return reject();
+        Read(header, 8, 4) != static_cast<uint32_t>(stage) || Read(header, 12, 4) != mCompilerContract.size() ||
+        (!scan && length != source.size()) || count < 5 || Read(header, 24, 8) != size - kHeaderBytes ||
+        mCompilerContract.size() + length + count * 4 != size - kHeaderBytes)
+        return reject();
+    if (scan)
+        scan->Remaining -= size;
     std::vector<uint8_t> data(static_cast<size_t>(size - kHeaderBytes));
     if (!input.read(reinterpret_cast<char*>(data.data()), data.size()) ||
         input.peek() != std::char_traits<char>::eof() || Hash(data) != Read(header, 32, 8)) return reject();
     const auto contractEnd = data.begin() + mCompilerContract.size();
+    // Only the bounded prewarm scan discovers the source from disk. Rebuild
+    // its canonical file name, then validate the module from the same read.
+    if (scan) {
+        source = { reinterpret_cast<const char*>(data.data() + mCompilerContract.size()), static_cast<size_t>(length) };
+        if (EntryPath(source, stage) != path)
+            return reject();
+    }
     const auto sourceEnd = contractEnd + source.size();
     if (!std::equal(data.begin(), contractEnd, Bytes(mCompilerContract).begin()) ||
         !std::equal(contractEnd, sourceEnd, Bytes(source).begin())) return reject();
@@ -105,34 +121,25 @@ bool SpirvCache::Load(const std::filesystem::path& path, std::string_view source
             candidate.push_back(static_cast<uint32_t>(Read(data, pos, 4)));
     }
     if (!ValidWords(candidate)) return reject();
+    if (scan)
+        return scan->Visit(stage, source, std::move(candidate));
     words = std::move(candidate);
     return true;
 }
 
-void SpirvCache::VisitForPrewarm(SpirvStage stage, const std::function<bool(size_t)>& wanted,
-        const std::function<bool(std::string_view, std::vector<uint32_t>)>& visit) {
+void SpirvCache::VisitForPrewarm(const PrewarmFilter& wanted, const PrewarmVisitor& visit) {
     if (!Enabled()) return;
     std::error_code ec;
-    size_t examined = 0, budget = 8 * 1024 * 1024;
+    size_t examined = 0;
+    Scan scan{ wanted, visit };
     for (std::filesystem::directory_iterator it(mDirectory, ec), end;
-         !ec && it != end && examined++ < 2048; it.increment(ec)) {
+         !ec && it != end && examined++ < 2048 && scan.Remaining >= kHeaderBytes; it.increment(ec)) {
         const auto& path = it->path();
-        if (path.extension() != ".spvc" || !std::filesystem::is_regular_file(it->symlink_status(ec))) continue;
-        const auto size = it->file_size(ec);
-        if (ec || size < kHeaderBytes || size > budget) continue;
-        std::ifstream file(path, std::ios::binary);
-        std::array<uint8_t, kHeaderBytes> header{};
-        if (!file.read(reinterpret_cast<char*>(header.data()), header.size())) continue;
-        const auto length = Read(header, 16, 4);
-        if (Read(header, 8, 4) != static_cast<uint32_t>(stage) ||
-            Read(header, 12, 4) != mCompilerContract.size() || !length || length > 128 * 1024 ||
-            kHeaderBytes + mCompilerContract.size() + length > size || !wanted(length)) continue;
-        budget -= size;
-        file.seekg(mCompilerContract.size(), std::ios::cur);
-        std::string source(length, '\0');
-        if (!file.read(source.data(), source.size()) || EntryPath(source, stage) != path) continue;
+        if (path.extension() != ".spvc" || !std::filesystem::is_regular_file(it->symlink_status(ec)))
+            continue;
         std::vector<uint32_t> words;
-        if (Load(path, source, stage, words) && visit(source, std::move(words))) break;
+        if (Load(path, {}, {}, words, &scan))
+            break;
     }
 }
 

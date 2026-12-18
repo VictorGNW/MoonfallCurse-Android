@@ -117,7 +117,7 @@ class PicaReplaySchedule {
         return mPending || (mDeferred && frame >= mResume);
     }
 
-    std::optional<size_t> Take(uint64_t frame) {
+    std::optional<size_t> Take(uint64_t frame, uint32_t eligible = UINT32_MAX) {
         if (!Due(frame))
             return {};
         if (!mPending) {
@@ -125,8 +125,13 @@ class PicaReplaySchedule {
             mDeferred = 0;
             ++mRound;
         }
-        const size_t index = std::countr_zero(mPending);
-        mPending &= mPending - 1;
+        // Resident recipes can advance while a worker scans the disk cache.
+        // Keep the other bits intact, without consuming a retry.
+        const auto ready = mPending & eligible;
+        if (!ready)
+            return {};
+        const size_t index = std::countr_zero(ready);
+        mPending &= ~(1U << index);
         return index;
     }
 

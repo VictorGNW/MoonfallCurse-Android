@@ -1,8 +1,16 @@
 name: Android renderer and diagnostic checks
 on:
+  push:
+    branches: [MM3D-Android]
+    paths:
+      - "runtime/three_ds_recomp/**"
+      - "scripts/hnr/**"
+      - "tools/renderer/tev_program/mip_transfer_tests.cpp"
+      - ".github/workflows/mobile-checks.yml"
   pull_request:
     paths:
       - "runtime/three_ds_recomp/**"
+      - "tools/renderer/tev_program/mip_transfer_tests.cpp"
       - "tools/oot3d/**"
       - "tools/android/**"
       - "scripts/hnr/**"
@@ -28,7 +36,15 @@ jobs:
       - name: Install Vulkan headers
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libvulkan-dev
+          sudo apt-get install -y --no-install-recommends libvulkan-dev libshaderc-dev mesa-vulkan-drivers
+      - name: Check bounded SPIR-V storage and Vulkan mip transfers
+        run: |
+          cmake -S tools/renderer/shader_cache -B "$RUNNER_TEMP/cache" -DTEST_SHADERC_COMPILER=OFF
+          cmake --build "$RUNNER_TEMP/cache" --target spirv_cache_tests -j2
+          ctest --test-dir "$RUNNER_TEMP/cache" --output-on-failure
+          g++ -std=c++20 -Iruntime/three_ds_recomp/include tools/renderer/tev_program/mip_transfer_tests.cpp \
+            -lvulkan -o "$RUNNER_TEMP/mips"
+          "$RUNNER_TEMP/mips"
       - name: Test copy coverage, presentation, UMA and hybrid rendering
         run: |
           bash scripts/hnr/check-gpu.sh
