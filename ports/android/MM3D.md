@@ -77,22 +77,32 @@ The legacy staging directory contains ROM-derived data. Keep it private and use 
 
 The following notes describe [the integration snapshot](https://github.com/VictorGNW/MoonfallCurse-Android/commit/43bf8fe714ae502fc58c5da5f80a9919c8e89c6b). Check the selected revision before using these controls. Optional device pipeline preparation may increase install time, storage use and temperature. Skipping it still leaves the mandatory game data and portable shader pack.
 
-### Mesa Turnip on compatible Adreno GPUs
+### Custom Vulkan drivers on Android ARM64
 
-The launcher offers **GPU driver**. The default **Auto** setting tries the
-bundled Mesa Turnip 26.3.0 on a Qualcomm Adreno 600-series GPU reported by the
-system Vulkan driver. Auto uses system Vulkan on other GPUs. Choose
-**Use system driver** to turn off Turnip or **Import Turnip ZIP** to use your
-own AdrenoTools-compatible package. Previously installed imports keep their
-selection. Switching between modes keeps the imported package available.
+The launcher uses the system Vulkan adapter to filter **GPU driver** choices.
+Only import trusted packages. The selected library runs native code inside the game.
 
-An import must contain a single ARM64 driver or a `meta.json` with
-`libraryName` beside the selected library. Both Turnip choices require an
-Android Vulkan 1.2+ driver with surface and swapchain support. If a choice
-fails its probe or the previous launch stops before presenting a frame, the
-game uses system Vulkan on the next launch. Reselect the driver to retry.
-Forge continues to prepare pipelines using system Vulkan. Driver-specific
-pipeline caches are isolated and portable SPIR-V is shared.
+- **Mali** defaults to the system driver. Choose **Import PanVK ZIP** for an
+  Android Mesa PanVK HAL such as [faux123 universal v2.0.0](https://github.com/faux123/panvk-faux123-driver-rg556/releases/tag/v2.0.0).
+  Select the intact `panvk_faux123_universal_v2.0.0.adpkg.zip`. The importer
+  reads `meta.json` and installs `libvulkan_panfrost.so` in private storage.
+  This experimental driver uses the device's existing `mali_kbase` kernel
+  interface. Compatibility varies with the GPU and kernel. The app does not
+  bundle PanVK or install a system driver.
+- **Adreno** retains imported Turnip packages. **Auto** tries bundled Turnip
+  26.3.0 only on Adreno 600-series GPUs. Other Adreno GPUs default to system
+  Vulkan. **Import Turnip ZIP** selects an AdrenoTools-compatible package.
+- **Use system driver** keeps any imports for later use.
+
+The ZIP must contain a single ARM64 library or a `meta.json` with
+`libraryName` beside the named library. The app checks `minApi` when present.
+The native loader verifies the requested Mesa driver ID, Vulkan 1.2 or newer,
+Android surface support and the swapchain extension. A rejected probe falls
+back to system Vulkan. If startup stops before the first frame, the next
+launch skips that import until you explicitly retry or reimport it.
+Check the **Complete** performance HUD for the active driver. The Mesa
+version can differ from the package version. Forge keeps using system Vulkan.
+System, Turnip and PanVK have separate pipeline caches and share portable SPIR-V.
 
 The publisher stage downloads the pinned Turnip 26.3.0 ZIP and verifies its
 SHA-256 before staging the library. For offline staging, set

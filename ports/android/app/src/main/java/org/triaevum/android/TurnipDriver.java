@@ -1,6 +1,7 @@
 package org.triaevum.android;
 
 import android.content.Context;
+import android.os.Build;
 import android.util.Log;
 
 import org.json.JSONException;
@@ -23,10 +24,26 @@ import java.util.zip.ZipFile;
 /** Vulkan driver selection shared by the launcher and game processes. */
 public final class TurnipDriver {
     private static final String DRIVER = "libturnip.so";
+    private static final String PANVK_DRIVER = "libvulkan_panfrost.so";
+    private static final String PANVK_TRIAL = "startup-trial-panvk";
     private static final String BUNDLED_DRIVER = "libturnip_bundled.so";
     private static final String BUNDLED_TRIAL = "startup-trial-bundled-26.3.0";
     private static final String MODE = "selection";
-    public enum Mode { BUNDLED, IMPORTED, SYSTEM }
+    // Keep IMPORTED and the original directory for existing Turnip installations.
+    public enum Mode { BUNDLED, IMPORTED, PANVK, SYSTEM }
+    public enum Gpu {
+        MALI, ADRENO_6XX, ADRENO, OTHER;
+
+        public boolean allows(Mode mode) {
+            switch (mode) {
+                case PANVK: return this == MALI;
+                case IMPORTED: return this == ADRENO || this == ADRENO_6XX;
+                case BUNDLED: return this == ADRENO_6XX;
+                default: return mode == Mode.SYSTEM;
+            }
+        }
+    }
+
     private static final String STARTUP_TRIAL = "startup-trial";
     private static File activeTrial;
     private static String selectedDiagnostic;
@@ -44,6 +61,23 @@ public final class TurnipDriver {
 
     public static boolean imported(Context context) {
         return new File(directory(context), DRIVER).isFile();
+    }
+
+    public static boolean panvkImported(Context context) {
+        return new File(directory(context), PANVK_DRIVER).isFile();
+    }
+
+    public static Gpu systemGpu() {
+        try {
+            System.loadLibrary("triaevum_vulkan");
+            int family = systemGpuFamily();
+            if (family == -1) return Gpu.MALI;
+            if (family == 6) return Gpu.ADRENO_6XX;
+            return family > 0 ? Gpu.ADRENO : Gpu.OTHER;
+        } catch (UnsatisfiedLinkError error) {
+            Log.w("TriAevum", "Custom Vulkan loader unavailable", error);
+            return Gpu.OTHER;
+        }
     }
 
     public static boolean bundledAvailable(Context context) {
@@ -78,6 +112,7 @@ public final class TurnipDriver {
     }
 
     private static String trialName(Mode mode) {
+        if (mode == Mode.PANVK) return PANVK_TRIAL;
         return mode == Mode.BUNDLED ? BUNDLED_TRIAL : STARTUP_TRIAL;
     }
 
@@ -103,51 +138,45 @@ public final class TurnipDriver {
         Mode mode = mode(context);
         if (mode == Mode.SYSTEM ||
             (mode == Mode.IMPORTED && !imported(context)) ||
+            (mode == Mode.PANVK && !panvkImported(context)) ||
             (mode == Mode.BUNDLED && !bundledAvailable(context))) return "system_vulkan";
+        if (!systemGpu().allows(mode)) return "system_vulkan";
+        boolean panvk = mode == Mode.PANVK;
+        String kind = panvk ? "panvk" : "turnip";
         try {
-            System.loadLibrary("triaevum_vulkan");
-            int family = systemAdrenoFamily();
-            if (family == 0 || (mode == Mode.BUNDLED && family != 6))
-                return "system_vulkan";
             ensureDirectory(root);
             File trial = new File(root, trialName(mode));
             if (!beginTrial(root, mode)) {
-                Log.w("TriAevum", "Previous Turnip startup did not reach presentation; using system Vulkan");
-                return "turnip_previous_startup_incomplete_using_system";
+                Log.w("TriAevum", "Previous " + kind + " startup did not reach presentation; using system Vulkan");
+                return kind + "_previous_startup_incomplete_using_system";
             }
             String nativeDir = context.getApplicationInfo().nativeLibraryDir;
             boolean bundled = mode == Mode.BUNDLED;
-            if (selectNative(nativeDir, bundled ? nativeDir : root.getAbsolutePath(), bundled)) {
+            if (selectNative(nativeDir, bundled ? nativeDir : root.getAbsolutePath(), bundled, panvk)) {
                 activeTrial = trial;
-                selectedDiagnostic = bundled ? "turnip_bundled_26.3.0_selected" : "turnip_imported_selected";
+                selectedDiagnostic = bundled ? "turnip_bundled_26.3.0_selected" : kind + "_imported_selected";
                 return selectedDiagnostic;
             }
         } catch (IOException | UnsatisfiedLinkError error) {
             Log.w("TriAevum", "Custom Vulkan loader unavailable", error);
         }
-        return "turnip_unavailable_using_system";
+        return kind + "_unavailable_using_system";
     }
 
     public static synchronized void firstFramePresented() {
         if (activeTrial != null) {
             if (!activeTrial.delete() && activeTrial.exists())
-                Log.w("TriAevum", "Could not clear the Turnip startup trial");
+                Log.w("TriAevum", "Could not clear the Vulkan driver startup trial");
             activeTrial = null;
         }
     }
 
-    private static native boolean selectNative(String nativeDir, String driverDir, boolean bundled);
-    private static native int systemAdrenoFamily();
+    private static native boolean selectNative(String nativeDir, String driverDir, boolean bundled, boolean panvk);
+    private static native int systemGpuFamily();
 
-    public static void importZip(Context context, InputStream source) throws IOException, JSONException {
+    public static Mode importZip(Context context, InputStream source) throws IOException, JSONException {
         if (!available(context)) throw new IOException("Custom Vulkan loader unavailable");
-        try {
-            System.loadLibrary("triaevum_vulkan");
-            if (systemAdrenoFamily() == 0) throw new IOException("Turnip requires a compatible Adreno GPU");
-        } catch (UnsatisfiedLinkError error) {
-            throw new IOException("Custom Vulkan loader unavailable", error);
-        }
-        importZip(directory(context), source);
+        return importZip(directory(context), source, systemGpu(), Build.VERSION.SDK_INT);
     }
 
     private static void ensureDirectory(File root) throws IOException {
@@ -156,7 +185,7 @@ public final class TurnipDriver {
         }
     }
 
-    static void importZip(File root, InputStream source) throws IOException, JSONException {
+    static Mode importZip(File root, InputStream source, Gpu gpu, int sdk) throws IOException, JSONException {
         ensureDirectory(root);
         File archive = File.createTempFile("package-", ".zip", root);
         try {
@@ -164,18 +193,23 @@ public final class TurnipDriver {
                 copyLimited(source, output, MAX_BYTES);
             }
             try (ZipFile zip = new ZipFile(archive)) {
-                ZipEntry entry = findLibrary(zip);
-                install(root, zip, entry);
-                // A replacement explicitly authorizes a fresh trial.
-                Files.deleteIfExists(new File(root, STARTUP_TRIAL).toPath());
-                writeMode(root, Mode.IMPORTED);
+                ZipEntry entry = findLibrary(zip, sdk);
+                String path = entry.getName();
+                boolean panvk = path.substring(path.lastIndexOf('/') + 1).equals(PANVK_DRIVER);
+                Mode mode = panvk ? Mode.PANVK : Mode.IMPORTED;
+                if (!gpu.allows(mode)) throw new IOException("Driver package does not match the system GPU");
+                install(root, zip, entry, panvk ? PANVK_DRIVER : DRIVER);
+                // Only re-arm the imported driver, preserving other failed trials.
+                Files.deleteIfExists(new File(root, trialName(mode)).toPath());
+                writeMode(root, mode);
+                return mode;
             }
         } finally {
             Files.deleteIfExists(archive.toPath());
         }
     }
 
-    private static ZipEntry findLibrary(ZipFile zip) throws IOException, JSONException {
+    private static ZipEntry findLibrary(ZipFile zip, int sdk) throws IOException, JSONException {
         if (zip.size() > 256) throw new IOException("Too many files in driver ZIP");
         ZipEntry metadata = null;
         ZipEntry singleLibrary = null;
@@ -200,7 +234,10 @@ public final class TurnipDriver {
         try (InputStream input = zip.getInputStream(metadata)) {
             copyLimited(input, bytes, 64 * 1024);
         }
-        String name = new JSONObject(new String(bytes.toByteArray(), StandardCharsets.UTF_8)).getString("libraryName");
+        JSONObject meta = new JSONObject(new String(bytes.toByteArray(), StandardCharsets.UTF_8));
+        if (meta.has("minApi") && meta.getInt("minApi") > sdk)
+            throw new IOException("Driver requires a newer Android version");
+        String name = meta.getString("libraryName");
         if (!name.matches("[A-Za-z0-9_.+-]+\\.so")) throw new IOException("Invalid Vulkan library name");
         String path = metadata.getName();
         String wanted = path.substring(0, path.lastIndexOf('/') + 1) + name;
@@ -216,7 +253,7 @@ public final class TurnipDriver {
         return library;
     }
 
-    private static void install(File root, ZipFile zip, ZipEntry entry) throws IOException {
+    private static void install(File root, ZipFile zip, ZipEntry entry, String target) throws IOException {
         File temporary = File.createTempFile("driver-", ".tmp", root);
         try {
             try (DataInputStream input = new DataInputStream(zip.getInputStream(entry));
@@ -235,7 +272,7 @@ public final class TurnipDriver {
                 output.getFD().sync();
             }
             // A malformed replacement cannot change the previously installed driver.
-            Files.move(temporary.toPath(), new File(root, DRIVER).toPath(),
+            Files.move(temporary.toPath(), new File(root, target).toPath(),
                 StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally {
             Files.deleteIfExists(temporary.toPath());

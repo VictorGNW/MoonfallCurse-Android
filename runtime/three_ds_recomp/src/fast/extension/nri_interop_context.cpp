@@ -548,7 +548,9 @@ bool NriInteropContext::Initialize(VkInstance instance, VkPhysicalDevice physica
 
     nri::DeviceCreationVKDesc desc{};
 #if defined(__ANDROID__)
-    desc.libraryPath = std::getenv("TRIAEVUM_ANDROID_TURNIP_LOADER");
+    desc.libraryPath = std::getenv("TRIAEVUM_ANDROID_PANVK_LOADER");
+    if (!desc.libraryPath)
+        desc.libraryPath = std::getenv("TRIAEVUM_ANDROID_TURNIP_LOADER");
 #endif
     nri::CallbackInterface callback{};
     if (validationTelemetry != nullptr) {

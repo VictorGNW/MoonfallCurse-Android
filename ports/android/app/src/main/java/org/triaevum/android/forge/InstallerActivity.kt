@@ -535,20 +535,34 @@ class InstallerActivity : Activity() {
         return true
     }
 
-    private var importingTurnip = false
+    private var driverBusy = false
 
     private fun chooseGpuDriver() {
-        if (importingTurnip) return
+        if (driverBusy) return
+        driverBusy = true
+        // The first probe creates a system Vulkan instance. Keep it off the UI thread.
+        Thread({
+            val gpu = TurnipDriver.systemGpu()
+            runOnUiThread {
+                driverBusy = false
+                if (!isFinishing && !isDestroyed) showGpuDrivers(gpu)
+            }
+        }, "gpu-driver-probe").start()
+    }
+
+    private fun showGpuDrivers(gpu: TurnipDriver.Gpu) {
         val modes = buildList {
             add(TurnipDriver.Mode.SYSTEM to R.string.forge_driver_use_system)
-            if (TurnipDriver.bundledAvailable(this@InstallerActivity))
+            if (gpu.allows(TurnipDriver.Mode.BUNDLED) && TurnipDriver.bundledAvailable(this@InstallerActivity))
                 add(TurnipDriver.Mode.BUNDLED to R.string.forge_turnip_use_bundled)
-            if (TurnipDriver.imported(this@InstallerActivity))
+            if (gpu.allows(TurnipDriver.Mode.IMPORTED) && TurnipDriver.imported(this@InstallerActivity))
                 add(TurnipDriver.Mode.IMPORTED to R.string.forge_turnip_use_imported)
+            if (gpu.allows(TurnipDriver.Mode.PANVK) && TurnipDriver.panvkImported(this@InstallerActivity))
+                add(TurnipDriver.Mode.PANVK to R.string.forge_panvk_use_imported)
         }
         val selectedMode = TurnipDriver.mode(this)
-        AlertDialog.Builder(this)
-            .setTitle(R.string.forge_gpu_driver)
+        val builder = AlertDialog.Builder(this)
+            .setTitle(if (gpu == TurnipDriver.Gpu.MALI) R.string.forge_panvk_title else R.string.forge_gpu_driver)
             .setSingleChoiceItems(modes.map { (mode, label) ->
                 if (TurnipDriver.hasUnfinishedTrial(this, mode)) {
                     getString(R.string.forge_turnip_retry, getString(label))
@@ -565,13 +579,16 @@ class InstallerActivity : Activity() {
                     showGpuDriverResult(R.string.forge_turnip_failed)
                 }
             }
-            .setPositiveButton(R.string.forge_turnip_import) { _, _ ->
+            .setNegativeButton(android.R.string.cancel, null)
+        if (gpu != TurnipDriver.Gpu.OTHER) {
+            val label = if (gpu == TurnipDriver.Gpu.MALI) R.string.forge_panvk_import else R.string.forge_turnip_import
+            builder.setPositiveButton(label) { _, _ ->
                 val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("application/zip")
-                startActivityForResult(pick, PICK_TURNIP)
+                startActivityForResult(pick, PICK_GPU_DRIVER)
             }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        }
+        builder.show()
     }
 
     private fun showGpuDriverResult(message: Int) {
@@ -591,22 +608,22 @@ class InstallerActivity : Activity() {
             }
             return
         }
-        if (requestCode == PICK_TURNIP && resultCode == RESULT_OK && uri != null && !importingTurnip) {
-            importingTurnip = true
+        if (requestCode == PICK_GPU_DRIVER && resultCode == RESULT_OK && uri != null && !driverBusy) {
+            driverBusy = true
             Thread({
                 val message = try {
                     val input = contentResolver.openInputStream(uri) ?: error("No driver file")
-                    input.use { TurnipDriver.importZip(this, it) }
-                    R.string.forge_turnip_imported
+                    val mode = input.use { TurnipDriver.importZip(this, it) }
+                    if (mode == TurnipDriver.Mode.PANVK) R.string.forge_panvk_imported else R.string.forge_turnip_imported
                 } catch (error: Exception) {
                     Log.w(TAG, "Cannot import Vulkan driver", error)
-                    R.string.forge_turnip_failed
+                    R.string.forge_driver_import_failed
                 }
                 runOnUiThread {
-                    importingTurnip = false
+                    driverBusy = false
                     showGpuDriverResult(message)
                 }
-            }, "turnip-import").start()
+            }, "gpu-driver-import").start()
             return
         }
         if (requestCode == PICK_HD_PACK && resultCode == RESULT_OK && uri != null) {
@@ -1741,7 +1758,7 @@ class InstallerActivity : Activity() {
         private const val PICK_ROM = 1
         private const val REQUEST_NOTIFICATIONS = 2
         private const val PICK_HD_PACK = 3
-        private const val PICK_TURNIP = 4
+        private const val PICK_GPU_DRIVER = 4
         private const val PICK_CUSTOM_TEXTURES = 5
         private const val PICK_CUSTOM_ROMFS = 6
         private const val PREFERENCES = "installer"

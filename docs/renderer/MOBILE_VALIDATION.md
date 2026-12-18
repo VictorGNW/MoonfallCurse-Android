@@ -39,7 +39,9 @@ O teste de GPU acima verifica contratos no host. Para testar a decodificação A
 
 ## Comparação de desempenho
 
-No **Performance HUD** em modo **Completo**, confira o último campo da linha da GPU após iniciar o renderizador. Ele identifica o driver ativo, como `Mali r44p1`, `Qualcomm v822` ou `Turnip 26.3.0`. Ao testar Turnip, confira esse campo mesmo depois de escolher o driver no menu. Se a versão não puder ser interpretada, registre o nome exibido e consulte o diagnóstico Vulkan.
+No **Performance HUD** em modo **Completo**, confira o último campo da linha da GPU após iniciar o renderizador. Ele identifica o driver ativo, como `Mali r44p1`, `Qualcomm v822`, `Turnip 26.3.0` ou `PanVK 26.3.0-devel`. Ao testar um driver importado, confira esse campo mesmo depois de escolher o driver no menu. Se a versão não puder ser interpretada, registre o nome exibido e consulte o diagnóstico Vulkan.
+
+Em Mali, use **Driver da GPU → Importar ZIP do PanVK** com o [pacote original do faux123](https://github.com/faux123/panvk-faux123-driver-rg556/releases/tag/v2.0.0) de fonte confiável. A versão do pacote pode diferir da versão Mesa no HUD. O diagnóstico registra `panvk_imported_selected` quando a verificação nativa passa. Se aparecer `panvk_unavailable_using_system` ou `panvk_previous_startup_incomplete_using_system`, o jogo voltou ao driver do sistema. Selecione o PanVK novamente apenas para repetir o teste.
 
 1. Registre aparelho, GPU, driver, SHA, resolução, preset, interpolação e temperatura inicial. Use o mesmo save, percurso e duração.
 2. Compare a primeira visita e a repetição com cache aquecido separadamente. Inclua cenas com transparências, sombras, vegetação e transições de interface.

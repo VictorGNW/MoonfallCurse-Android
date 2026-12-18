@@ -1,4 +1,4 @@
-option(TRIAEVUM_ANDROID_TURNIP "Support imported Mesa Turnip drivers on Android ARM64" ON)
+option(TRIAEVUM_ANDROID_TURNIP "Support imported Mesa Turnip and PanVK drivers on Android ARM64" ON)
 function(triaevum_enable_turnip runtime_target)
     if(NOT TRIAEVUM_ANDROID_TURNIP)
         return()

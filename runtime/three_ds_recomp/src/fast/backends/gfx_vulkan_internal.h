@@ -120,8 +120,12 @@ std::filesystem::path VulkanPipelineCachePath(bool nri = false) {
 #if defined(__ANDROID__)
     // Preserve Forge's stock cache when switching drivers. Existing header
     // checks still reject blobs from incompatible Mesa builds.
-    if (!directory.empty() && std::getenv("TRIAEVUM_ANDROID_TURNIP_LOADER"))
-        directory /= "turnip";
+    if (!directory.empty()) {
+        if (std::getenv("TRIAEVUM_ANDROID_PANVK_LOADER"))
+            directory /= "panvk";
+        else if (std::getenv("TRIAEVUM_ANDROID_TURNIP_LOADER"))
+            directory /= "turnip";
+    }
 #endif
     const auto filename = Renderer3ds::TitlePipelineCacheFilename(
         nri ? Renderer3ds::kNriPipelineCacheFilename : "pipeline_cache.bin",

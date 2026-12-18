@@ -17,7 +17,7 @@
 namespace {
 std::mutex loaderMutex;
 void* loaderHandle = nullptr;
-bool turnipSelected = false;
+VkDriverId selectedDriver{};
 
 template <typename Function>
 Function VulkanEntry(const char* name) {
@@ -32,9 +32,14 @@ Function VulkanEntry(const char* name) {
     return entry;
 }
 
+// JNI family codes: ARM Mali = -1, unknown = 0, Adreno = positive series.
+constexpr int kMali = -1;
+constexpr uint32_t kArmVendorId = 0x13B5;
 constexpr uint32_t kQualcommVendorId = 0x5143;
 
-int AdrenoFamily(const VkPhysicalDeviceProperties& gpu) {
+int GpuFamily(const VkPhysicalDeviceProperties& gpu) {
+    if (gpu.vendorID == kArmVendorId && std::string_view(gpu.deviceName).find("Mali") != std::string_view::npos)
+        return kMali;
     if (gpu.vendorID != kQualcommVendorId) return 0;
     std::string_view name(gpu.deviceName);
     if (name.substr(0, 6) != "Adreno") return 1;
@@ -48,7 +53,7 @@ int AdrenoFamily(const VkPhysicalDeviceProperties& gpu) {
     return name[0] - '0';
 }
 
-int ProbeSystemAdrenoFamily() {
+int ProbeSystemGpuFamily() {
     void* loader = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
     if (loader == nullptr) return 0;
     const auto create = reinterpret_cast<PFN_vkCreateInstance>(dlsym(loader, "vkCreateInstance"));
@@ -70,7 +75,7 @@ int ProbeSystemAdrenoFamily() {
             for (uint32_t i = 0; i < count && i < 16; ++i) {
                 VkPhysicalDeviceProperties gpu{};
                 properties(devices[i], &gpu);
-                const int candidate = AdrenoFamily(gpu);
+                const int candidate = GpuFamily(gpu);
                 if (candidate != 0) {
                     family = candidate;
                     break;
@@ -83,12 +88,18 @@ int ProbeSystemAdrenoFamily() {
     return family;
 }
 
-int SystemAdrenoFamily() {
-    static const int family = ProbeSystemAdrenoFamily();
+int SystemGpuFamily() {
+    static const int family = ProbeSystemGpuFamily();
     return family;
 }
 
-bool SupportsTurnip(PFN_vkGetInstanceProcAddr getProc) {
+bool AllowsDriver(int family, bool bundled, bool panvk) {
+    if (panvk)
+        return !bundled && family == kMali;
+    return family > 0 && (!bundled || family == 6);
+}
+
+bool SupportsDriver(PFN_vkGetInstanceProcAddr getProc, VkDriverId expected) {
     if (!getProc)
         return false;
     const auto create = reinterpret_cast<PFN_vkCreateInstance>(getProc(nullptr, "vkCreateInstance"));
@@ -125,7 +136,7 @@ bool SupportsTurnip(PFN_vkGetInstanceProcAddr getProc) {
                 VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
                 VkPhysicalDeviceProperties2 device{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver};
                 properties(devices[i], &device);
-                if (driver.driverID != VK_DRIVER_ID_MESA_TURNIP ||
+                if (driver.driverID != expected ||
                     device.properties.apiVersion < VK_API_VERSION_1_2)
                     continue;
 
@@ -143,8 +154,8 @@ bool SupportsTurnip(PFN_vkGetInstanceProcAddr getProc) {
                     }
                 }
                 if (supported) {
-                    __android_log_print(ANDROID_LOG_INFO, "TriAevum", "Turnip gpu=%s driver=%s",
-                        device.properties.deviceName, driver.driverName);
+                    __android_log_print(ANDROID_LOG_INFO, "TriAevum", "Vulkan gpu=%s driver=%s info=%s",
+                        device.properties.deviceName, driver.driverName, driver.driverInfo);
                     break;
                 }
             }
@@ -174,13 +185,17 @@ extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_org_triaevum_android_TurnipDriver_systemAdrenoFamily(JNIEnv*, jclass) {
-    return SystemAdrenoFamily();
+Java_org_triaevum_android_TurnipDriver_systemGpuFamily(JNIEnv*, jclass) {
+    return SystemGpuFamily();
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_org_triaevum_android_TurnipDriver_selectNative(
-    JNIEnv* env, jclass, jstring nativeDir, jstring driverDir, jboolean bundled) {
+    JNIEnv* env, jclass, jstring nativeDir, jstring driverDir, jboolean bundled, jboolean panvk) {
+    if (!AllowsDriver(SystemGpuFamily(), bundled, panvk))
+        return JNI_FALSE;
+    const auto expected = panvk ? VK_DRIVER_ID_MESA_PANVK : VK_DRIVER_ID_MESA_TURNIP;
+    const char* library = panvk ? "libvulkan_panfrost.so" : (bundled ? "libturnip_bundled.so" : "libturnip.so");
     const std::string hooks = Directory(env, nativeDir);
     if (hooks.empty())
         return JNI_FALSE;
@@ -190,27 +205,29 @@ Java_org_triaevum_android_TurnipDriver_selectNative(
 
     std::lock_guard lock(loaderMutex);
     if (loaderHandle)
-        return turnipSelected ? JNI_TRUE : JNI_FALSE;
-    const int family = SystemAdrenoFamily();
-    if (family == 0 || (bundled && family != 6)) return JNI_FALSE;
+        return selectedDriver == expected ? JNI_TRUE : JNI_FALSE;
     void* handle = adrenotools_open_libvulkan(RTLD_NOW | RTLD_LOCAL, ADRENOTOOLS_DRIVER_CUSTOM,
-        nullptr, hooks.c_str(), driver.c_str(), bundled ? "libturnip_bundled.so" : "libturnip.so", nullptr, nullptr);
+        nullptr, hooks.c_str(), driver.c_str(), library, nullptr, nullptr);
     if (!handle)
         return JNI_FALSE;
     auto getProc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(handle, "vkGetInstanceProcAddr"));
-    if (!SupportsTurnip(getProc)) {
+    // AdrenoTools can transparently return the system HAL. Require the requested
+    // Mesa driver on the actual Vulkan instance before publishing the proxy.
+    if (!SupportsDriver(getProc, expected)) {
+        __android_log_print(ANDROID_LOG_WARN, "TriAevum", "Rejected %s: driver identity, Vulkan 1.2 or WSI", library);
         dlclose(handle);
         return JNI_FALSE;
     }
 
     const std::string proxy = hooks + "libtriaevum_vulkan.so";
-    if (setenv("TRIAEVUM_ANDROID_TURNIP_LOADER", proxy.c_str(), 1) != 0 ||
+    const char* loaderKey = panvk ? "TRIAEVUM_ANDROID_PANVK_LOADER" : "TRIAEVUM_ANDROID_TURNIP_LOADER";
+    if (setenv(loaderKey, proxy.c_str(), 1) != 0 ||
         setenv("SDL_VULKAN_LIBRARY", proxy.c_str(), 1) != 0) {
-        unsetenv("TRIAEVUM_ANDROID_TURNIP_LOADER");
+        unsetenv(loaderKey);
         dlclose(handle);
         return JNI_FALSE;
     }
     loaderHandle = handle;
-    turnipSelected = true;
+    selectedDriver = expected;
     return JNI_TRUE;
 }

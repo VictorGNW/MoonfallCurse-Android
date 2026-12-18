@@ -1,6 +1,7 @@
 package org.triaevum.android;
 
 import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -14,6 +15,9 @@ import java.nio.file.Path;
 import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+
+import org.triaevum.android.TurnipDriver.Gpu;
+import org.triaevum.android.TurnipDriver.Mode;
 
 import org.junit.Rule;
 import org.junit.Test;
@@ -81,6 +85,57 @@ public class TurnipDriverTest {
         assertFalse(TurnipDriver.beginTrial(folder.toFile(), TurnipDriver.Mode.BUNDLED));
     }
 
+    @Test public void importsFaux123LayoutOnlyOnMaliAndKeepsTrialsSeparate() throws Exception {
+        Path folder = temporary.newFolder().toPath();
+        byte[] driver = arm64Library();
+        importPackage(folder, Map.of("vulkan.so", driver));
+        assertTrue(TurnipDriver.beginTrial(folder.toFile(), Mode.IMPORTED));
+        byte[] panvk = arm64Library();
+        panvk[64] = 42;
+        var contents = Map.of("meta.json",
+            "{\"schemaVersion\":1,\"minApi\":29,\"libraryName\":\"libvulkan_panfrost.so\"}".getBytes(StandardCharsets.UTF_8),
+            "libvulkan_panfrost.so", panvk);
+        assertThrows(IOException.class, () -> importPackage(folder, contents, Gpu.ADRENO_6XX));
+        assertThrows(IOException.class, () -> importPackage(folder, contents, Gpu.OTHER));
+        assertEquals(Mode.IMPORTED, TurnipDriver.readMode(folder.toFile(), true));
+        assertEquals(Mode.PANVK, importPackage(folder, contents, Gpu.MALI));
+        assertEquals(Mode.PANVK, TurnipDriver.readMode(folder.toFile(), true));
+        assertArrayEquals(panvk, Files.readAllBytes(folder.resolve("libvulkan_panfrost.so")));
+        assertArrayEquals(driver, installedDriver(folder));
+        assertTrue(TurnipDriver.beginTrial(folder.toFile(), Mode.PANVK));
+        assertFalse(TurnipDriver.beginTrial(folder.toFile(), Mode.PANVK));
+        assertThrows(IOException.class, () -> importPackage(folder, Map.of("libturnip.so", driver), Gpu.MALI));
+        assertFalse(TurnipDriver.beginTrial(folder.toFile(), Mode.PANVK));
+        importPackage(folder, contents, Gpu.MALI);
+        assertTrue(TurnipDriver.beginTrial(folder.toFile(), Mode.PANVK));
+        assertFalse(TurnipDriver.beginTrial(folder.toFile(), Mode.IMPORTED));
+    }
+
+    @Test public void rejectsUnsupportedOrBrokenPanvkBeforeReplacement() throws Exception {
+        Path folder = temporary.newFolder().toPath();
+        byte[] driver = arm64Library();
+        importPackage(folder, Map.of("libvulkan_panfrost.so", driver), Gpu.MALI);
+        var future = Map.of("meta.json",
+            "{\"minApi\":30,\"libraryName\":\"libvulkan_panfrost.so\"}".getBytes(StandardCharsets.UTF_8),
+            "libvulkan_panfrost.so", driver);
+        assertThrows(IOException.class, () -> importPackage(folder, future, Gpu.MALI));
+        assertThrows(IOException.class, () -> importPackage(folder,
+            Map.of("libvulkan_panfrost.so", new byte[0]), Gpu.MALI));
+        assertArrayEquals(driver, Files.readAllBytes(folder.resolve("libvulkan_panfrost.so")));
+        assertEquals(Mode.PANVK, TurnipDriver.readMode(folder.toFile(), false));
+    }
+
+    @Test public void neverAutoSelectsPanvkOrUsesTurnipOnMali() {
+        assertTrue(Gpu.ADRENO_6XX.allows(Mode.BUNDLED));
+        assertFalse(Gpu.ADRENO.allows(Mode.BUNDLED));
+        assertTrue(Gpu.ADRENO.allows(Mode.IMPORTED));
+        assertFalse(Gpu.MALI.allows(Mode.BUNDLED));
+        assertFalse(Gpu.MALI.allows(Mode.IMPORTED));
+        assertTrue(Gpu.MALI.allows(Mode.PANVK));
+        assertFalse(Gpu.OTHER.allows(Mode.PANVK));
+        assertTrue(Gpu.OTHER.allows(Mode.SYSTEM));
+    }
+
     private static byte[] installedDriver(Path folder) throws IOException {
         return Files.readAllBytes(folder.resolve("libturnip.so"));
     }
@@ -99,6 +154,10 @@ public class TurnipDriverTest {
     }
 
     private static void importPackage(Path folder, Map<String, byte[]> entries) throws Exception {
+        importPackage(folder, entries, Gpu.ADRENO);
+    }
+
+    private static Mode importPackage(Path folder, Map<String, byte[]> entries, Gpu gpu) throws Exception {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
             for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
@@ -107,6 +166,6 @@ public class TurnipDriverTest {
                 zip.closeEntry();
             }
         }
-        TurnipDriver.importZip(folder.toFile(), new ByteArrayInputStream(bytes.toByteArray()));
+        return TurnipDriver.importZip(folder.toFile(), new ByteArrayInputStream(bytes.toByteArray()), gpu, 29);
     }
 }

@@ -1,0 +1,62 @@
+name: Android Vulkan driver checks
+on:
+  push:
+    branches: [MM3D-Android]
+    paths:
+      - ".github/workflows/android-drivers.yml"
+      - "ports/android/runtime/*vulkan*"
+      - "ports/android/runtime/turnip.cmake"
+      - "ports/android/app/src/**/TurnipDriver*.java"
+      - "ports/android/app/src/**/InstallerActivity.kt"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  drivers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: bylaws/libadrenotools
+          ref: 8fae8ce254dfc1344527e05301e43f37dea2df80
+          path: .native-deps/adrenotools
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Compile the real Vulkan proxy for ARM64
+        run: |
+          version=29.0.14206865
+          ndk="$ANDROID_SDK_ROOT/ndk/$version"
+          if [[ ! -d "$ndk" ]]; then
+            "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$version"
+          fi
+          llvm="$ndk/toolchains/llvm/prebuilt/linux-x86_64"
+          runtime=ports/android/runtime
+          python3 "$runtime/generate_vulkan_dispatch.py" "$llvm/bin/llvm-nm" \
+            "$llvm/sysroot/usr/lib/aarch64-linux-android/29/libvulkan.so" \
+            "$llvm/sysroot/usr/include/vulkan" "$RUNNER_TEMP/android_vulkan_dispatch.inc"
+          "$llvm/bin/aarch64-linux-android29-clang++" -std=c++17 -Werror=format \
+            -I.native-deps/adrenotools/include -I"$RUNNER_TEMP" -c "$runtime/android_vulkan_loader.cpp" \
+            -o "$RUNNER_TEMP/android_vulkan_loader.o"
+      - uses: actions/checkout@v4
+        with:
+          repository: libsdl-org/SDL
+          ref: release-2.32.10
+          path: .native-deps/sdl
+          persist-credentials: false
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+      - name: Compile launcher and test driver import and recovery
+        # JVM tests use no staged game libraries and do not package an APK.
+        run: |
+          gradle -p ports/android :app:testMcDebugUnitTest --tests org.triaevum.android.TurnipDriverTest \
+            -PtriaevumSdlSource="$PWD/.native-deps/sdl" -x :app:checkNativeStage

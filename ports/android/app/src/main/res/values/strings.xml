@@ -220,7 +220,11 @@
     <string name="forge_disable_bcn_transcoding">Disable BCn transcoding if textures look incorrect</string>
     <string name="forge_bcn_setting_failed">Could not save the BCn transcoding setting.</string>
     <string name="forge_gpu_driver">GPU driver</string>
-    <string name="forge_driver_system">System driver selected. Import a trusted Mesa Turnip ZIP for a compatible Adreno GPU.</string>
+    <string name="forge_panvk_title">Experimental PanVK · Only import trusted ZIPs</string>
+    <string name="forge_panvk_use_imported">Use imported PanVK (experimental)</string>
+    <string name="forge_panvk_import">Import PanVK ZIP</string>
+    <string name="forge_panvk_imported">PanVK imported. The game will try it on the next launch. If it fails before the first frame, the following launch will use the system driver.</string>
+    <string name="forge_driver_import_failed">Cannot import this ZIP. Check that the ARM64 package matches the GPU and Android version. Use PanVK on Mali and Turnip on Adreno.</string>
     <string name="forge_turnip_imported">Turnip imported. It will be tried on the next game launch. If it fails before the first frame, the next launch uses the system driver. Import ZIPs only from a source you trust.</string>
     <string name="forge_turnip_use_bundled">Auto · bundled Turnip 26.3.0 (Adreno 600)</string>
     <string name="forge_turnip_use_imported">Use imported Turnip</string>
