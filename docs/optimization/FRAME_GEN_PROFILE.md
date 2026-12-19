@@ -18,3 +18,11 @@ O relatório separa as apresentações por imagem visível, número de execuçõ
 O resultado é lido quando o slot volta após a sinalização da cerca. Os últimos quadros podem ficar pendentes no encerramento. O relatório ignora durações indisponíveis (-1) e descarta registros incompletos ou com perda de consultas. Sem suporte a timestamps não há amostras.
 
 Compare a mesma cena em modo direto e 2×, mantendo driver, resolução e efeitos. Em especial, compare o custo dos passes de captura e derivação nas amostras sem execução nativa e nas apresentações com execução nativa. Antes de reutilizar um resultado, verifique se os recursos de entrada, o estado de renderização e as dependências permaneceram iguais. Valide a cadência final sem o diagnóstico.
+
+## Capturas e derivações por amostra
+
+Os prefixos `native_` e `visual_` separam a gravação de comandos de cada etapa. Os campos `captures` e `derived` contam capturas e imagens derivadas geradas. Os campos `capture_hits` e `derive_hits` contam reaproveitamentos. Uma derivação pode gravar várias regiões. Esses contadores medem operações e os intervalos de GPU medem duração. Logs antigos sem o conjunto de campos continuam válidos. Um conjunto parcial é descartado.
+
+O atalho entre produtores exige uma captura compartilhada ainda viva, imagem e versão idênticas, mapeamento integral e chave de textura compatível. Mudanças de escrita, quadro ou limite de desenho invalidam a equivalência. Para avaliar o resultado, compare `visual_derived` e `visual_derive_hits` com a mesma quantidade de replays e confira os tempos de GPU.
+
+No resumo acumulado `TRIAEVUM_COPY_REUSE`, os nomes históricos `captures` e `derived` representam acertos de reutilização. As novas capturas são a soma de `transfer_captures` e `compute_captures`. O campo `derived_images` conta imagens geradas. Use a diferença entre duas leituras da mesma sessão.

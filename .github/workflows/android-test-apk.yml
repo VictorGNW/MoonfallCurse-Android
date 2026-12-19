@@ -75,7 +75,23 @@ jobs:
           mkdir -p "$out"
           apk=ports/android/app/build/outputs/apk/mc/debug/app-mc-debug.apk
           aapt2 dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          grep -F "package: name='org.triaevum.moonfallcurse.test'" "$RUNNER_TEMP/badging.txt"
+          python3 - "$RUNNER_TEMP/badging.txt" <<'PY'
+          from pathlib import Path
+          import sys
+          from tools.triaevum_release.android_release_policy import android_facts, parse_badging
+          release = android_facts("mm3d")
+          expected = {
+              "application_id": release["application_id"] + ".test",
+              "version_code": release["version_code"],
+              "version_name": release["version_name"] + "-test",
+              "debuggable": True,
+          }
+          actual = parse_badging(Path(sys.argv[1]).read_text())
+          for key, value in expected.items():
+              if actual.get(key) != value:
+                  raise SystemExit(f"{key} expected {value!r}, found {actual.get(key)!r}")
+          print(expected)
+          PY
           apksigner verify --print-certs "$apk" > "$out/certificate.txt"
           unzip -Z1 "$apk" > "$RUNNER_TEMP/files.txt"
           # Verify both automatic drivers and the recipes used after a driver change.

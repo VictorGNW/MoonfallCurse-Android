@@ -73,6 +73,19 @@ void CheckVisualWorkers() {
 
     VisualDrawWorkers pool(2);
     Require(pool.Count() == 2, "helpers did not start");
+    {
+        VisualDrawWorkers automatic(2, true);
+        Fast::Renderer3ds::MobileSignals.SetThermalLimited(true);
+        Require(automatic.HelperLimit() == 1 && pool.HelperLimit() == 2, "thermal or manual worker policy");
+        std::atomic<unsigned> lanes{0}, visits{0};
+        VisualDrawWorkers::For(&automatic, 4096, [&](size_t lane, size_t begin, size_t end) {
+            lanes.fetch_or(1U << lane);
+            visits.fetch_add(unsigned(end - begin));
+        });
+        Require(visits == 4096 && (lanes & 6U) != 6U, "limited batch lost work or woke both helpers");
+        Fast::Renderer3ds::MobileSignals.SetThermalLimited(false);
+        Require(automatic.HelperLimit() == 2, "helper capacity did not recover");
+    }
     std::promise<void> started, resume;
     auto ready = resume.get_future().share();
     auto active = std::async(std::launch::async, [&] {

@@ -339,6 +339,14 @@ int main() {
         Check(!schedule.Take(3, 0b1010));
         Check(schedule.Take(4) == 0 && schedule.Take(5) == 2);
         Check(!schedule.Due(6) && !schedule.Deferred && !schedule.Expired);
+        schedule.Reset(4);
+        Check(schedule.TakeMatching(4, 0b1011, [](size_t i) { return i == 3; }) == 3);
+        Check(schedule.Deferred == 2 && schedule.Take(5) == 2);
+        Check(!schedule.Due(33) && schedule.Take(34) == 0 && schedule.Take(35) == 1);
+        schedule.Reset(24);
+        size_t examined = 0;
+        Check(!schedule.TakeMatching(5, UINT32_MAX, [&](size_t) { ++examined; return false; }));
+        Check(examined == 24 && schedule.Deferred == 24 && !schedule.Due(34));
         schedule.Reset(999);
         for (size_t i = 0; i < Extension::PicaPipelineHistory::Capacity; ++i) Check(schedule.Take(i) == i);
         Check(!schedule.Take(100));

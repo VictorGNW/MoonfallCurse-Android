@@ -36,6 +36,14 @@ struct GpuCaptureVersion {
     }
 };
 
+// A derived texture may belong to another producer only when both producers
+// still pin the exact same immutable capture at the same write boundary.
+template <class Surface> bool GpuCopySharesWholeMapping(const Surface& owner, const Surface& original) {
+    return owner.MappedWholeCapture && owner.MappedFullLayout && owner.SharedCapture &&
+           owner.SharedCapture == original.SharedCapture && *owner.SharedCapture == owner.MappedIdentity &&
+           owner.CaptureVersion.Matches(original.CaptureVersion) && owner.Image && owner.Image == original.Image;
+}
+
 // Kept on one immutable producer version. Only the single-reference
 // layout is memoized. The current sampler and CPU-owned bytes remain live.
 struct GpuCopyMapping {

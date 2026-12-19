@@ -135,6 +135,18 @@ class PicaReplaySchedule {
         return index;
     }
 
+    // Skip transient profile mismatches without spending the frame's one
+    // actual preparation request. Each bit is visited at most once per round.
+    template <class Compatible>
+    std::optional<size_t> TakeMatching(uint64_t frame, uint32_t eligible, Compatible compatible) {
+        while (auto candidate = Take(frame, eligible)) {
+            if (compatible(*candidate))
+                return candidate;
+            Defer(*candidate, frame);
+        }
+        return {};
+    }
+
     void Defer(size_t index, uint64_t frame) {
         if (mRound >= 3) {
             ++Expired;

@@ -1,11 +1,35 @@
 #include "fast/renderer3ds/vulkan_hud_driver.h"
 
+#include "../src/fast/extension/android_vulkan_compatibility.h"
+
 #include <cassert>
 #include <cstring>
 
 int main() {
     using Fast::Renderer3ds::VulkanHudDriver;
     VkPhysicalDeviceProperties device{};
+    using namespace Fast::Extension;
+#ifdef __ANDROID__
+    constexpr bool android = true;
+#else
+    constexpr bool android = false;
+#endif
+    device.apiVersion = VK_API_VERSION_1_1;
+    device.vendorID = 0x144D;
+    std::strcpy(device.deviceName, "Samsung Xclipse 540");
+    assert(UseXclipse540Compatibility(device) == android);
+    assert(AvoidBarrierHeavyMobileEffects(device) == android);
+    std::strcpy(device.deviceName, "Samsung Xclipse 940");
+    assert(!AvoidBarrierHeavyMobileEffects(device));
+    device.vendorID = 0x5143;
+    std::strcpy(device.deviceName, "Adreno (TM) 610");
+    assert(AvoidBarrierHeavyMobileEffects(device) == android);
+    std::strcpy(device.deviceName, "Adreno (TM) 619");
+    assert(!AvoidBarrierHeavyMobileEffects(device));
+    device.vendorID = 0x13B5;
+    std::strcpy(device.deviceName, "Mali-G52 MC2");
+    assert(!AvoidBarrierHeavyMobileEffects(device));
+    device = {};
     VkPhysicalDeviceDriverProperties driver{};
     assert(VulkanHudDriver(device, driver) == "Driver N/A");
 

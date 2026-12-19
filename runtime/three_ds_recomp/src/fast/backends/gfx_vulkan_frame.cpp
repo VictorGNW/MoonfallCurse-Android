@@ -757,11 +757,12 @@ void GfxRenderingAPIVulkan::StartFrame() {
     if (mFrameCounter && mFrameCounter % 240 == 0) {
         const auto& cost = mGpuTextureCopySamplerCost;
         std::fprintf(stderr, "TRIAEVUM_COPY_REUSE frame=%llu captures=%llu derived=%llu shared_derived=%llu "
-            "mapping_hits=%llu transfer_captures=%llu compute_captures=%llu batched_boundaries=%llu\n",
+            "mapping_hits=%llu transfer_captures=%llu compute_captures=%llu batched_boundaries=%llu derived_images=%llu\n",
             static_cast<unsigned long long>(mFrameCounter), static_cast<unsigned long long>(cost.CaptureHits),
             static_cast<unsigned long long>(cost.DeriveHits), static_cast<unsigned long long>(cost.WholeHits),
             static_cast<unsigned long long>(cost.MappingHits), static_cast<unsigned long long>(cost.ExactCaptures),
-            static_cast<unsigned long long>(cost.ComputeCaptures), static_cast<unsigned long long>(cost.BatchedBoundaries));
+            static_cast<unsigned long long>(cost.ComputeCaptures), static_cast<unsigned long long>(cost.BatchedBoundaries),
+            static_cast<unsigned long long>(cost.DerivedImages));
     }
     if (mFrameCounter && mFrameCounter % 240 == 0) {
         const auto& s = mMobileDrawStats;
@@ -1075,6 +1076,10 @@ void GfxRenderingAPIVulkan::StartFrame() {
     mPreparedShadowCasters.clear();
     mPicaScenePublications.Reset();
     mDiagnostics.BeginFrame(mFrameCounter);
+    if (Renderer3ds::PicaReplayProfilingEnabled()) {
+        mNativeReplayCopies = {};
+        mVisualReplayCopies = {};
+    }
     mDiagnostics.RecordPicaShaderProfile(mNativeFidelityProfile);
     mDiagnostics.RecordPicaAttachmentContract(
         mFramePicaAttachmentRequirements.ColorAttachmentCount(),

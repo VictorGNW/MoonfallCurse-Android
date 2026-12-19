@@ -23,14 +23,15 @@
 namespace Oot3dNativeGame {
 
 std::shared_ptr<VisualDrawWorkers> CreateVisualDrawWorkers() {
-    const auto count = DetectVisualHelpers();
+    bool automatic = false;
+    const auto count = DetectVisualHelpers(automatic);
     if (!count) {
 #ifdef __ANDROID__
         std::fprintf(stderr, "TRIAEVUM_VISUAL_POOL requested=0 helpers=0\n");
 #endif
         return {};
     }
-    auto workers = std::make_shared<VisualDrawWorkers>(count);
+    auto workers = std::make_shared<VisualDrawWorkers>(count, automatic);
     std::fprintf(stderr, "TRIAEVUM_VISUAL_POOL requested=%u helpers=%u min_draws=%zu\n",
                  count, workers->Count(), VisualDrawWorkers::MinimumDraws);
     return workers->Count() ? workers : nullptr;

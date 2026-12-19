@@ -23,6 +23,27 @@ int main() {
 #else
         Require(!IsVulkanAdapterSuitable(candidate), "Android compatibility must stay isolated");
 #endif
+#ifdef __ANDROID__
+        for (const auto* name : { "Mali-G52 MC2", "Adreno (TM) 619", "Samsung Xclipse 540" }) {
+            auto legacy = candidate;
+            legacy.Name = name;
+            legacy.EnumerationIndex = 7;
+            legacy.Class = VulkanAdapterClass::Discrete;
+            auto modern = candidate;
+            modern.Name = "Mali-G615 MC2";
+            modern.ApiMinor = 3;
+            Require(SelectVulkanAdapter({ legacy, modern }).CandidatePosition == 1,
+                    "modern renderer takes priority over legacy even with a lower class score");
+            Require(SelectVulkanAdapter({ modern, legacy }, 7).CandidatePosition == 1,
+                    "explicit legacy selection must use enumeration index");
+            modern.HasSurfaceFormats = false;
+            Require(SelectVulkanAdapter({ legacy, modern }).CandidatePosition == 0, "fallback to a viable 1.1 adapter");
+            legacy.HasSwapchainExtension = false;
+            Require(!SelectVulkanAdapter({ legacy, modern }, 7).CandidatePosition,
+                    "explicit selection cannot bypass legacy presentation requirements");
+            Require(!SelectVulkanAdapter({ legacy, modern }).CandidatePosition, "no device can present");
+        }
+#endif
         candidate.ApiMinor = 2;
         Require(IsVulkanAdapterSuitable(candidate), "Vulkan 1.2 must keep the modern path");
         for (auto field : { &VulkanAdapterCandidate::HasGraphicsQueue, &VulkanAdapterCandidate::HasPresentQueue,

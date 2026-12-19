@@ -124,3 +124,9 @@ GALLIVM_PERF=nopt ctest --test-dir "$TEV_BUILD" -R '^pica_proctex_gpu$' --output
 A [compilação nativa ARM64](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50207120117) da revisão `7be8826` passou com o NDK r29, inclusive na ligação do renderizador PICA/Vulkan/NRI. O artefato contém apenas o registro da compilação e o inventário das bibliotecas.
 
 Os testes de imagem verificam cálculos em Vulkan por software. O desempenho e a imagem em Android exigem medições no aparelho.
+
+## Validação após a versão 0.5.2
+
+- `scripts/hnr/check-gpu.sh` verifica em host a seleção explícita e automática do Vulkan 1.1 com perfis sintéticos de Mali, Adreno e Xclipse, a preferência pelo caminho moderno e o isolamento das exceções para Adreno 610 e Xclipse 540. O teste do pool alterna dois slots durante 100 mil ciclos, varia dimensões e pressão, e verifica o saldo de alocações e o descarte ao encerrar.
+- `scripts/hnr/check-host.sh` verifica o limite térmico simulado e compara a execução com duas auxiliares à referência. `scripts/hnr/check-mobile.sh` valida os shaders nas versões Vulkan aplicáveis.
+- Ainda é necessário medir em aparelhos reais. Compare sessões manuais de duração, cena, resolução e brilho equivalentes, com o cache aquecido. Registre tempos de quadro p95 e p99, esperas de pipeline, RSS, estado térmico e energia por minuto quando houver sensor. Separe a primeira abertura após troca de driver das demais. Confira os primeiros quadros e o retorno do segundo plano com o driver de sistema e com cada alternativo compatível. Os testes sintéticos não medem consumo, vazamentos do driver ou estabilidade da apresentação física.

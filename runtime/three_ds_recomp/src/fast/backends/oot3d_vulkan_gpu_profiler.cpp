@@ -394,22 +394,31 @@ Oot3dVulkanGpuProfiler::BeginFrame(
                     const auto i = static_cast<size_t>(scope);
                     return !frame.Plan.Dropped() && totals.Calls[i] ? totals.Ticks[i] * ms : -1.0;
                 };
-                std::fprintf(stderr,
+                std::fprintf(
+                    stderr,
                     "TRIAEVUM_FRAME_GEN frame=%llu kind=%s source=%llu alpha=%.4f repeated=%d "
                     "native_replays=%llu native_draws=%llu visual_draws=%llu "
                     "match_ms=%.4f analysis_ms=%.4f sample_ms=%.4f gpu_ms=%.4f "
                     "native_ms=%.4f visual_ms=%.4f pica_ms=%.4f transfer_ms=%.4f "
-                    "capture_ms=%.4f derive_ms=%.4f scanout_ms=%.4f overlay_ms=%.4f dropped=%u\n",
+                    "capture_ms=%.4f derive_ms=%.4f scanout_ms=%.4f overlay_ms=%.4f "
+                    "native_captures=%llu native_derived=%llu native_capture_hits=%llu native_derive_hits=%llu "
+                    "visual_captures=%llu visual_derived=%llu visual_capture_hits=%llu visual_derive_hits=%llu "
+                    "dropped=%u\n",
                     static_cast<unsigned long long>(frame.FrameIndex), r.Kind,
                     static_cast<unsigned long long>(r.Source), r.Alpha, r.Repeated,
-                    static_cast<unsigned long long>(r.NativeReplays),
-                    static_cast<unsigned long long>(r.NativeDraws),
-                    static_cast<unsigned long long>(r.VisualDraws),
-                    r.MatchingNs / 1e6, r.AnalysisNs / 1e6, r.SamplingNs / 1e6, totals.Ticks[0] * ms,
-                    duration(Scope::NativeReplay), duration(Scope::VisualReplay),
-                    duration(Scope::NativePica), duration(Scope::DisplayTransfer),
-                    duration(Scope::TextureCapture), duration(Scope::TextureDerive),
-                    duration(Scope::Scanout), duration(Scope::Overlay), frame.Plan.Dropped());
+                    static_cast<unsigned long long>(r.NativeReplays), static_cast<unsigned long long>(r.NativeDraws),
+                    static_cast<unsigned long long>(r.VisualDraws), r.MatchingNs / 1e6, r.AnalysisNs / 1e6,
+                    r.SamplingNs / 1e6, totals.Ticks[0] * ms, duration(Scope::NativeReplay),
+                    duration(Scope::VisualReplay), duration(Scope::NativePica), duration(Scope::DisplayTransfer),
+                    duration(Scope::TextureCapture), duration(Scope::TextureDerive), duration(Scope::Scanout),
+                    duration(Scope::Overlay), static_cast<unsigned long long>(r.NativeCopies.Captures),
+                    static_cast<unsigned long long>(r.NativeCopies.Derived),
+                    static_cast<unsigned long long>(r.NativeCopies.CaptureHits),
+                    static_cast<unsigned long long>(r.NativeCopies.DeriveHits),
+                    static_cast<unsigned long long>(r.VisualCopies.Captures),
+                    static_cast<unsigned long long>(r.VisualCopies.Derived),
+                    static_cast<unsigned long long>(r.VisualCopies.CaptureHits),
+                    static_cast<unsigned long long>(r.VisualCopies.DeriveHits), frame.Plan.Dropped());
             }
             const bool report = reportPassTimings && frame.ReportPassTimings;
             Oot3dVulkanGpuTimings timings{};

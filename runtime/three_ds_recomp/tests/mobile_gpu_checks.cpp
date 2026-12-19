@@ -1,4 +1,5 @@
 #include "fast/renderer3ds/native_draw_state.h"
+#include "fast/renderer3ds/pica_replay_profile.h"
 #include "fast/backends/gpu_copy_image_pool.h"
 #include "fast/extension/gpu_profile_plan.h"
 
@@ -249,6 +250,13 @@ int main() {
     assert(!plan.Measure({ticks, 3}, 255).Calls[0]);
     plan.Reset();
     assert(plan.Begin(Scope::Frame));
+    Renderer3ds::PicaReplayCopies nativeCopies, visualCopies;
+    nativeCopies.AddInterval({ 4, 2, 7, 1 }, { 6, 3, 9, 3 });
+    visualCopies.AddInterval({ 6, 3, 9, 3 }, { 6, 4, 10, 4 });
+    nativeCopies.AddInterval({ 6, 4, 10, 4 }, { 7, 4, 10, 5 });
+    assert(nativeCopies.Captures == 3 && nativeCopies.Derived == 1 && nativeCopies.CaptureHits == 2 &&
+           nativeCopies.DeriveHits == 3);
+    assert(!visualCopies.Captures && visualCopies.Derived == 1 && visualCopies.CaptureHits == 1);
     assert(plan.Begin(Scope::NativeReplay));
     assert(plan.Begin(Scope::NativePica) && plan.End(Scope::NativePica));
     assert(plan.End(Scope::NativeReplay));

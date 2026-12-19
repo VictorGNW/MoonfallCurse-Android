@@ -524,13 +524,27 @@ void GfxRenderingAPIVulkan::PumpNativePicaHistory(const GfxNativePicaDrawView& d
     // Access worker-owned vectors only after the acquire in Done().
     const bool scanned = !replay.Lookup || replay.Lookup->Done();
     const uint32_t eligible = scanned ? UINT32_MAX : replay.ResidentMask;
-    // A missing cached fragment cannot become available during this session's
-    // lookup. Skip it without spending a speculative request.
-    auto candidate = replay.Schedule.Take(mFrameCounter, eligible);
+    if (!eligible)
+        return;
+    const auto features = Extension::ResolvePicaShaderProfileFeatures(
+        mFrameGraphicsSettings.Effects, mTemporalMotionEnabled,
+        Extension::PicaExtensionPassEnabled(mPicaExtensionGraph,
+                                            Extension::PicaExtensionPass::DirectionalShadowLighting));
+    const auto attachments = ActivePicaAttachmentRequirements().Key();
+    const auto compatible = [&](size_t index) {
+        const auto& recipe = prior[index];
+        return recipe.DescriptorSchemaVersion == draw.CanonicalDescriptorSchemaVersion &&
+               recipe.AttachmentRequirementsKey == attachments &&
+               recipe.SampleCount == static_cast<uint8_t>(mNativePicaSampleCount) &&
+               recipe.MatchesPrewarmProfile(features, mNativeFidelityProfile);
+    };
+    auto candidate = replay.Schedule.TakeMatching(mFrameCounter, eligible, compatible);
+    // Never read the lookup worker's arrays before Done(). Residents are
+    // complete pairs. Unresolved pairs stay in the pending mask until then.
     while (candidate && replay.Resident[*candidate].Fragment.empty() &&
-           (!replay.Cached || !replay.Cached->Fragments[*candidate])) {
+           (!scanned || !replay.Cached || !replay.Cached->Fragments[*candidate])) {
         ++replay.Missing;
-        candidate = replay.Schedule.Take(mFrameCounter, eligible);
+        candidate = replay.Schedule.TakeMatching(mFrameCounter, eligible, compatible);
     }
     if (!candidate)
         return;
@@ -539,15 +553,6 @@ void GfxRenderingAPIVulkan::PumpNativePicaHistory(const GfxNativePicaDrawView& d
     auto modules = replay.Resident[index];
     if (modules.Fragment.empty())
         modules.Fragment = *replay.Cached->Fragments[index];
-    if (entry.DescriptorSchemaVersion != draw.CanonicalDescriptorSchemaVersion ||
-        entry.AttachmentRequirementsKey != ActivePicaAttachmentRequirements().Key() ||
-        entry.SampleCount != static_cast<uint8_t>(mNativePicaSampleCount))
-        return replay.Schedule.Defer(index, mFrameCounter);
-    const auto features = Extension::ResolvePicaShaderProfileFeatures(
-        mFrameGraphicsSettings.Effects, mTemporalMotionEnabled, Extension::PicaExtensionPassEnabled(
-            mPicaExtensionGraph, Extension::PicaExtensionPass::DirectionalShadowLighting));
-    if (!entry.MatchesPrewarmProfile(features, mNativeFidelityProfile))
-        return replay.Schedule.Defer(index, mFrameCounter);
     const auto& v = entry.VertexSource;
     for (const auto& artifact : draw.VertexArtifacts) {
         if (artifact.Source == Renderer3ds::PicaShaderSourceIdentity{v.Id, v.SecondaryHash, v.Size} &&

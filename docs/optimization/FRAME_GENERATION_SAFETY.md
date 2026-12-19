@@ -27,6 +27,10 @@ Na inicialização o Android consulta os CPUs permitidos ao processo e as capaci
 
 O Android decide em quais núcleos executar as threads. Quando o sistema impede a criação de alguma auxiliar, os participantes restantes concluem o trabalho. Fora do Android a execução padrão continua sem auxiliares visuais. Para comparação controlada, `TRIAEVUM_VISUAL_WORKERS=0`, `1` ou `2` substitui a estimativa, respeitando o limite de CPUs disponíveis quando conhecido. A seleção da apresentação serial desativa o grupo.
 
+Quando o Android sinaliza limitação térmica severa, o modo automático com duas auxiliares admite apenas uma por lote. A segunda permanece disponível para o próximo lote após a recuperação. A mudança preserva o modo manual e os lotes já iniciados.
+
+O resumo de encerramento conta lotes com limite reduzido em `thermal_batches`, chamadas que encontraram o grupo ocupado em `busy_batches` e lotes em que nenhuma auxiliar entrou em `caller_only_batches`. Esses últimos dois casos podem ocorrer mesmo com várias CPUs disponíveis. Compare tempos de CPU e GPU na mesma cena antes de ajustar o número de auxiliares.
+
 ## Evidência e validação
 
 - `TRIAEVUM_VISUAL_CPU` informa a origem da estimativa automática quando disponível. `TRIAEVUM_VISUAL_POOL` mostra auxiliares pedidas e criadas. `TRIAEVUM_VISUAL_WORKERS` no encerramento registra lotes e itens processados pelas auxiliares e pelo solicitante. O mesmo desenho pode contar em várias etapas.

@@ -161,15 +161,18 @@ void GfxRenderingAPIVulkan::OpenNativePicaHistory() {
         else if (!replay.Resident[j].Vertex.empty())
             replay.ResidentMask |= 1U << j;
     }
-    std::fprintf(stderr, "TRIAEVUM_PIPELINE_REPLAY prior=%zu missing=%zu\n", prior.size(), missing.size());
-    if (missing.empty() || !mCompiledShaderCache.Enabled()) return;
-    // Reuse the fragment scan for missing vertices. No additional directory
-    // traversal when the pack already supplies all fragment programs.
+    // A built-in fragment can still lack its vertex. Collect both stages
+    // before deciding whether the single bounded disk scan is necessary.
+    const auto missingFragments = missing.size();
     for (size_t j = 0; j < prior.size(); ++j) {
         const auto& v = prior[j].VertexSource;
         if (replay.Resident[j].Vertex.empty())
             missing.push_back({ j, Stage::Vertex, { v.Id, v.SecondaryHash, v.Size } });
     }
+    std::fprintf(stderr, "TRIAEVUM_PIPELINE_REPLAY prior=%zu missing=%zu missing_vertices=%zu\n", prior.size(),
+                 missingFragments, missing.size() - missingFragments);
+    if (missing.empty() || !mCompiledShaderCache.Enabled())
+        return;
     replay.Cached = std::make_shared<PipelineReplay::CachedModules>();
     replay.Lookup = mPreparationQueue->Submit(
         [missing = std::move(missing), out = replay.Cached, directory = VulkanShaderCacheDirectory()] {

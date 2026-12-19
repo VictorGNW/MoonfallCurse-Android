@@ -1,5 +1,7 @@
 #pragma once
 
+#include "fast/renderer3ds/mobile_resource_signals.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -38,10 +40,11 @@ inline unsigned VisualHelperBudget(std::span<unsigned> capacities) {
     return fast >= 4 ? 2 : fast == 3 ? 1 : 0;
 }
 
-inline unsigned DetectVisualHelpers() {
+inline unsigned DetectVisualHelpers(bool& automatic) {
     const char* overrideCount = std::getenv("TRIAEVUM_VISUAL_WORKERS");
     const bool manual = overrideCount && overrideCount[0] >= '0' && overrideCount[0] <= '2' &&
                         overrideCount[1] == '\0';
+    automatic = !manual;
     const unsigned requested = manual ? unsigned(overrideCount[0] - '0') : 0U;
 #ifdef __ANDROID__
     cpu_set_t allowed{};
@@ -89,7 +92,7 @@ class VisualDrawWorkers final {
     static constexpr size_t Lanes = 3;
     static constexpr size_t MinimumDraws = 128;
 
-    explicit VisualDrawWorkers(unsigned requested) {
+    explicit VisualDrawWorkers(unsigned requested, bool automatic = false) : mAutomatic(automatic) {
         for (unsigned i = 0; i < std::min(requested, 2U); ++i) {
             try {
                 mThreads[i] = std::thread([this, i] { Worker(i + 1); });
@@ -106,12 +109,20 @@ class VisualDrawWorkers final {
         }
         mWake.notify_all();
         for (auto& thread : mThreads) if (thread.joinable()) thread.join();
-        std::fprintf(stderr, "TRIAEVUM_VISUAL_WORKERS helpers=%u batches=%llu helper_draws=%llu caller_draws=%llu\n",
+        std::fprintf(stderr, "TRIAEVUM_VISUAL_WORKERS helpers=%u batches=%llu helper_draws=%llu caller_draws=%llu "
+                             "thermal_batches=%llu busy_batches=%llu caller_only_batches=%llu\n",
                      mCount, static_cast<unsigned long long>(mBatches),
                      static_cast<unsigned long long>(mDraws[1] + mDraws[2]),
-                     static_cast<unsigned long long>(mDraws[0]));
+                     static_cast<unsigned long long>(mDraws[0]), static_cast<unsigned long long>(mThermalBatches),
+                     static_cast<unsigned long long>(mBusyBatches.load(std::memory_order_relaxed)),
+                     static_cast<unsigned long long>(mCallerOnlyBatches));
     }
     unsigned Count() const { return mCount; }
+    unsigned HelperLimit() const {
+        // Keep both threads alive. Recovery applies to the next batch and
+        // never interrupts an active lane or changes manual comparisons.
+        return mAutomatic && mCount > 1 && Fast::Renderer3ds::MobileSignals.ThermalLimited() ? 1U : mCount;
+    }
 
     template<class Function>
     static void For(VisualDrawWorkers* pool, size_t size, Function&& fn) {
@@ -121,10 +132,12 @@ class VisualDrawWorkers final {
         }
         std::unique_lock owner(pool->mOwner, std::try_to_lock);
         if (!owner) {
+            pool->mBusyBatches.fetch_add(1, std::memory_order_relaxed);
             fn(0, 0, size);
             return;
         }
         // Stack storage is borrowed only until every participating lane exits.
+        const unsigned limit = pool->HelperLimit();
         auto invoke = [&](size_t lane, size_t begin, size_t end) { fn(lane, begin, end); };
         {
             std::lock_guard lock(pool->mMutex);
@@ -133,16 +146,20 @@ class VisualDrawWorkers final {
             pool->mFailure = {};
             pool->mContext = &invoke;
             pool->mAccepting = true;
+            pool->mSlots = limit;
+            if (limit < pool->mCount) ++pool->mThermalBatches;
             pool->mInvoke = [](void* context, size_t lane, size_t begin, size_t end) {
                 (*static_cast<decltype(invoke)*>(context))(lane, begin, end);
             };
             ++pool->mBatches;
         }
-        pool->mWake.notify_all();
+        if (limit == 1) pool->mWake.notify_one();
+        else pool->mWake.notify_all();
         pool->Consume(0);
         std::unique_lock lock(pool->mMutex);
         pool->mAccepting = false;
         pool->mDone.wait(lock, [&] { return pool->mActive == 0; });
+        if (pool->mSlots == limit) ++pool->mCallerOnlyBatches;
         pool->mContext = nullptr;
         if (pool->mFailure) std::rethrow_exception(pool->mFailure);
     }
@@ -177,9 +194,13 @@ class VisualDrawWorkers final {
         uint64_t seen = 0;
         std::unique_lock lock(mMutex);
         for (;;) {
-            mWake.wait(lock, [&] { return mStop || (mAccepting && seen != mBatches); });
+            mWake.wait(lock, [&] {
+                return mStop || (mAccepting && mSlots && seen != mBatches &&
+                                 mNext.load(std::memory_order_relaxed) < mSize);
+            });
             if (mStop) return;
             seen = mBatches;
+            --mSlots;
             ++mActive;
             lock.unlock();
             Consume(lane);
@@ -192,7 +213,10 @@ class VisualDrawWorkers final {
     std::mutex mOwner, mMutex;
     std::condition_variable mWake, mDone;
     bool mStop = false, mAccepting = false;
-    unsigned mCount = 0, mActive = 0;
+    const bool mAutomatic;
+    unsigned mCount = 0, mActive = 0, mSlots = 0;
+    uint64_t mThermalBatches = 0, mCallerOnlyBatches = 0;
+    std::atomic<uint64_t> mBusyBatches{0};
     uint64_t mBatches = 0;
     std::array<uint64_t, Lanes> mDraws{};
     std::exception_ptr mFailure;

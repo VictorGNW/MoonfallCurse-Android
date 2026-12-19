@@ -28,6 +28,10 @@ echo 'Frame rate, interpolation recovery and bounded retry delay: ok'
 "$tmp/unit" 2>"$tmp/negative.log" || { cat "$tmp/negative.log"; exit 1; }
 grep -q 'expected=1 draws=2 mismatches=2' "$tmp/negative.log"
 echo 'HNR contract and negative shadow cases: ok'
+# Compare the actual visual scheduler against the reference on synthetic draws.
+"${cxx[@]}" -O1 -Wl,--gc-sections -pthread oot3d_native_pica_visual_frame{,_equivalence_tests}.cpp -o "$tmp/visual"
+"$tmp/visual" --workers
+TRIAEVUM_VISUAL_WORKERS=2 "$tmp/visual" 0
 # Same pack as triaevum_add_spirv_pack on toolchains without #embed.
 python3 - "$tmp" <<'PY'
 from pathlib import Path

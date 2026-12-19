@@ -168,9 +168,70 @@ static void PressureTrim() {
     Require(pool.Trim(33, 30, 1).size() == 5 && pool.Bytes() == 16, "hard cap takes precedence");
 }
 
+// Model two frames in flight. Only the slot whose fence has signalled
+// can return an image. Account for every simulated allocation on teardown.
+static void LongPoolPressure() {
+    GpuCopyImagePoolLimits limits;
+    limits.MaxEntries = 6;
+    limits.MaxBytes = 128 * 1024;
+    GpuCopyImagePool<int> pool(limits);
+    struct Slot {
+        GpuCopyImagePoolKey key{};
+        int id = 0;
+    } slots[2];
+    int allocated = 0;
+    size_t destroyed = 0;
+    auto retire = [&](Slot& slot, unsigned frame) {
+        if (!slot.id)
+            return;
+        const auto bytes = 4U * slot.key.Width * slot.key.Height;
+        destroyed += pool.Release(slot.key, slot.id, bytes, frame).size();
+        slot.id = 0;
+    };
+    for (unsigned frame = 0; frame < 100000; ++frame) {
+        auto& slot = slots[frame % 2];
+        retire(slot, frame);
+        if (frame % 127 == 0)
+            destroyed += pool.Trim(frame, 1, 2).size();
+        slot.key = Key(32U * (1U + (frame / 8) % 10), 64U + (frame / 128) % 3 * 64U);
+        if (!pool.Acquire(slot.key, slot.id))
+            slot.id = ++allocated;
+        Require(slot.id != slots[1 - frame % 2].id, "reused an in-flight allocation");
+        Require(pool.Entries() <= limits.MaxEntries && pool.Bytes() <= limits.MaxBytes, "pool exceeded budget");
+        Require(size_t(allocated) == destroyed + pool.Entries() + (frame ? 2U : 1U), "allocation drift");
+    }
+    for (auto& slot : slots)
+        retire(slot, 100000);
+    destroyed += pool.ReleaseAll().size();
+    Require(destroyed == size_t(allocated) && !pool.Bytes() && !pool.Entries(), "leak after teardown");
+    Require(allocated < 50000 && pool.Stats().Rejected > 0, "expected reuse and oversize rejection");
+}
+
 int main() {
     const GpuCaptureVersion original{9, 4, 81, 10, 320, 240, 0};
     Require(original.Matches(original), "identical capture refused");
+    struct Surface {
+        GpuCaptureVersion CaptureVersion;
+        const uint64_t* SharedCapture;
+        uint64_t MappedIdentity;
+        unsigned Image;
+        bool MappedWholeCapture = true, MappedFullLayout = true;
+    };
+    const uint64_t shared = 17, other = 17;
+    const Surface base{ original, &shared, 17, 9 };
+    Require(GpuCopySharesWholeMapping(base, base), "shared whole mapping rejected");
+    auto alias = base;
+    alias.SharedCapture = &other;
+    Require(!GpuCopySharesWholeMapping(alias, base), "distinct storage accepted");
+    alias = base;
+    alias.MappedFullLayout = false;
+    Require(!GpuCopySharesWholeMapping(alias, base), "partial layout accepted");
+    alias = base;
+    ++alias.CaptureVersion.Write;
+    Require(!GpuCopySharesWholeMapping(alias, base), "stale write accepted");
+    alias = base;
+    ++alias.Image;
+    Require(!GpuCopySharesWholeMapping(alias, base), "different image accepted");
     Require(!GpuCaptureVersion{}.Matches({}), "unknown version accepted");
     for (auto changed : {GpuCaptureVersion{10,4,81,10,320,240,0}, {9,5,81,10,320,240,0},
                          {9,4,82,10,320,240,0}, {9,4,81,11,320,240,0},
@@ -186,6 +247,7 @@ int main() {
         Coverage();
         CoverageAgainstReference();
         PressureTrim();
+        LongPoolPressure();
     } catch (const std::exception&) {
         return 1;
     }

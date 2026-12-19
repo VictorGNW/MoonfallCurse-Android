@@ -28,6 +28,18 @@ class MobileReportTests(unittest.TestCase):
         self.assertIn("interpolation_90hz_last_transition latest_frame", result)
         self.assertNotIn("partial", result)
 
+    def test_cumulative_copy_hits_and_helper_pressure(self):
+        result = report("TRIAEVUM_COPY_REUSE frame=240 captures=10 derived=7 mapping_hits=2",
+                        "TRIAEVUM_COPY_REUSE frame=480 captures=15 derived=8 mapping_hits=4 derived_images=6",
+                        "TRIAEVUM_PIPELINE_REPLAY prior=4 missing=0 missing_vertices=3",
+                        "TRIAEVUM_VISUAL_WORKERS helpers=2 batches=88 busy_batches=4 thermal_batches=14")
+        self.assertIn("copy_reuse_captures 15", result)
+        self.assertIn("copy_reuse_mapping_hits 4", result)
+        self.assertIn("copy_reuse_derived_images 6", result)
+        self.assertIn("pipeline_replay_missing_vertices 3", result)
+        self.assertIn("visual_workers_thermal_batches 14", result)
+        self.assertIn("visual_workers_busy_batches 4", result)
+
     def test_resource_pressure(self):
         result = report("TRIAEVUM_RESOURCE_PRESSURE frame=5 thermal_limited=1",
                         "TRIAEVUM_RESOURCE_PRESSURE frame=10 trim=1",

@@ -10,6 +10,10 @@ METRICS = ("gpu_ms", "native_ms", "visual_ms", "match_ms", "analysis_ms", "sampl
            "derive_ms", "scanout_ms", "overlay_ms")
 
 
+COPY_COUNTS = tuple(f"{stage}_{field}" for stage in ("native", "visual")
+                    for field in ("captures", "derived", "capture_hits", "derive_hits"))
+
+
 def summarize(lines):
     groups = defaultdict(lambda: defaultdict(list))
     skipped = 0
@@ -20,10 +24,18 @@ def summarize(lines):
         try:
             fields = dict(token.split("=", 1) for token in body.split() if "=" in token)
             key = fields["kind"], int(fields["native_replays"]), int(fields["repeated"])
+            if key[0] not in {"none", "snapshot", "intermediate", "endpoint", "direct", "resync"} or key[1] < 0 or key[2] not in (0, 1):
+                raise ValueError
             values = {name: float(fields[name]) for name in METRICS}
+            # Older builds omit all eight fields. A partial set is a truncated record.
+            if any(name in fields for name in COPY_COUNTS):
+                counts = {name: int(fields[name]) for name in COPY_COUNTS}
+                if any(not 0 <= count < 2**64 for count in counts.values()):
+                    raise ValueError
+                values.update(counts)
             if int(fields["dropped"]) or values["gpu_ms"] < 0 or not all(map(isfinite, values.values())):
                 raise ValueError
-        except (KeyError, ValueError):
+        except (KeyError, ValueError, OverflowError):
             skipped += 1
             continue
         for name, value in values.items():

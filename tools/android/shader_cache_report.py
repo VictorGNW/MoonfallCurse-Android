@@ -58,7 +58,7 @@ def session(lines, stalled_fragments=None):
                 compiled.add((row["stage"], row["source"], row["bytes"]))
         elif name == "PIPELINE_REPLAY":
             row = dict(FIELDS.findall(text))
-            for key in ("prior", "missing", "local", "local_vertices"):
+            for key in ("prior", "missing", "missing_vertices", "local", "local_vertices"):
                 if INTEGER.fullmatch(row.get(key, "")):
                     if key in replay:
                         raise ValueError("multiple replay sessions, supply one session per file")

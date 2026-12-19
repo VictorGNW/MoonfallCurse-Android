@@ -1892,7 +1892,7 @@ public:
         uint64_t FallbackMipChain = 0;
         uint64_t Regions = 0;
         uint64_t ProducerRestores = 0;
-        uint64_t CaptureHits = 0, DeriveHits = 0, WholeHits = 0;
+        uint64_t CaptureHits = 0, DeriveHits = 0, WholeHits = 0, DerivedImages = 0;
         uint64_t MappingHits = 0, ExactCaptures = 0, ComputeCaptures = 0, BatchedBoundaries = 0;
         uint64_t SplitFills = 0;
         uint64_t SkippedFillPixels = 0;
@@ -1906,6 +1906,7 @@ public:
         uint64_t SamplerCacheCreated = 0;
     };
     GpuTextureCopySamplerCost mGpuTextureCopySamplerCost;
+    Renderer3ds::PicaReplayCopies mReplayCopyStart, mNativeReplayCopies, mVisualReplayCopies;
     // A pooled image with the view its owner created with it.
     struct PooledGpuCopyImage {
         VkImage Image = VK_NULL_HANDLE;

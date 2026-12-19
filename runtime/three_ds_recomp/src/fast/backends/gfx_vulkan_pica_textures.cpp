@@ -211,12 +211,24 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                     cached.WholeCapture = owner.MappedWholeCapture;
                     cached.ContentHash = owner.MappedFullLayout ? 0U : contentHash();
                     const auto hit = mNativePicaTextures.find(cached);
-                    if (hit != mNativePicaTextures.end() && hit->second.CopyProducerIdentities.size() == 1 &&
-                        hit->second.CopyProducerIdentities.front() == owner.Identity) {
-                        owner.LastReferencedFrame = mFrameCounter;
-                        ++mGpuTextureCopySamplerCost.MappingHits;
-                        ++mGpuTextureCopySamplerCost.DeriveHits;
-                        return &hit->second;
+                    if (hit != mNativePicaTextures.end() && hit->second.CopyProducerIdentities.size() == 1) {
+                        const auto origin = hit->second.CopyProducerIdentities.front();
+                        bool reusable = origin == owner.Identity;
+                        if (!reusable && owner.MappedWholeCapture) {
+                            const auto original = mGpuTextureCopySurfaces.find(origin);
+                            if (original != mGpuTextureCopySurfaces.end() &&
+                                GpuCopySharesWholeMapping(owner, original->second)) {
+                                original->second.LastReferencedFrame = mFrameCounter;
+                                ++mGpuTextureCopySamplerCost.WholeHits;
+                                reusable = true;
+                            }
+                        }
+                        if (reusable) {
+                            owner.LastReferencedFrame = mFrameCounter;
+                            ++mGpuTextureCopySamplerCost.MappingHits;
+                            ++mGpuTextureCopySamplerCost.DeriveHits;
+                            return &hit->second;
+                        }
                     }
                 }
             }
@@ -388,6 +400,7 @@ GfxRenderingAPIVulkan::ResolveNativePicaTexture(
                     throw std::runtime_error(
                         "native PICA copy derivation recorded no region");
                 }
+                ++mGpuTextureCopySamplerCost.DerivedImages;
                 finishDerivation();
             } catch (...) {
                 finishDerivation();

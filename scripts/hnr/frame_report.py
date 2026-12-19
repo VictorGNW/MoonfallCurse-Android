@@ -74,6 +74,12 @@ def summarize(lines):
                     shortened = int(fields["short_spins"])
                     if all(isfinite(x) and x >= 0 for x in (spin, sleep)) and shortened >= 0:
                         waits[target].append((spin, sleep, shortened))
+            elif tag == "TRIAEVUM_COPY_REUSE" and fields.get("frame", "").isdigit():
+                # Session totals printed every 240 frames, never per-window values.
+                for key in ("captures", "derived", "shared_derived", "mapping_hits", "transfer_captures",
+                            "compute_captures", "batched_boundaries", "derived_images"):
+                    if fields.get(key, "").isdigit():
+                        flags["copy_reuse_" + key] = int(fields[key])
             elif tag == "TRIAEVUM_RESOURCE_PRESSURE" and fields.get("frame", "").isdigit():
                 if fields.get("thermal_limited") in ("0", "1"):
                     limited = int(fields["thermal_limited"])
@@ -90,7 +96,9 @@ def summarize(lines):
                     flags["astc_fallback"] = fields["fallback"]
             elif tag in ("TRIAEVUM_PIPELINE_REPLAY", "TRIAEVUM_PIPELINE_WAITS",
                          "TRIAEVUM_VISUAL_POOL", "TRIAEVUM_VISUAL_WORKERS", "TRIAEVUM_UMA"):
-                for key in ("prior", "missing", "local", "local_vertices", "requested", "ready", "failed", "deferred",
+                for key in ("prior", "missing", "missing_vertices", "local", "local_vertices",
+                            "batches", "busy_batches", "thermal_batches", "caller_only_batches",
+                            "requested", "ready", "failed", "deferred",
                             "expired", "invalid", "frames_over100", "frames_over1000", "save_failed",
                             "helpers", "helper_draws", "caller_draws", "arena_reclaimed_bytes",
                             "texture_upload_capacity", "vertex_capacity", "uniform_capacity"):

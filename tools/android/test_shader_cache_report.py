@@ -87,9 +87,9 @@ class ShaderReportTests(unittest.TestCase):
                  "TRIAEVUM_PIPELINE_CHECKPOINT observed=1 saved=0",
                  "TRIAEVUM_PIPELINE_CHECKPOINT observed=2 saved=1",
                  "TRIAEVUM_PIPELINE_CHECKPOINT observed=3 saved="]
-        report = compare(first, ["TRIAEVUM_PIPELINE_REPLAY prior=9 missing=3"])
+        report = compare(first, ["TRIAEVUM_PIPELINE_REPLAY prior=9 missing=0 missing_vertices=3"])
         self.assertEqual(report["first"]["replay"], {"prior": 8, "missing": 8, "local": 8, "local_vertices": 7})
-        self.assertNotIn("local", report["second"]["replay"])
+        self.assertEqual(report["second"]["replay"], {"prior": 9, "missing": 0, "missing_vertices": 3})
         self.assertEqual(report["first"]["checkpoint"], {"attempts": 2, "failures": 1,
                                                         "last_saved": True, "observed": 2})
         self.assertNotIn("/private", str(report))

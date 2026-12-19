@@ -880,12 +880,26 @@ void GfxRenderingAPIVulkan::SetPicaReplayScope(Renderer3ds::PicaReplayStage stag
     if (!mFrameActive) return;
     const auto scope = stage == Renderer3ds::PicaReplayStage::Native
         ? Extension::GpuProfileScope::NativeReplay : Extension::GpuProfileScope::VisualReplay;
-    if (begin) mGpuProfiler.BeginScope(mCurrentFrame, scope, mCommandBuffers[mCurrentFrame]);
-    else mGpuProfiler.EndScope(mCurrentFrame, scope, mCommandBuffers[mCurrentFrame]);
+    const auto& cost = mGpuTextureCopySamplerCost;
+    const Renderer3ds::PicaReplayCopies counters{ cost.ExactCaptures + cost.ComputeCaptures, cost.DerivedImages,
+                                                  cost.CaptureHits, cost.DeriveHits };
+    if (begin) {
+        mReplayCopyStart = counters;
+        mGpuProfiler.BeginScope(mCurrentFrame, scope, mCommandBuffers[mCurrentFrame]);
+    } else {
+        mGpuProfiler.EndScope(mCurrentFrame, scope, mCommandBuffers[mCurrentFrame]);
+        auto& copies = stage == Renderer3ds::PicaReplayStage::Native ? mNativeReplayCopies : mVisualReplayCopies;
+        copies.AddInterval(mReplayCopyStart, counters);
+    }
 }
 
 void GfxRenderingAPIVulkan::RecordPicaReplayProfile(const Renderer3ds::PicaReplayProfile& profile) {
-    if (mFrameActive) mGpuProfiler.RecordReplay(mCurrentFrame, profile);
+    if (!mFrameActive)
+        return;
+    auto measured = profile;
+    measured.NativeCopies = mNativeReplayCopies;
+    measured.VisualCopies = mVisualReplayCopies;
+    mGpuProfiler.RecordReplay(mCurrentFrame, measured);
 }
 
 bool GfxRenderingAPIVulkan::PublishPicaFrameTemporalSample(
