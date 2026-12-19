@@ -181,6 +181,8 @@ class NativeInterpolationBudget {
     uint32_t mSamples = 0U;
     uint32_t mLate = 0U;
     uint32_t mOnTimeStreak = 0U;
+    uint32_t mRetryMultiplier = 1U;
+    bool mTestingRecovery = false;
     std::chrono::steady_clock::duration mWindowTime{};
     bool mBypassed = false;
 };

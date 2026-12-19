@@ -45,6 +45,12 @@ def summarize(lines):
                 shader, pipeline = float(fields["shader_ms"]), float(fields["pipeline_ms"])
                 if frame >= 0 and all(isfinite(x) and x >= 0 for x in (shader, pipeline)):
                     stalls.append((shader + pipeline, frame, shader, pipeline))
+            elif tag == "TRIAEVUM_INTERPOLATION_BUDGET":
+                mode = fields["mode"]
+                target = int(fields["target_hz"])
+                if mode in ("interpolated", "latest_frame") and target in (60, 90):
+                    counters[f"interpolation_{target}hz_to_{mode}"] += 1
+                    flags[f"interpolation_{target}hz_last_transition"] = mode
             elif tag == "TRIAEVUM_PRESENTATION_HITCH":
                 interval = float(fields["interval_ms"])
                 if isfinite(interval) and interval > 0:
@@ -95,7 +101,7 @@ def summarize(lines):
                 counters["checkpoint_failures"] += fields["saved"] == "0"
         except (KeyError, ValueError):
             continue  # The final log line can be incomplete during adb pull.
-    if not (passes or counters or flags or pacing or stalls or slow):
+    if not (passes or counters or flags or pacing or stalls or slow or hitches):
         raise ValueError("No complete rendering records")
     if passes:
         print("pass windows samples median_p50_ms median_p95_ms median_p99_ms")
@@ -119,7 +125,9 @@ def summarize(lines):
                   "spin_ms", round(sum(spin), 3), "sleep_ms", round(sum(sleep), 3),
                   "short_spins", sum(shortened))
     if hitches:
-        print("logged_presentation_hitches", len(hitches), "max_interval_ms", max(hitches))
+        # Android rate-limits these lines. Counts here are lower bounds.
+        print("logged_presentation_hitches", len(hitches), "max_interval_ms", max(hitches),
+              "over100_ms", sum(ms > 100 for ms in hitches), "over1000_ms", sum(ms > 1000 for ms in hitches))
     if stalls:
         total, frame, shader, pipeline = max(stalls)
         print("sampled_stalls", len(stalls), "worst_frame", frame, "shader_ms", shader,

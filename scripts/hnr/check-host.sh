@@ -14,6 +14,16 @@ cxx=( "${CXX:-g++}" -std=c++20 -I. -I../native_pica_frontend
 "$tmp/pacer" 2>"$tmp/pacer.log"
 grep -q 'TRIAEVUM_PACING target_ms=16.67 .*within_2ms=120/120 .*window_spin_ms=0.000 window_sleep_ms=0.000 short_spins=0' "$tmp/pacer.log"
 echo 'Pacer deadline recovery, wake margin and cap reset: ok'
+# Link only the frame policy and the test memory bus. No title or SDL host.
+"${cxx[@]}" -I../typed_gameplay -I../native_a32_runtime/upstream -I../native_a32_runtime/upstream/recomp \
+    oot3d_native_frame_rate{,_tests}.cpp oot3d_native_presentation_pacer.cpp \
+    oot3d_native_a32_memory_bus_defaults.cpp ../typed_gameplay/oot3d_gameplay_time.cpp \
+    -Wl,--gc-sections -x c++ - -o "$tmp/frame-rate" <<'CPP'
+void RunNativeFrameRateTests();
+int main() { RunNativeFrameRateTests(); }
+CPP
+"$tmp/frame-rate"
+echo 'Frame rate, interpolation recovery and bounded retry delay: ok'
 "${cxx[@]}" -Wall -Wextra -Werror hybrid/hnr_tests.cpp -o "$tmp/unit"
 "$tmp/unit" 2>"$tmp/negative.log" || { cat "$tmp/negative.log"; exit 1; }
 grep -q 'expected=1 draws=2 mismatches=2' "$tmp/negative.log"

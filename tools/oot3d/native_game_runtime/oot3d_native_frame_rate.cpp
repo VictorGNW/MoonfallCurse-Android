@@ -278,14 +278,20 @@ void NativeInterpolationBudget::Observe(
         // fast recovery path, but also retry after stable native-rate delivery.
         mOnTimeStreak = interval > period + period / 4 ? 0U : mOnTimeStreak + 1U;
         mLate += interval > nativePeriod + nativePeriod / 4 ? 1U : 0U;
-        constexpr uint32_t retryWindow = 6U * kOot3dOriginalSimulationRateHz;
+        // A failed first window after recovery means that native cadence
+        // alone did not predict headroom. Space out the next fallback probes.
+        const uint32_t retryWindow =
+            6U * kOot3dOriginalSimulationRateHz * mRetryMultiplier;
         if (++mSamples >= retryWindow || mOnTimeStreak >= 90U) {
             const bool stableNative = mLate <= retryWindow / 10U &&
                 mWindowTime <= (nativePeriod + nativePeriod / 20) * retryWindow;
             mBypassed = mOnTimeStreak < 90U && !stableNative;
             mWindowTime = {};
             mLate = mSamples = 0U;
-            if (!mBypassed) mOnTimeStreak = 0U;
+            if (!mBypassed) {
+              mOnTimeStreak = 0U;
+              mTestingRecovery = true;
+            }
         }
         return;
     }
@@ -297,6 +303,11 @@ void NativeInterpolationBudget::Observe(
     if (++mSamples >= 12U) {
         // Alternating one and two refresh intervals can still exceed 30 FPS.
         mBypassed = mLate >= 6U && mWindowTime >= minimumGainPeriod * mSamples;
+        if (mTestingRecovery) {
+          mRetryMultiplier =
+              mBypassed ? std::min(4U, mRetryMultiplier * 2U) : 1U;
+          mTestingRecovery = false;
+        }
         mWindowTime = {};
         mLate = mSamples = 0U;
     }

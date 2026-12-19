@@ -5,6 +5,9 @@ on:
     paths:
       - "runtime/three_ds_recomp/**"
       - "tools/oot3d/native_game_runtime/oot3d_native_presentation_pacer.*"
+      - "tools/oot3d/native_game_runtime/oot3d_native_frame_rate*"
+      - "tools/android/android_release.py"
+      - "tools/android/test_android_release.py"
       - "tools/oot3d/native_game_runtime/android_wake_margin.h"
       - "tools/oot3d/native_pica_frontend/oot3d_native_pica_aot_compiler.cpp"
       - "tools/renderer/pipeline_prepare/**"

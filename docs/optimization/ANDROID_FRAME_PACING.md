@@ -29,4 +29,8 @@ O controle adaptativo dos modos 2× e 3× observa intervalos entre apresentaçõ
 
 O modo `latest_frame` pode apresentar apenas 30 vezes por segundo. Exigir 90 intervalos seguidos próximos da meta de 60 ou 90 Hz impedia a recuperação nessa situação. Além desse caminho rápido, o controle agora tenta retomar a interpolação após 180 intervalos com média de até 35 ms e no máximo 10% acima de 41,67 ms. Esses limiares são uma escolha inicial para validação em hardware.
 
+Na branch após a 0.5.2, se a primeira janela de 12 intervalos após a retomada voltar à sobrecarga, a nova tentativa por cadência nativa passa de 180 para 360 e depois 720 intervalos, com limite de 720. A 30 Hz isso corresponde a cerca de 6, 12 e 24 segundos. Uma janela útil restaura o intervalo inicial. A recuperação rápida por 90 intervalos continua disponível. Uma mudança de taxa ou pausa acima de 250 ms reinicia o controle.
+
+O comando `python3 scripts/hnr/frame_report.py native-stderr.log` separa transições por taxa e informa quantas pausas registradas ultrapassaram 100 e 1.000 ms. O Android limita os registros de pausa a um por segundo. Para contar esperas de pipeline, consulte também `frames_over100` e `frames_over1000` do resumo de encerramento.
+
 Confira as transições em `TRIAEVUM_INTERPOLATION_BUDGET`. Para isolar o custo do controle em um teste, use `TRIAEVUM_ANDROID_ADAPTIVE_INTERPOLATION=0` com o modo 2× ou 3× selecionado. Compare a mesma cena e registre intervalos P95/P99 e tempos de GPU. A taxa de apresentação sozinha não mede quantas imagens intermediárias são visualmente distintas.

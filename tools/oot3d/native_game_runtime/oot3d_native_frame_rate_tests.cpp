@@ -215,6 +215,24 @@ void RunNativeFrameRateTests() {
         if (!budget.ShouldInterpolate()) throw std::runtime_error("native cadence latched bypass");
         step(12, 36ms);
         if (budget.ShouldInterpolate()) throw std::runtime_error("failed retry did not return to bypass");
+        for (int window : {360, 720, 720}) {
+          step(window - 1, 33ms);
+          if (budget.ShouldInterpolate())
+            throw std::runtime_error("failed replay retried too soon");
+          step(1, 33ms);
+          if (!budget.ShouldInterpolate())
+            throw std::runtime_error("retry delay grew past the cap");
+          step(12, 36ms);
+        }
+        step(90, 11ms);
+        if (!budget.ShouldInterpolate())
+          throw std::runtime_error("backoff blocked fast recovery");
+        step(12, 17ms);
+        step(12, 36ms);
+        step(180, 33ms);
+        if (!budget.ShouldInterpolate())
+          throw std::runtime_error("useful replay kept old backoff");
+        step(12, 36ms);
         budget.Observe(now += 33ms, 0U);
         if (!budget.ShouldInterpolate()) throw std::runtime_error("disabling the budget retained bypass");
     }

@@ -13,6 +13,21 @@ def report(*lines):
 
 
 class MobileReportTests(unittest.TestCase):
+    def test_hitches_without_shutdown_or_complete_pacing_window(self):
+        result = report(*(f"TRIAEVUM_PRESENTATION_HITCH interval_ms={ms} presentation=1"
+                          for ms in ("nan", "100.0", "101", "1000", "1100.5", "")))
+        self.assertIn("logged_presentation_hitches 4 max_interval_ms 1100.5 over100_ms 3 over1000_ms 1", result)
+
+    def test_separate_interpolation_modes_and_rates(self):
+        result = report("TRIAEVUM_INTERPOLATION_BUDGET mode=latest_frame target_hz=60",
+                        "TRIAEVUM_INTERPOLATION_BUDGET mode=interpolated target_hz=60",
+                        "TRIAEVUM_INTERPOLATION_BUDGET mode=latest_frame target_hz=90",
+                        "TRIAEVUM_INTERPOLATION_BUDGET mode=partial target_hz=")
+        self.assertIn("interpolation_60hz_to_latest_frame 1", result)
+        self.assertIn("interpolation_60hz_last_transition interpolated", result)
+        self.assertIn("interpolation_90hz_last_transition latest_frame", result)
+        self.assertNotIn("partial", result)
+
     def test_resource_pressure(self):
         result = report("TRIAEVUM_RESOURCE_PRESSURE frame=5 thermal_limited=1",
                         "TRIAEVUM_RESOURCE_PRESSURE frame=10 trim=1",
