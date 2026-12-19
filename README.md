@@ -7,7 +7,7 @@ Port experimental de **The Legend of Zelda: Majora’s Mask 3D** para Android, b
 >
 > Faça backups regulares dos seus saves. Se encontrar um bug, [relate o problema nas Issues](https://github.com/VictorGNW/MoonfallCurse-Android/issues), especialmente se acontecer mais adiante na história. Informe onde estava e o que fez antes da falha.
 
-[Progresso, testes e limitações](docs/PROGRESSO.md) · [Baixar versões publicadas](https://github.com/VictorGNW/MoonfallCurse-Android/releases) · [Guia de compilação](ports/android/MM3D.md) · [Documentação desta revisão](docs/INDEX.md) · [Relatar problema](https://github.com/VictorGNW/MoonfallCurse-Android/issues)
+[Progresso, testes e limitações](docs/PROGRESSO.md) · [Baixar versões publicadas](https://github.com/VictorGNW/MoonfallCurse-Android/releases) · [Guia de compilação](ports/android/MM3D.md) · [Documentação desta revisão](docs/INDEX.md) · [Relatar problema](https://github.com/VictorGNW/MoonfallCurse-Android/issues/new/choose)
 
 ## Moonfall Curse 0.5.2
 
@@ -58,7 +58,7 @@ Consulte a [compatibilidade de GPUs](docs/GPU_COMPATIBILITY.md), os [problemas c
 
 ## Como relatar um bug
 
-Procure o problema nas [Issues](https://github.com/VictorGNW/MoonfallCurse-Android/issues). Se já houver um relato, acrescente os detalhes da sua experiência. Caso contrário, [abra uma nova issue](https://github.com/VictorGNW/MoonfallCurse-Android/issues/new) com as informações abaixo.
+Procure o problema nas [Issues](https://github.com/VictorGNW/MoonfallCurse-Android/issues). Se já houver um relato, acrescente os detalhes da sua experiência. Caso contrário, [abra uma nova issue](https://github.com/VictorGNW/MoonfallCurse-Android/issues/new/choose) com as informações abaixo.
 
 - **Onde aconteceu** — área, missão ou momento da história, incluindo o que deveria acontecer e o que aconteceu de fato.
 - **Como reproduzir** — passos até a falha e se ela se repete depois de reabrir o jogo.
@@ -69,7 +69,7 @@ Se possível, anexe uma captura de tela ou o relatório do menu **Diagnóstico**
 
 ## Compilação e contribuição
 
-Para compilar, consulte o [guia do Moonfall Curse](ports/android/MM3D.md) e o [processo de assinatura](docs/TRIAEVUM_ANDROID_RELEASE.md). A árvore pública sozinha não contém todos os insumos do APK completo.
+Veja [como contribuir](CONTRIBUTING.md). Para compilar, consulte o [guia do Moonfall Curse](ports/android/MM3D.md) e o [processo de assinatura](docs/TRIAEVUM_ANDROID_RELEASE.md). A árvore pública sozinha não contém todos os insumos do APK completo.
 
 ## Créditos e licenças
 

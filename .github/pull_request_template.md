@@ -1,19 +1,17 @@
-## Objetivo
-Descreva o problema, a mudança e a evidência.
+## O que mudou e por quê?
 
-## Compatibilidade
-- [ ] Features Vulkan consultadas; nenhum hardcode injustificado
-- [ ] Impacto em Mali, Adreno e Xclipse analisado
-- [ ] Caminhos modernos e fallbacks preservados
-- [ ] Gradle, Forge, assinatura e saves não foram afetados
-- [ ] Licença/autoria verificada para código externo
+<!-- Relacione a issue, se houver. Inclua o comportamento antes e depois. -->
 
-## Validação
-- [ ] Teste mínimo executado; informar comando e resultado
-- [ ] Testes não executados e limitações informados
-- [ ] Sem gameplay autônomo
-- [ ] Pacing, memória e energia avaliados quando afetados
+## Como foi verificado?
 
-## Documentação
-- [ ] Estado implementado/proposto atualizado
-- [ ] Evidências e referência a PR/commit upstream registradas
+<!-- Indique testes, resultados e limitações. Para documentação, confira links e prévia. -->
+
+## Impacto e compatibilidade
+
+<!-- Remova os itens que não se aplicam. -->
+- [ ] Android e Forge preservam o identificador, a assinatura, a instalação e os saves.
+- [ ] O renderizador consulta os recursos Vulkan disponíveis e preserva os caminhos de compatibilidade.
+- [ ] Descrevi o impacto em Mali, Adreno e Xclipse e identifiquei as GPUs testadas.
+- [ ] Registrei os efeitos sobre tempo de quadro, memória e energia quando medidos.
+- [ ] Atualizei a documentação e citei a origem, a revisão e a licença de código externo.
+- [ ] Revisei o diff para evitar dados pessoais, chaves e arquivos proprietários.

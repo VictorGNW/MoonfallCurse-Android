@@ -1,0 +1,44 @@
+name: Gráficos e desempenho
+description: Tela preta, erros de imagem, travamentos, quedas de FPS ou Frame Gen.
+labels:
+- bug
+- graficos
+body:
+- type: markdown
+  attributes:
+    value: Antes de enviar, consulte os [problemas conhecidos](https://github.com/VictorGNW/MoonfallCurse-Android/blob/MM3D-Android/docs/KNOWN_ISSUES.md). Remova dados pessoais. Não envie ROMs, saves, chaves ou arquivos extraídos do jogo.
+- type: input
+  id: versao
+  attributes:
+    label: Versão do aplicativo
+    description: Informe a versão e a origem do APK. Se for de teste, inclua o commit ou link da compilação.
+  validations:
+    required: true
+- type: input
+  id: aparelho
+  attributes:
+    label: Aparelho e Android
+    description: Informe o modelo e a versão do Android, se souber.
+  validations:
+    required: true
+- type: textarea
+  id: problema
+  attributes:
+    label: O que aconteceu e o que você esperava?
+    description: Em que cena acontece? O som continua? Se souber, informe GPU, driver ativo, resolução interna, FXAA, SGSR e Frame Gen.
+  validations:
+    required: true
+- type: textarea
+  id: passos
+  attributes:
+    label: Como reproduzir
+    description: Descreva o que fez antes da falha e com que frequência acontece. Se ocorreu uma vez, conte o que lembra.
+  validations:
+    required: true
+- type: textarea
+  id: evidencia
+  attributes:
+    label: Captura ou diagnóstico
+    description: Se puder, anexe uma captura ou um trecho relevante do relatório de Diagnóstico sem informações pessoais.
+  validations:
+    required: false
