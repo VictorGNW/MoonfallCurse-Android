@@ -21,6 +21,7 @@ PipelineCacheFlusher::~PipelineCacheFlusher() { Stop(); }
 void PipelineCacheFlusher::Start(std::filesystem::path path, VulkanPipelineCacheHeader identity,
                                  uint64_t maximumBytes, Snapshot snapshot, PipelineCacheFlushPolicy policy) {
     Stop();
+    FinishCheckpoint(false);
     if (path.empty() || !snapshot || maximumBytes == 0) return;
     mPath = std::move(path);
     mIdentity = identity;
@@ -61,6 +62,25 @@ void PipelineCacheFlusher::Notice(uint64_t createdTotal) {
     mWake.notify_one();
 }
 
+void PipelineCacheFlusher::RequestCheckpoint(uint64_t createdTotal, std::function<void()> onStored) {
+    {
+        std::lock_guard lock(mMutex);
+        if (createdTotal > mCreatedTotal.load(std::memory_order_relaxed))
+            mCreatedTotal.store(createdTotal, std::memory_order_relaxed);
+        mOnStored = std::move(onStored);
+        mCheckpointRequested = true;
+    }
+    mWake.notify_one();
+}
+
+void PipelineCacheFlusher::FinishCheckpoint(bool stored) {
+    // The owner has joined the worker before performing the final store.
+    mCheckpointRequested = false;
+    auto callback = std::exchange(mOnStored, {});
+    if (stored && callback)
+        callback();
+}
+
 void PipelineCacheFlusher::Stop() {
     if (!mThread.joinable()) return;
     {
@@ -90,14 +110,25 @@ void PipelineCacheFlusher::Worker() {
     bool retry = false;
     for (;;) {
         // No timer is needed while the cache is warm and nobody creates pipelines.
-        mWake.wait(lock, [&] { return mStopping || retry || hasNewPipelines(); });
+        mWake.wait(lock, [&] { return mStopping || mCheckpointRequested || retry || hasNewPipelines(); });
+        if (mStopping)
+            return;
+        mWake.wait_until(lock, mLastFlush + interval, [this] { return mStopping || mCheckpointRequested; });
         if (mStopping) return;
-        if (mWake.wait_until(lock, mLastFlush + interval, [this] { return mStopping; })) return;
-        if (!retry && !hasNewPipelines()) continue;
+        if (!mCheckpointRequested && !retry && !hasNewPipelines())
+            continue;
+        if (mCheckpointRequested)
+            retry = false;
+        mCheckpointRequested = false;
+        auto callback = std::exchange(mOnStored, {});
         const uint64_t created = mCreatedTotal.load(std::memory_order_relaxed);
         lock.unlock();
         const bool stored = FlushOnce(created);
+        if (stored && callback)
+            callback();
         lock.lock();
+        if (!stored && !mCheckpointRequested)
+            mOnStored = std::move(callback);
         mLastFlush = Clock::now();
         // A transient snapshot or storage failure gets one more interval.
         if (stored || retry) {

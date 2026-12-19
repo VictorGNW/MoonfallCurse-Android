@@ -946,9 +946,11 @@ void GfxRenderingAPIVulkan::StorePipelineCache() {
                  static_cast<unsigned long long>(copyTiming.PrefixWaits),
                  static_cast<unsigned long long>(copyTiming.PeakLiveProducers));
     if (mDeviceLossReported.load()) {
+        mNriPipelineCacheFlusher.FinishCheckpoint(false);
         std::fprintf(stderr, "TRIAEVUM_NRI_PIPELINE_CACHE_STORE result=skipped reason=device_lost\n");
         return;
     }
+    bool storedNri = false;
     const auto nriData = mNriPicaPipelineBridge.GetPipelineCacheData();
     if (!nriData.empty()) {
         VkPhysicalDeviceProperties properties{};
@@ -959,6 +961,7 @@ void GfxRenderingAPIVulkan::StorePipelineCache() {
         // cache that silently stops being stored costs every later session.
         if (StorePipelineCacheData(nriPath, MakePipelineCacheHeader(properties), nriData, &error,
                                    kMaximumNriPipelineCacheBytes)) {
+            storedNri = true;
             std::fprintf(stderr, "TRIAEVUM_NRI_PIPELINE_CACHE_STORE result=stored bytes=%zu\n", nriData.size());
             SPDLOG_INFO("NRI PICA pipeline cache: stored {} bytes", nriData.size());
         } else {
@@ -970,6 +973,7 @@ void GfxRenderingAPIVulkan::StorePipelineCache() {
         std::fprintf(stderr, "TRIAEVUM_NRI_PIPELINE_CACHE_STORE result=skipped reason=snapshot_unavailable_or_over_limit limit=%llu\n",
                      static_cast<unsigned long long>(kMaximumNriPipelineCacheBytes));
     }
+    mNriPipelineCacheFlusher.FinishCheckpoint(storedNri);
     if (mPipelineCache == VK_NULL_HANDLE) {
         return;
     }

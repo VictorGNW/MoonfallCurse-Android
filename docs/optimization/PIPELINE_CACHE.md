@@ -7,6 +7,12 @@
 - Medir misses a frio/quente e custos de preparação.
 - Não afirmar benefício sem resultados; manter fallback após invalidação.
 
+## Gravação após trocar de driver
+
+Na branch após a 0.5.2, o jogo reaproveita o marcador do último driver somente quando o NRI aceitou dados de cache. Após preparar pelo menos uma receita, a tarefa de inicialização libera o pacote temporário e solicita uma gravação assíncrona, sem esperar o intervalo periódico de 60 segundos. O limite de memória da cópia periódica continua valendo. Uma gravação iniciada antes do pedido não pode confirmar essa preparação. A gravação final bem-sucedida também pode confirmá-la.
+
+No diagnóstico, `driver_warmup_result` informa a quantidade preparada e o motivo da parada. `complete` indica o fim da lista e pode incluir receitas recusadas. `deadline`, `memory` e `thermal` indicam que parte do trabalho ficou para o uso normal. `driver_warmup_saved` confirma a gravação do marcador após o cache. Se o Android interromper o processo antes disso, ou se o cache for rejeitado, a próxima abertura volta a tentar. O controle térmico pode adiar a preparação opcional.
+
 ## Diagnóstico Android e Forge na principal
 
 Use duas execuções da mesma versão, perfil, driver, preset e cena. Guarde o `native-stderr.log` de cada uma antes de reiniciar. Preserve o cache entre elas. A [ferramenta de comparação](../../tools/android/shader_cache_report.py) funciona sem SDK.

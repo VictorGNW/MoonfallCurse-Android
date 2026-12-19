@@ -59,6 +59,11 @@ class PipelineCacheFlusher final {
                Snapshot snapshot, PipelineCacheFlushPolicy policy = {});
     // Cheap, any thread: report the cumulative number created since Start().
     void Notice(uint64_t createdTotal);
+    // One startup checkpoint. A snapshot already in flight cannot confirm it.
+    // On a failed snapshot retain the callback for a later successful store.
+    void RequestCheckpoint(uint64_t createdTotal, std::function<void()> onStored);
+    // After Stop(), consume any outstanding checkpoint on the owner's final store.
+    void FinishCheckpoint(bool stored);
     // Joins the thread. No final flush: the owner stores the cache itself at
     // shutdown, after the last creation.
     void Stop();
@@ -78,6 +83,8 @@ class PipelineCacheFlusher final {
     mutable std::mutex mMutex;
     std::condition_variable mWake;
     bool mStopping = false;
+    bool mCheckpointRequested = false;
+    std::function<void()> mOnStored;
     std::atomic<uint64_t> mCreatedTotal{0};
     uint64_t mFlushedTotal = 0;
     std::chrono::steady_clock::time_point mLastFlush{};

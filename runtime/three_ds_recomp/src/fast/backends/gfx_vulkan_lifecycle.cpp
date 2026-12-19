@@ -4,6 +4,10 @@
 #include "../extension/android_vulkan_compatibility.h"
 #include "fast/extension/grass_texture_source_cache.h"
 #include "fast/backends/startup_checkpoints.h"
+#if defined(__ANDROID__)
+#include "fast/renderer/preparation_host.h"
+#include "fast/renderer3ds/mobile_resource_signals.h"
+#endif
 
 namespace Fast {
 
@@ -349,6 +353,12 @@ void GfxRenderingAPIVulkan::Init() {
                 nriCachePath, MakePipelineCacheHeader(properties), snapshotBudget,
                 [this] {
                     if (mDeviceLossReported.load()) return std::vector<uint8_t>{};
+#if defined(__ANDROID__)
+                    // Do not allocate a large snapshot while warmup is yielding to pressure.
+                    if (Renderer3ds::MobileSignals.ThermalLimited() ||
+                        Renderer::ShouldRetirePreparationWorker(Renderer::QueryHostMemory(), 2U))
+                        return std::vector<uint8_t>{};
+#endif
                     return mNriPicaPipelineBridge.GetPipelineCacheData(snapshotBudget);
                 }, flushPolicy);
         }

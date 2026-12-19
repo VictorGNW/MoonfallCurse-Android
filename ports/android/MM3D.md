@@ -114,12 +114,15 @@ At the first game launch without a driver marker and after a driver change,
 the live NRI device replays compatible Forge recipes on one startup worker.
 This is separate from installation. The marker tracks the actual loader
 result (including fallback), imported library metadata and Vulkan cache
-identity. Switching back also triggers replay. An interrupted pass is retried.
+identity. Switching back also triggers replay. The marker becomes valid after a
+successful cache write. Missing or rejected NRI cache data triggers a retry.
 The most observed recipes go first. After 20 seconds of replay or under
-memory pressure, remaining pipelines are left to normal draw-time creation.
+memory or severe thermal pressure, remaining pipelines are left to normal
+draw-time creation.
 A driver call already in progress can take longer. The preparation screen
 counts processed recipes. Diagnostics report `driver_warmup_result` with
-prepared, attempted and total counts, or `driver_warmup_unchanged`.
+prepared, attempted and total counts, plus the stop reason. Look for
+`driver_warmup_saved` after persistence and `driver_warmup_unchanged` on reuse.
 Validate system → custom → same custom → system and an interrupted launch
 on hardware. Check that the first game frame follows each completed pass.
 

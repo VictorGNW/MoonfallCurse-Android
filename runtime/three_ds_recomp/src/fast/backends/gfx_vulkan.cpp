@@ -11,6 +11,7 @@
 #include "fast/extension/pica_pipeline_preparation.h"
 #include "fast/renderer/cache_file.h"
 #include "fast/renderer/preparation_host.h"
+#include "fast/renderer3ds/mobile_resource_signals.h"
 #include <chrono>
 #endif
 
@@ -666,11 +667,12 @@ void GfxRenderingAPIVulkan::StartDriverWarmup() {
             size_t remaining = 0;
             const auto warm = [&] {
                 std::string previous;
-                if (std::getline(std::ifstream(marker), previous) && previous == key) {
+                if (mNriPicaPipelineBridge.PipelineStatistics().InitialCacheBytes != 0 &&
+                    std::getline(std::ifstream(marker), previous) && previous == key) {
                     StartupCheckpoint("driver_warmup_unchanged");
                     return;
                 }
-                const auto publish = [&](std::string_view value) {
+                const auto publish = [marker](std::string_view value) {
                     return Renderer::WriteCacheFileAtomically(
                         marker, {}, { reinterpret_cast<const uint8_t*>(value.data()), value.size() });
                 };
@@ -681,6 +683,10 @@ void GfxRenderingAPIVulkan::StartDriverWarmup() {
                 const auto lowMemory = [] {
                     return Renderer::ShouldRetirePreparationWorker(Renderer::QueryHostMemory(), 2U);
                 };
+                if (Renderer3ds::MobileSignals.ThermalLimited()) {
+                    StartupCheckpoint("driver_warmup_thermal_limited");
+                    return;
+                }
                 if (lowMemory()) {
                     StartupCheckpoint("driver_warmup_low_memory");
                     return;
@@ -714,11 +720,22 @@ void GfxRenderingAPIVulkan::StartDriverWarmup() {
                 StartupCheckpointf("driver_warmup_started recipes=%zu", remaining);
                 const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
                 size_t prepared = 0;
+                const char* reason = "complete";
                 for (const auto* entry : recipes) {
                     if (StartupPreparation::Abandoned() || mDeviceLossReported.load())
                         return;
-                    if (std::chrono::steady_clock::now() >= deadline || (remaining % 32 == 0 && lowMemory()))
+                    if (Renderer3ds::MobileSignals.ThermalLimited()) {
+                        reason = "thermal";
                         break;
+                    }
+                    if (std::chrono::steady_clock::now() >= deadline) {
+                        reason = "deadline";
+                        break;
+                    }
+                    if (remaining % 32 == 0 && lowMemory()) {
+                        reason = "memory";
+                        break;
+                    }
                     try {
                         const auto item = Extension::ResolvePicaPipelinePreparationItem(
                             *entry, pack, depth, &Extension::FindPicaBuiltInFragmentSpirv);
@@ -730,11 +747,22 @@ void GfxRenderingAPIVulkan::StartDriverWarmup() {
                     --remaining;
                     ++mStartupPreparedParts;
                 }
-                StartupCheckpointf("driver_warmup_result prepared=%zu attempted=%zu total=%zu", prepared,
-                                   recipes.size() - remaining, recipes.size());
-                // A bounded pass is enough. The usual draw path handles the tail.
-                if (prepared && !StartupPreparation::Abandoned() && !mDeviceLossReported.load() && !publish(key))
-                    StartupCheckpoint("driver_warmup_marker_unavailable");
+                StartupCheckpointf("driver_warmup_result prepared=%zu attempted=%zu total=%zu reason=%s", prepared,
+                                   recipes.size() - remaining, recipes.size(), reason);
+                // Do not mark a driver warm until the cache containing this pass
+                // has actually reached disk. The periodic worker owns the copy.
+                if (prepared && !StartupPreparation::Abandoned() && !mDeviceLossReported.load()) {
+                    // Release temporary SPIR-V and descriptors before the driver
+                    // allocates its snapshot. Descriptors borrow storage from both.
+                    recipes.clear();
+                    manifest.Clear();
+                    pack.Clear();
+                    mNriPipelineCacheFlusher.RequestCheckpoint(
+                        mNriPicaPipelineBridge.PipelineStatistics().Created, [publish, key] {
+                            StartupCheckpoint(publish(key) ? "driver_warmup_saved"
+                                                           : "driver_warmup_marker_unavailable");
+                        });
+                }
             };
             try {
                 warm();

@@ -175,6 +175,27 @@ int main() {
             flusher.Stop();
             Check(!flusher.Running() && snapshots == 1);
 
+            // A startup request bypasses both thresholds. Confirm only after
+            // persistence, including when a periodic snapshot was in flight.
+            std::atomic<int> confirmed{0};
+            Renderer3ds::PipelineCacheFlushPolicy cold;
+            cold.MinimumIntervalSeconds = 600;
+            cold.MinimumNewPipelines = 16;
+            flusher.Start(path, identity, bytes.size(), [&] { return bytes; }, cold);
+            flusher.RequestCheckpoint(1, [&] { ++confirmed; });
+            awaitFlush();
+            flusher.Stop();
+            flusher.FinishCheckpoint(true);
+            Check(confirmed == 1);
+
+            // With no periodic worker, only a successful final store counts.
+            flusher.RequestCheckpoint(1, [&] { ++confirmed; });
+            flusher.FinishCheckpoint(false);
+            Check(confirmed == 1);
+            flusher.RequestCheckpoint(2, [&] { ++confirmed; });
+            flusher.FinishCheckpoint(true);
+            Check(confirmed == 2);
+
             // The first report in a second session can equal the last report
             // from the previous session. It still represents new pipelines.
             flusher.Start(path, identity, Renderer3ds::kMaximumNriPipelineCacheBytes,
@@ -193,12 +214,36 @@ int main() {
                 if (++snapshots == 1) return std::vector<uint8_t>{};
                 return bytes;
             }, immediate);
-            flusher.Notice(1);
+            flusher.RequestCheckpoint(1, [&] { ++confirmed; });
             const auto retryDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
             while (!flusher.Stats().Flushes && std::chrono::steady_clock::now() < retryDeadline)
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             flusher.Stop();
             Check(flusher.Stats().Skipped == 1 && flusher.Stats().Flushes == 1 && snapshots == 2);
+            Check(confirmed == 3);
+
+            // An older in-flight write must not acknowledge a newer request.
+            snapshots = 0;
+            std::atomic<bool> releaseFirst{false};
+            flusher.Start(path, identity, bytes.size(), [&] {
+                if (++snapshots == 1) {
+                    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                    while (!releaseFirst && std::chrono::steady_clock::now() < limit)
+                        std::this_thread::yield();
+                }
+                return bytes;
+            }, immediate);
+            flusher.Notice(1);
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (!snapshots && std::chrono::steady_clock::now() < limit)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            Check(snapshots == 1);
+            flusher.RequestCheckpoint(2, [&] { confirmed = snapshots.load(); });
+            releaseFirst = true;
+            while (flusher.Stats().Flushes < 2 && std::chrono::steady_clock::now() < limit)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            flusher.Stop();
+            Check(confirmed == 2 && snapshots == 2 && flusher.Stats().Flushes == 2);
             Check(Renderer3ds::LoadPipelineCacheData(path, identity, read) && read == bytes);
         }
         std::filesystem::remove(path);
