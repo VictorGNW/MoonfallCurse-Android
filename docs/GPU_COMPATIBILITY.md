@@ -1,6 +1,23 @@
 # Compatibilidade de GPUs — evidência por dispositivo
 
-Consulte a [matriz de testes](TEST_MATRIX.md) para planejar a próxima validação. O caminho moderno solicita Vulkan 1.2. A disponibilidade de Turnip e do [perfil Vulkan 1.1](renderer/LEGACY_VULKAN_1_1.md) depende da revisão. Os registros abaixo são históricos.
+## Drivers incluídos na 0.5.2
+
+O APK oficial inclui **Turnip 26.3.0** e **PanVK faux123 2.0.0**. A seleção automática depende da GPU detectada pelo driver do sistema e, para o PanVK, do tamanho de página do Android. Escolhas manuais têm prioridade.
+
+| Aparelho | Seleção automática |
+|---|---|
+| Adreno série 600 | Turnip integrado |
+| Mali-G57, G68 ou G78 com páginas de 4 KiB | Tentativa experimental com PanVK integrado |
+| Mali-G52, G78AE, G615 e demais Mali, incluindo sistemas com páginas de 16 KiB | Driver do sistema |
+| Demais Adreno, Xclipse e outras GPUs | Driver do sistema |
+
+No **Edge 60 com Mali-G615**, abra **Driver da GPU → Importar ZIP do PanVK** para testar um pacote compatível de procedência confiável. O driver integrado não é selecionado automaticamente nesse modelo. Confira o driver ativo no painel completo de desempenho. Se a tentativa de inicialização falhar, o aplicativo pode retornar ao driver do sistema na próxima abertura.
+
+Cada driver mantém seu próprio cache de pipelines. A primeira execução após uma troca pode demorar. Compare a mesma cena também na segunda sessão. Consulte os [detalhes do carregamento](../ports/android/MM3D.md#custom-vulkan-drivers-on-android-arm64).
+
+## Evidência em aparelhos
+
+O caminho moderno solicita Vulkan 1.2. A [compatibilidade Vulkan 1.1](renderer/LEGACY_VULKAN_1_1.md) é experimental. A [matriz de testes](TEST_MATRIX.md) separa o que já foi observado das verificações pendentes.
 
 | Arquitetura | Evidência | Situação |
 |---|---|---|

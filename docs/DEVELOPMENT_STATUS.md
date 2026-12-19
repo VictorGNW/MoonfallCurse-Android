@@ -1,8 +1,22 @@
 # Estado do Moonfall Curse Android
 
-Atualização de 18/12/2026. O pacote `org.triaevum.moonfallcurse` usa a variante `mc`, ARM64, API mínima 29 e versão de fonte `0.5.0-alpha.2`. Para identificar um APK, confira o SHA em `BUILD_INFO.txt` e seu certificado.
+## Versão publicada em 19/12/2026
 
-O [código de 18/12](https://github.com/VictorGNW/MoonfallCurse-Android/commit/f3e140ad33012eb13f883c4954f36e925890405f) passou pela [verificação incremental com NDK r29](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50298168879). A [preparação das entradas de teste](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50300025955) encontrou e validou os três arquivos publicados. A [atualização assinada](ANDROID_ACTIONS_BUILD.md) ainda requer o keystore original, suas credenciais e a chave de assinatura do Forge. A variante de testes usa um identificador separado.
+A [versão 0.5.2](https://github.com/VictorGNW/MoonfallCurse-Android/releases/tag/v0.5.2) corresponde ao [commit 5a886203](https://github.com/VictorGNW/MoonfallCurse-Android/commit/5a886203a802906e49e888486e95d23461e6e7d1). O port continua experimental. Os testes de jogo cobriram o início da história. Faltam sessões prolongadas e validação das áreas posteriores.
+
+| Distribuição | Identificação | Dados |
+|---|---|---|
+| Moonfall Curse oficial | `org.triaevum.moonfallcurse`, variante `mcRelease`, código 502900 | Mesma assinatura da 0.5.1. Faça backup antes de atualizar. |
+| Teste do Actions | `org.triaevum.moonfallcurse.test` | Instalação separada com certificado de depuração que pode variar. |
+| Moonfall FG | `org.triaevum.moonfallcurse.test.fg` | Teste local do Edge 60. O modo 2× forçado e o diagnóstico dessa sessão eram ajustes de teste. |
+
+O APK oficial requer Android 10 ou superior e ARM64. O caminho moderno solicita Vulkan 1.2. Confira os [drivers disponíveis](GPU_COMPATIBILITY.md) e as [configurações recomendadas](../README.md#configuração-gráfica-recomendada).
+
+### Evidências da versão
+
+- O APK passou pela auditoria de distribuição. A assinatura do Forge foi verificada e a conferência do APK cobriu 72 registros do inventário e 15 referências do catálogo. O SHA-256 publicado é `49ce993146b55d0ebfb76058069f66280ea936b2a30ff6b5d5606e9c2b68015d`.
+- Passaram as verificações de [política de release](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50512232568), [drivers](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50512232560) e [renderizador](https://github.com/VictorGNW/MoonfallCurse-Android/actions/runs/50512232633).
+- O [teste no Edge 60](PROGRESSO.md) usou o Moonfall FG. A atualização da 0.5.1 em aparelho, a estabilidade em jogo e o resultado visual da tradução com o APK final continuam pendentes.
 
 ## Integração atual
 

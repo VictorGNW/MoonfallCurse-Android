@@ -1,5 +1,7 @@
 # Como escolher a build Android
 
+Confira os [identificadores e assinaturas](DEVELOPMENT_STATUS.md) antes de instalar. O APK de teste do Actions usa o sufixo `.test`. O Moonfall FG local usa `.test.fg` e tem dados separados.
+
 | Objetivo | Procedimento | Evidência esperada |
 |---|---|---|
 | Revisar documentação | Conferir links e comparar o diff | Apenas Markdown alterado |
@@ -9,5 +11,7 @@
 | Preparar uma atualização | [Auditoria da distribuição](TRIAEVUM_ANDROID_RELEASE.md) | Pacote, certificado, versão e assinatura do Forge conferidos |
 
 O aplicativo de distribuição usa `mc`, `org.triaevum.moonfallcurse` e `arm64-v8a`. A variante `dev` tem outro identificador. Em caso de falha de atualização, confira o motivo antes de remover qualquer instalação. Preserve os saves.
+
+Ao substituir `libTriAevum.so`, atualize os hashes em `recipes/precompiled-titles.json` e `forge-package.json` antes de assinar. Confira a assinatura do Forge e a integridade dos arquivos no APK final.
 
 Prefira testes específicos e compilação incremental. Registre o que foi executado e quais verificações dependem de hardware. Não execute gameplay autônomo sem solicitação.

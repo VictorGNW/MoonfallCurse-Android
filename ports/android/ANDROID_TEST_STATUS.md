@@ -1,5 +1,7 @@
 # Moonfall Curse Android test status
 
+Historical record. See [current release and device test results](../../docs/DEVELOPMENT_STATUS.md) for 0.5.2.
+
 Updated November 21, 2026. This record covers the installer, Android renderer,
 touch controls, and experimental Adreno compatibility path.
 

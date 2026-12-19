@@ -1,8 +1,15 @@
 # Moonfall Curse Android · progresso do renderizador
 
-**18 de dezembro de 2026 · Branch `MM3D-Android` · [Código atualizado](https://github.com/VictorGNW/MoonfallCurse-Android/commit/f3e140ad33012eb13f883c4954f36e925890405f)**
+## 19/12/2026 · Versão 0.5.2 e teste no Edge 60
 
-## O que mudou desde o último teste no celular
+Consulte o [estado da distribuição](DEVELOPMENT_STATUS.md) para identificar o APK. Os resultados abaixo separam os testes do aparelho das verificações em código.
+
+- **Instalador.** No Moonfall FG, o Forge reconheceu USA v1.1 e concluiu a preparação de 3.015 pipelines após a correção do catálogo. Esse total depende da sessão e da configuração.
+- **PanVK.** No Edge 60 com Mali-G615 MC2, o teste usou um driver importado. A [investigação da tela preta](renderer/MOBILE_VALIDATION.md#panvk-e-a-tela-de-preparação) identificou a conversão incorreta de um limite de framebuffer. A correção está na 0.5.2.
+- **Frame Gen.** No teste de equivalência ARM64, 742 amostras coincidiram com a referência. A GPU ainda desenha os quadros intermediários. Use o [relatório por tipo de quadro](optimization/FRAME_GEN_PROFILE.md) para investigar cenas abaixo da meta de apresentação.
+- **Tradução.** A análise de um pacote instalado identificou dois conflitos entre texturas de `Joker.Main.gar` e a interface HD. Os testes de camadas RomFS e 22 testes do carregador de texturas passaram. A comparação visual no APK oficial continua pendente.
+
+## Histórico de 18/12/2026 · Preparação e memória
 
 - O Forge encontrou todas as 72 entradas modernas no pacote embutido. O teste anterior encontrou 65 de 70 e precisou de quatro compilações e uma leitura de cache. O catálogo de compatibilidade contém mais 35 entradas.
 - A fila atende primeiro os pedidos do quadro atual. O histórico pode recuperar módulos de vértice e fragmento na mesma busca. O upload Vulkan pode enviar vários níveis da textura de uma vez.

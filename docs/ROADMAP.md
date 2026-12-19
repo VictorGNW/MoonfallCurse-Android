@@ -1,10 +1,10 @@
 # Próximas etapas do Android
 
-A [integração de 17 de dezembro](DEVELOPMENT_STATUS.md) inclui a linha móvel do PR #13, os testes USA e os guias de compilação com Turnip. O APK e as medições anteriores não certificam esta revisão.
+A [0.5.2](DEVELOPMENT_STATUS.md) foi publicada. A prioridade é validar a atualização oficial, a progressão da história e o comportamento em sessões longas. Registre a revisão do jogo, os mods e o local exato de cada falha.
 
 | Prioridade | Verificação | Evidência para decidir |
 |---|---|---|
-| 1 | [Distribuição](ANDROID_ACTIONS_BUILD.md) | Mesma assinatura do APK e do Forge, SHA conferido, atualização preservando saves. |
+| 1 | [Distribuição](ANDROID_ACTIONS_BUILD.md) | Certificado do APK compatível com a versão anterior, assinatura do Forge validada, SHA conferido, atualização preservando saves. |
 | 2 | [Pipelines](optimization/PIPELINE_CACHE.md) | Repetir o trecho após reiniciar com o cache preservado. Comparar pausas acima de 100 e 1.000 ms, pedidos antecipados, adiamentos e gravações. |
 | 3 | [Renderização](renderer/MOBILE_VALIDATION.md) | Conferir transparência, iluminação, sombras, recorte e HUD. Comparar os percentis da GPU e as cópias sem mudar a câmera ou a resolução. |
 | 4 | [Interpolação](optimization/FRAME_GENERATION_SAFETY.md) | Comparar o modo automático e zero auxiliares em CPUs com dois e quatro núcleos rápidos. Registrar latência, memória, aquecimento e estabilidade. |

@@ -36,6 +36,8 @@ Para melhorar a imagem em resoluções internas baixas, experimente **FXAA e SGS
 
 ## Driver da GPU
 
+O APK oficial inclui **Turnip e PanVK**. No Edge 60 com Mali-G615, o modo automático usa o driver do sistema. Para experimentar o PanVK nesse aparelho, use **Driver da GPU → Importar ZIP do PanVK** com um pacote compatível.
+
 | GPU | Seleção automática |
 |---|---|
 | Adreno série 600 | Turnip 26.3.0 |
@@ -48,19 +50,11 @@ O menu **Driver da GPU** permite voltar ao sistema e importar pacotes compatíve
 
 Use **Adicionar mod RomFS** para a tradução e **Adicionar texturas personalizadas** para o pacote HD. A prioridade da tradução vale para arquivos substituídos da interface e para texturas CTXB identificadas em pacotes com hash moderno. Confira os [formatos e limites](docs/TRIAEVUM_ENHANCEMENTS.md).
 
-## Renderização móvel experimental
+## Estado dos testes
 
-A principal `MM3D-Android` usa geometria nativa e materiais especializados para desenhos compatíveis. Os demais continuam pelo caminho geral PICA. A revisão de código [b6901a47](https://github.com/VictorGNW/MoonfallCurse-Android/commit/b6901a47af680636ddc514aeedca09de82e3633c) também separa o SGSR puro do SGSR com FXAA e prioriza a preparação dos pipelines mais lentos da sessão anterior.
+O Forge concluiu a preparação do jogo no Edge 60 em uma versão de teste. Os [resultados por revisão](docs/PROGRESSO.md) identificam o APK usado em cada medição. A versão oficial ainda precisa de testes em mais aparelhos e em áreas avançadas da história.
 
-O APK de teste dessa revisão foi instalado no Edge 60. A [primeira medição em jogo](docs/PROGRESSO.md) cobre 7.440 quadros e registra uma pausa de 1,12 segundo na criação de um pipeline. Para testar ou criar um fork, consulte o [guia de validação e integração](docs/renderer/MOBILE_VALIDATION.md), o [renderizador híbrido](docs/renderer/HNR.md) e as [otimizações de memória compartilhada](docs/optimization/MOBILE_UMA.md).
-
-## O que está em desenvolvimento
-
-Na integração de 17/12/2026, o renderizador volta a tentar pipelines adiados por incompatibilidade temporária e libera gradualmente imagens ociosas sob pressão de memória. A captura e a interpolação compartilham até duas threads auxiliares. A seleção depende dos núcleos disponíveis. O jogo mantém a ordem dos desenhos e recorre ao caminho PICA geral quando necessário.
-
-Em 18/12/2026, o [Forge](docs/optimization/PIPELINE_CACHE.md) passou a resolver as 72 entradas fixas modernas pelo catálogo embutido, incluindo SGSR com e sem FXAA. O renderizador prioriza os shaders do quadro atual, agrupa envios de mipmaps quando há espaço e reduz trabalho opcional sob pressão térmica severa. A criação de pipelines pelo driver ainda pode causar pausas.
-
-O [guia de validação](docs/renderer/MOBILE_VALIDATION.md) mostra como comparar duas sessões. Ainda faltam dados físicos desta integração em Mali, Adreno e Xclipse. O caminho de compatibilidade Vulkan 1.1 permanece experimental.
+Consulte a [compatibilidade de GPUs](docs/GPU_COMPATIBILITY.md), os [problemas conhecidos](docs/KNOWN_ISSUES.md) e o [roteiro de validação](docs/TEST_MATRIX.md). Para contribuir com o renderizador, veja a [arquitetura híbrida](docs/renderer/HNR.md) e o [guia de medições](docs/renderer/MOBILE_VALIDATION.md).
 
 ## Como relatar um bug
 

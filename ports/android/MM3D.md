@@ -73,9 +73,11 @@ python3 tools/android/prepare_mm3d_data.py \
 The legacy staging directory contains ROM-derived data. Keep it private and use the Forge workflow above for Moonfall Curse.
 
 
-## Options specific to the Android integration branch
+## Android graphics options
 
-The following notes describe [the integration snapshot](https://github.com/VictorGNW/MoonfallCurse-Android/commit/43bf8fe714ae502fc58c5da5f80a9919c8e89c6b). Check the selected revision before using these controls. Optional device pipeline preparation may increase install time, storage use and temperature. Skipping it still leaves the mandatory game data and portable shader pack.
+The official 0.5.2 APK includes Turnip and PanVK. On the Edge 60 (Mali-G615), automatic selection uses the system driver. To test PanVK on that device, import a compatible ZIP under **GPU driver**.
+
+Optional device pipeline preparation may increase install time, storage use and temperature. Skipping it still leaves the mandatory game data and portable shader pack.
 
 ### Custom Vulkan drivers on Android ARM64
 
