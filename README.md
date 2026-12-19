@@ -2,6 +2,11 @@
 
 Port experimental de **The Legend of Zelda: Majora’s Mask 3D** para Android, baseado no [TriAevum](https://github.com/coccofresco/TriAevum). O jogo usa código recompilado antecipadamente para ARM64, SDL2 para janela e entrada, controles de toque e renderização Vulkan via NRI.
 
+> [!WARNING]
+> **Esta versão para Android ainda é experimental.** O port foi desenvolvido em pouco tempo e os testes de gameplay cobriram apenas o início da história. Podem ocorrer falhas gráficas, travamentos ou bugs que impeçam o progresso em áreas ainda não testadas.
+>
+> Faça backups regulares dos seus saves. Se encontrar um bug, [relate o problema nas Issues](https://github.com/VictorGNW/MoonfallCurse-Android/issues), especialmente se acontecer mais adiante na história. Informe onde estava e o que fez antes da falha.
+
 [Progresso, testes e limitações](docs/PROGRESSO.md) · [Baixar versões publicadas](https://github.com/VictorGNW/MoonfallCurse-Android/releases) · [Guia de compilação](ports/android/MM3D.md) · [Documentação desta revisão](docs/INDEX.md) · [Relatar problema](https://github.com/VictorGNW/MoonfallCurse-Android/issues)
 
 ## Moonfall Curse 0.5.2
@@ -13,6 +18,21 @@ Port experimental de **The Legend of Zelda: Majora’s Mask 3D** para Android, b
 1. Use Android 10 ou superior em ARM64. O renderizador moderno requer Vulkan 1.2 ou superior e suporte à apresentação na tela.
 2. Faça backup dos saves. A versão oficial atualiza a 0.5.1 com a mesma assinatura. Se você usou o Moonfall FG, exporte os saves pelo menu de backups do aplicativo de teste e importe na versão oficial.
 3. Abra **Moonfall Curse** e selecione no Forge uma imagem descriptografada do seu próprio cartucho europeu ou americano USA v1.1. O APK não inclui o jogo. A primeira preparação dos shaders pode demorar.
+
+## Configuração gráfica recomendada
+
+**O jogo exige bastante da GPU.** Antes de jogar, confira as opções gráficas no menu do jogo, inclusive depois de atualizar ou aplicar um preset. Os valores salvos podem ser diferentes dos recomendados abaixo.
+
+Para **MediaTek Dimensity das séries 6000 e 7000, Snapdragon 860 e chips de desempenho inferior**, comece com estes ajustes.
+
+| Opção no menu | Valor recomendado | Efeito |
+|---|---|---|
+| Internal resolution | **50%** | Reduz a carga da GPU e mantém o jogo em tela cheia. |
+| Frame rate | **Original 30 FPS** | Desativa a geração de quadros intermediários (Frame Gen). |
+| Anti-aliasing | **FXAA** | Suaviza o serrilhado nas bordas. |
+| SGSR v1 (Edge Direction) | **Ativado** | O Snapdragon Game Super Resolution amplia a cena 3D antes de desenhar a interface. |
+
+Para melhorar a imagem em resoluções internas baixas, experimente **FXAA e SGSR juntos**. Se o jogo mantiver 30 FPS em áreas movimentadas, aumente a resolução interna em passos de 5 pontos percentuais. Se houver quedas de desempenho, volte ao último valor estável. O modo **Interpolated 2x** exige trabalho adicional da GPU e pode não atingir 60 FPS.
 
 ## Driver da GPU
 
@@ -42,9 +62,18 @@ Em 18/12/2026, o [Forge](docs/optimization/PIPELINE_CACHE.md) passou a resolver 
 
 O [guia de validação](docs/renderer/MOBILE_VALIDATION.md) mostra como comparar duas sessões. Ainda faltam dados físicos desta integração em Mali, Adreno e Xclipse. O caminho de compatibilidade Vulkan 1.1 permanece experimental.
 
-## Diagnóstico e contribuição
+## Como relatar um bug
 
-Ao abrir uma issue, informe versão ou SHA, aparelho, Android, GPU, driver, resolução interna, preset e modo de interpolação. Para travamentos, diga se a pausa se repete na segunda execução. Anexe o diagnóstico TriAevum após remover dados pessoais. Mantenha ROMs, saves, chaves e arquivos gerados do jogo em privado.
+Procure o problema nas [Issues](https://github.com/VictorGNW/MoonfallCurse-Android/issues). Se já houver um relato, acrescente os detalhes da sua experiência. Caso contrário, [abra uma nova issue](https://github.com/VictorGNW/MoonfallCurse-Android/issues/new) com as informações abaixo.
+
+- **Onde aconteceu** — área, missão ou momento da história, incluindo o que deveria acontecer e o que aconteceu de fato.
+- **Como reproduzir** — passos até a falha e se ela se repete depois de reabrir o jogo.
+- **Aparelho** — modelo, versão do Android, chip ou GPU e driver ativo.
+- **Jogo** — versão do APK, região do cartucho, resolução interna, Frame Gen e eventuais traduções, mods ou texturas HD.
+
+Se possível, anexe uma captura de tela ou o relatório do menu **Diagnóstico**. Remova dados pessoais e não publique ROMs, saves, chaves ou arquivos extraídos do jogo.
+
+## Compilação e contribuição
 
 Para compilar, consulte o [guia do Moonfall Curse](ports/android/MM3D.md) e o [processo de assinatura](docs/TRIAEVUM_ANDROID_RELEASE.md). A árvore pública sozinha não contém todos os insumos do APK completo.
 
