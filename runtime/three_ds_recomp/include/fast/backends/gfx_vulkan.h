@@ -15,6 +15,7 @@
 #include <memory>
 #include "fast/backends/gpu_copy_image_pool.h"
 #include "fast/backends/pica_mip_transfer.h"
+#include "fast/backends/pica_pass_stats.h"
 #include "fast/renderer3ds/mobile_memory.h"
 #include "fast/extension/pica_uniform_layout.h"
 #include "fast/renderer/spirv_cache.h"
@@ -1041,7 +1042,9 @@ public:
     bool BeginNativePicaRenderPass(NativePicaRenderTarget& target,
         const Extension::PicaAttachmentLoadClear* clear = nullptr);
     // The caller is recorded for the split diagnostic (TRIAEVUM_GPU_TIMELINE).
-    void EndNativePicaRenderPass(std::source_location where = std::source_location::current());
+    PicaPassStats<NativePicaRenderTargetKey> mPicaPassStats;
+    void EndNativePicaRenderPass(PicaPassEnd reason = PicaPassEnd::Other,
+                                 std::source_location where = std::source_location::current());
     // The output extent the top-screen target is resolved against: the
     // presentation picture (NativePicaOutputExtent), or its native-aspect fit
     // for a title that does not widen.
@@ -2160,6 +2163,7 @@ public:
         uint64_t Sampled = 0, Anisotropic = 0, SingleLevel = 0;
         uint64_t Barriers = 0, Reused = 0, LoadClears = 0;
         uint64_t VulkanSets = 0, World = 0, Ui = 0, ProjectedShadows = 0;
+        uint64_t NriMipBatches = 0, NriBarriersSaved = 0;
         uint64_t SceneMaterials = 0, BlockPixels = 0, ColorMips = 0, SplitMips = 0, BatchedMips = 0;
         uint64_t GeometryHits = 0, VertexHits = 0, FragmentHits = 0, TrimmedBytes = 0;
         uint64_t WorldParametric = 0, WorldCmb = 0, WorldUnmatched = 0;

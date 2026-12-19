@@ -40,6 +40,8 @@ class NriPicaTextureUploadPass final {
     bool Initialize(NriInteropContext& interop,
                     uint64_t bytesPerFrame);
     bool Execute(const NriPicaTextureUploadDesc& desc);
+    // Fresh images only. False guarantees that no commands have been recorded.
+    bool ExecuteMipChain(const NriPicaTextureUploadDesc& desc, std::span<const uint8_t> tail);
     // Call only after the slot's submission fence signals.
     uint64_t ReleaseIdleOverflow(uint32_t frameIndex);
     void ForgetTexture(VkImage image);

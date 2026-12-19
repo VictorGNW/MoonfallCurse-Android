@@ -3083,7 +3083,7 @@ bool GfxRenderingAPIVulkan::RecordWorldDraw(
             mDiagnostics.RecordNativePicaShadowRead(reuseShadowDependency);
         if (needsShadowDependency) {
             ++mMobileDrawStats.Barriers;
-            EndNativePicaRenderPass();
+            EndNativePicaRenderPass(PicaPassEnd::Shadow);
             if (mGpuProfiler.TimelineEnabled())
                 mGpuProfiler.Mark(mCurrentFrame, "pica live shadow barrier", commandBuffer);
             VkMemoryBarrier shadowVisibility{
@@ -4872,7 +4872,7 @@ bool GfxRenderingAPIVulkan::TryRenderDirectionalShadowMap(
         mFrameCounter, mPreparedShadowCasterFrame, latestPerspective);
     mDiagnostics.RecordNriDirectionalShadowPreparedMap(
         boundary.Stage == Extension::EffectStage::BeforeOpaque);
-    EndNativePicaRenderPass();
+    EndNativePicaRenderPass(PicaPassEnd::Shadow);
     if (mRenderPassActive) {
         vkCmdEndRenderPass(mCommandBuffers[mCurrentFrame]);
         mRenderPassActive = false;
@@ -4969,7 +4969,7 @@ bool GfxRenderingAPIVulkan::TryRenderPointShadowMaps(
         mFrameCounter, mPreparedShadowCasterFrame, SamplePerspective(&target));
     if (!mPreparedShadowCasterView.Active())
         return false;
-    EndNativePicaRenderPass();
+    EndNativePicaRenderPass(PicaPassEnd::Shadow);
     if (mRenderPassActive) {
         vkCmdEndRenderPass(mCommandBuffers[mCurrentFrame]);
         mRenderPassActive = false;

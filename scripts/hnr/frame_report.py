@@ -29,9 +29,16 @@ def summarize(lines):
                 row = (int(fields["samples"]), *(float(fields[k + "_ms"]) for k in ("p50", "p95", "p99")))
                 if row[0] > 0 and all(isfinite(q) and q >= 0 for q in row[1:]):
                     passes[fields["pass"]].append(row)
+            elif tag == "TRIAEVUM_PICA_PASS":
+                reason = fields["reason"]
+                ends, reopens = int(fields["ends"]), int(fields["reopens"])
+                if reason in ("upload", "copy", "attachment", "shadow", "display", "frame", "other") and 0 <= reopens <= ends:
+                    counters[f"pica_{reason}_ends"] += ends
+                    counters[f"pica_{reason}_reopens"] += reopens
             elif tag in ("TRIAEVUM_MOBILE_DRAW", "TRIAEVUM_HNR") and "frame" in fields:
                 for key in ("scene_materials", "general_world", "general_projected_shadows",
                             "geometry_binds_saved", "pool_binds_saved", "block_pixels", "split_mips", "batched_mips",
+                            "descriptor_sets_saved", "descriptor_sets_rebound", "nri_mip_batches", "nri_barriers_saved",
                             "direct_materials", "draws", "native_geometry", "complex_materials",
                             "color_mips", "shadow_barriers", "shadow_reused", "vk_fallback_sets"):
                     if key in fields:

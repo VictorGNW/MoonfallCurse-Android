@@ -1,6 +1,7 @@
 #include "fast/renderer3ds/native_draw_state.h"
 #include "fast/renderer3ds/pica_replay_profile.h"
 #include "fast/backends/gpu_copy_image_pool.h"
+#include "fast/backends/pica_pass_stats.h"
 #include "fast/extension/gpu_profile_plan.h"
 
 #include "fast/renderer3ds/pica_fragment_lookahead.h"
@@ -203,7 +204,37 @@ static void CheckNativeDrawState() {
     }
 }
 
+static void CheckDescriptorHistory() {
+    Renderer3ds::NativeSetHistory<int, int, 31> sets;
+    std::array<int, 31> a{}, b{};
+    b.back() = 7;
+    auto first = sets.Select(false, a, 1);
+    assert(first.Write && first.Bind && first.Handle == 1);
+    auto hit = sets.Select(true, a, 2);
+    assert(!hit.Write && !hit.Bind && hit.Handle == 1);
+    assert(sets.Select(true, b, 2).Write);
+    auto previous = sets.Select(true, a, 3);
+    assert(!previous.Write && previous.Bind && previous.Handle == 1);
+    assert(sets.Select(true, b, 3).Handle == 2);
+    a[5] = 1;
+    assert(sets.Select(true, a, 3).Write);
+    assert(sets.Select(false, a, 4).Write);
+    assert(sets.Select(true, b, 5).Write);
+    assert(sets.Select(true, a, 6, false).Write);
+    assert(!sets.Select(true, a, 7, false).Bind);
+}
+
 int main() {
+    CheckDescriptorHistory();
+    PicaPassStats<int> scopes;
+    scopes.Begin(1, 0, 1);
+    for (auto [target, layout, frame] : { std::array{ 1, 0, 1 }, { 1, 1, 1 }, { 2, 0, 1 }, { 1, 0, 2 } }) {
+        scopes.End(PicaPassEnd::Upload, 1, 0, 1);
+        scopes.Begin(target, layout, frame);
+        scopes.Begin(1, 0, 1);
+    }
+    const auto uploads = scopes.Reasons[static_cast<size_t>(PicaPassEnd::Upload)];
+    assert(uploads.Ends == 4 && uploads.Reopens == 1);
     const GpuCopyMapping mapping{9, 12, 13, 100, 108, 24, 16, 32, 0};
     const auto changed = [&](auto member) {
         auto other = mapping;

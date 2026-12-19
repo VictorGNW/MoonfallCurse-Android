@@ -40,6 +40,17 @@ class MobileReportTests(unittest.TestCase):
         self.assertIn("visual_workers_thermal_batches 14", result)
         self.assertIn("visual_workers_busy_batches 4", result)
 
+    def test_pass_windows(self):
+        result = report("TRIAEVUM_PICA_PASS frame=240 reason=upload ends=7 reopens=2",
+                        "TRIAEVUM_PICA_PASS frame=480 reason=upload ends=4 reopens=3",
+                        "TRIAEVUM_PICA_PASS frame=480 reason=copy ends=1 reopens=2",
+                        "TRIAEVUM_HNR frame=480 descriptor_sets_saved=9 descriptor_sets_rebound=3",
+                        "TRIAEVUM_MOBILE_DRAW frame=480 nri_mip_batches=1 nri_barriers_saved=6")
+        for row in ("pica_upload_ends 11", "pica_upload_reopens 5", "descriptor_sets_rebound 3",
+                    "descriptor_sets_saved 9", "nri_mip_batches 1", "nri_barriers_saved 6"):
+            self.assertIn(row, result)
+        self.assertNotIn("pica_copy", result)
+
     def test_resource_pressure(self):
         result = report("TRIAEVUM_RESOURCE_PRESSURE frame=5 thermal_limited=1",
                         "TRIAEVUM_RESOURCE_PRESSURE frame=10 trim=1",

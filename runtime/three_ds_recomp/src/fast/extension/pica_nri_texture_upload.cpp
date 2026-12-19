@@ -1,5 +1,7 @@
 #include "fast/extension/pica_nri_texture_upload.h"
 
+#include <algorithm>
+#include <bit>
 #include <cstring>
 #include <limits>
 
@@ -43,6 +45,33 @@ PlanPicaNriTextureUpload(
     return PicaNriTextureUploadLayout{
         *offset, static_cast<uint32_t>(*rowPitch),
         static_cast<uint32_t>(*slicePitch), *offset + *slicePitch};
+}
+
+bool PlanPicaNriMipChain(std::span<PicaNriMipUpload> levels, uint32_t width, uint32_t height,
+                         std::span<const uint8_t> base, std::span<const uint8_t> tail, uint64_t used, uint64_t capacity,
+                         uint32_t rowAlignment, uint32_t sliceAlignment) {
+    if (levels.size() < 2 || levels.size() > static_cast<size_t>(std::bit_width(std::max(width, height))))
+        return false;
+    auto pixels = base;
+    for (size_t i = 0; i < levels.size(); ++i) {
+        if (i == 1 && !tail.empty()) {
+            if (!pixels.empty())
+                return false;
+            pixels = tail;
+        }
+        const auto layout = PlanPicaNriTextureUpload(used, capacity, width, height, 4U, rowAlignment, sliceAlignment);
+        if (!layout)
+            return false;
+        const uint64_t size = uint64_t{ width } * height * 4U;
+        if (size > pixels.size())
+            return false;
+        levels[i] = { *layout, pixels.first(size), width, height };
+        pixels = pixels.subspan(size);
+        used = layout->RequiredSize;
+        width = std::max(1U, width / 2U);
+        height = std::max(1U, height / 2U);
+    }
+    return pixels.empty();
 }
 
 bool PackPicaNriTextureUpload(

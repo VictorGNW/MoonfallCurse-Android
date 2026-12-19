@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <limits>
 #include <map>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 
@@ -40,6 +41,7 @@ struct NriPicaTextureUploadPass::Impl {
     uint32_t RowAlignment = 1;
     uint32_t SliceAlignment = 1;
     uint64_t LastUploadedBytes = 0;
+    bool BatchMips = true;
     std::string Reason = "NRI PICA texture upload is not initialized";
 #ifdef ENABLE_OOT3D_NRI
     nri::CoreInterface* Core = nullptr;
@@ -131,6 +133,8 @@ bool NriPicaTextureUploadPass::Initialize(
     Shutdown();
     mImpl->Interop = &interop;
     mImpl->Capacity = bytesPerFrame;
+    const char* batch = std::getenv("TRIAEVUM_NRI_MIP_BATCH");
+    mImpl->BatchMips = !batch || std::string_view(batch) != "0";
     if (const char* enabled =
             std::getenv("OOT3D_GRAPHICS_NRI_PICA_TEXTURE_UPLOADS");
         enabled != nullptr && std::string_view(enabled) == "0") {
@@ -300,6 +304,80 @@ bool NriPicaTextureUploadPass::Execute(
     if (upload != &frame.Buffers.front()) frame.QuietFrames = 0;
     mImpl->LastUploadedBytes = desc.Pixels.size();
     return true;
+#endif
+}
+
+bool NriPicaTextureUploadPass::ExecuteMipChain(const NriPicaTextureUploadDesc& desc, std::span<const uint8_t> tail) {
+    mImpl->LastUploadedBytes = 0;
+#ifndef ENABLE_OOT3D_NRI
+    (void)desc;
+    (void)tail;
+    return false;
+#else
+    if (!mImpl->BatchMips || !Available() || !desc.Image || desc.Format == VK_FORMAT_UNDEFINED || desc.MipLevel ||
+        desc.RowOffset || desc.RowCount || desc.MipLevels < 2 || desc.MipLevels > 32 ||
+        desc.Width > std::numeric_limits<nri::Dim_t>::max() || desc.Height > std::numeric_limits<nri::Dim_t>::max())
+        return false;
+    const auto key = reinterpret_cast<uintptr_t>(desc.Image);
+    auto& states = mImpl->TextureMipStates;
+    const auto existing = states.lower_bound({ key, 0U });
+    if (existing != states.end() && existing->first.first == key)
+        return false;
+
+    auto& frame = mImpl->Frames[desc.FrameIndex % kFrameSlots];
+    if (frame.FrameId != desc.FrameId)
+        mImpl->BeginFrame(frame, desc.FrameId);
+    std::array<PicaNriMipUpload, 32> storage;
+    auto levels = std::span(storage).first(desc.MipLevels);
+    for (auto& upload : frame.Buffers) {
+        if (!PlanPicaNriMipChain(levels, desc.Width, desc.Height, desc.Pixels, tail, upload.Used, upload.Capacity,
+                                 mImpl->RowAlignment, mImpl->SliceAlignment))
+            continue;
+        auto& interop = *mImpl->Interop;
+        auto* command = NriInteropAccess::CommandBuffer(interop, desc.FrameIndex);
+        if (!command || !interop.WrapTexture(desc.Image, desc.Format, VK_IMAGE_TYPE_2D,
+                                             VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, desc.Width,
+                                             desc.Height, desc.MipLevels))
+            return false;
+        auto* texture = NriInteropAccess::Texture(interop, desc.Image);
+        if (!texture)
+            return false;
+        const std::span destination(upload.Mapped, static_cast<size_t>(upload.Capacity));
+        for (const auto& level : levels)
+            if (!PackPicaNriTextureUpload(level.Pixels, level.Width, level.Height, kBytesPerPixel, level.Layout,
+                                          destination))
+                return false;
+
+        const auto end = levels.back().Layout.RequiredSize;
+        mImpl->Publish(upload, levels.front().Layout.Offset, end);
+        // The regions are disjoint and cannot be sampled before publication.
+        const ResourceTransition writable{ key, {}, { ResourceAccess::TransferWrite, 0 } };
+        if (!NriInteropAccess::CmdTextureBarrier(interop, desc.FrameIndex, desc.Image, writable, 0, desc.MipLevels))
+            return false;
+        upload.Used = end;
+        if (&upload != &frame.Buffers.front())
+            frame.QuietFrames = 0;
+        for (uint32_t i = 0; i < desc.MipLevels; ++i) {
+            const auto& level = levels[i];
+            nri::TextureRegionDesc region{};
+            region.width = static_cast<nri::Dim_t>(level.Width);
+            region.height = static_cast<nri::Dim_t>(level.Height);
+            region.depth = 1;
+            region.mipOffset = static_cast<nri::Dim_t>(i);
+            region.planes = nri::PlaneBits::COLOR;
+            const nri::TextureDataLayoutDesc source{ level.Layout.Offset, level.Layout.RowPitch,
+                                                     level.Layout.SlicePitch };
+            mImpl->Core->CmdUploadBufferToTexture(*command, *texture, region, *upload.Buffer, source);
+        }
+        const ResourceTransition readable{ key, writable.After, { ResourceAccess::ShaderRead, 0 } };
+        if (!NriInteropAccess::CmdTextureBarrier(interop, desc.FrameIndex, desc.Image, readable, 0, desc.MipLevels))
+            throw std::runtime_error("NRI lost the mip chain during upload");
+        for (uint32_t i = 0; i < desc.MipLevels; ++i)
+            states[{ key, i }] = readable.After;
+        mImpl->LastUploadedBytes = desc.Pixels.size() + tail.size();
+        return true;
+    }
+    return false;
 #endif
 }
 

@@ -198,7 +198,7 @@ bool GfxRenderingAPIVulkan::SubmitPicaDisplayTransfer(
                     *source, graphicsSettings,
                     Extension::EffectGeometryProviderInvocationKind::DeclaredBoundary);
             }
-            EndNativePicaRenderPass();
+            EndNativePicaRenderPass(PicaPassEnd::Display);
             if (mRenderPassActive) {
                 vkCmdEndRenderPass(mCommandBuffers[mCurrentFrame]);
                 mRenderPassActive = false;
@@ -456,7 +456,7 @@ bool GfxRenderingAPIVulkan::ExecuteNativePicaDisplayGraph(
             mNativeSceneView.CurrentPerspective();
         const auto& nativeTemporalSample = mNativeSceneView.TemporalSample();
 
-        EndNativePicaRenderPass();
+        EndNativePicaRenderPass(PicaPassEnd::Display);
         if (mRenderPassActive) {
             vkCmdEndRenderPass(mCommandBuffers[mCurrentFrame]);
             mRenderPassActive = false;
@@ -4320,7 +4320,7 @@ bool GfxRenderingAPIVulkan::ClearPicaRenderTarget(
                 continue;
             }
             if (target.ShadowImage != VK_NULL_HANDLE) {
-                EndNativePicaRenderPass();
+                EndNativePicaRenderPass(PicaPassEnd::Attachment);
                 VkImageMemoryBarrier barrier{
                     VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
                 barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -4423,7 +4423,7 @@ bool GfxRenderingAPIVulkan::PrepareOverlay(
         // presentable, as the overlay pass loads it: presenting the display
         // again would run its effect graph and scanout a second time for the
         // same image.
-        EndNativePicaRenderPass();
+        EndNativePicaRenderPass(PicaPassEnd::Display);
         if (mRenderPassActive) {
             vkCmdEndRenderPass(mCommandBuffers[mCurrentFrame]);
             mRenderPassActive = false;

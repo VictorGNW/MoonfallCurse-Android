@@ -83,7 +83,7 @@ void GfxRenderingAPIVulkan::PrepareNativePicaDiffuseAlbedoGuide(NativePicaRender
     const bool allocate = target.DiffuseAlbedoGuideImage == VK_NULL_HANDLE;
     if (!allocate && !clear)
         return;
-    EndNativePicaRenderPass();
+    EndNativePicaRenderPass(PicaPassEnd::Attachment);
     if (mRenderPassActive) {
         vkCmdEndRenderPass(mCommandBuffers[mCurrentFrame]);
         mRenderPassActive = false;
@@ -149,7 +149,7 @@ void GfxRenderingAPIVulkan::PrepareNativePicaBaseGuides(NativePicaRenderTarget& 
     const bool allocate = target.Attachments.BaseGuides().NativeColorOnly();
     if (!allocate && !target.AuxiliaryNeedsClear)
         return;
-    EndNativePicaRenderPass();
+    EndNativePicaRenderPass(PicaPassEnd::Attachment);
     if (mRenderPassActive) {
         vkCmdEndRenderPass(mCommandBuffers[mCurrentFrame]);
         mRenderPassActive = false;

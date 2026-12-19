@@ -648,7 +648,7 @@ VkSampler GfxRenderingAPIVulkan::AcquireSharedGpuCopySampler(const TextureRecord
 
 void GfxRenderingAPIVulkan::FlushGpuTextureCopyPrefix() {
     if (!mFrameActive) return;
-    EndNativePicaRenderPass();
+    EndNativePicaRenderPass(PicaPassEnd::Copy);
     const auto command = mCommandBuffers[mCurrentFrame];
     if (mRenderPassActive) {
         vkCmdEndRenderPass(command);
@@ -1681,7 +1681,7 @@ bool GfxRenderingAPIVulkan::SubmitNativePicaRenderTargetCapture(
         surface.Spans.push_back({source->Key.ColorPhysicalAddress,
                                  source->Key.ColorPhysicalAddress, bytes});
         surface.CapturedFrame = mFrameCounter;
-        EndNativePicaRenderPass();
+        EndNativePicaRenderPass(PicaPassEnd::Copy);
         if (mRenderPassActive) {
             vkCmdEndRenderPass(mCommandBuffers[mCurrentFrame]);
             mRenderPassActive = false;
@@ -1896,7 +1896,7 @@ bool GfxRenderingAPIVulkan::SubmitNativePicaTextureCopy(
         // from the subranges it still owns, through the same shared planner; the
         // capture itself always happens so a later partial consumer can use it.
         const bool sampleable = captureAvailable;
-        EndNativePicaRenderPass();
+        EndNativePicaRenderPass(PicaPassEnd::Copy);
         if (mRenderPassActive) {
             vkCmdEndRenderPass(mCommandBuffers[mCurrentFrame]);
             mRenderPassActive = false;

@@ -776,14 +776,24 @@ void GfxRenderingAPIVulkan::StartFrame() {
                      "geometry_hits=%llu vertex_hits=%llu fragment_hits=%llu trimmed_bytes=%llu "
                      "general_world_parametric=%llu general_world_cmb=%llu general_world_unmatched=%llu "
                      "layout_hits_total=%llu layout_misses_total=%llu "
-                     "scene_materials=%llu block_pixels=%llu color_mips=%llu split_mips=%llu batched_mips=%llu\n",
+                     "scene_materials=%llu block_pixels=%llu color_mips=%llu split_mips=%llu batched_mips=%llu "
+                     "nri_mip_batches=%llu nri_barriers_saved=%llu\n",
                      n(mFrameCounter), n(s.Draws), n(s.Decorated), n(s.Unknown), n(s.General), n(s.Alternate),
                      n(s.Sampled), n(s.Anisotropic), n(s.SingleLevel), n(s.Barriers), n(s.Reused), n(s.LoadClears),
                      n(s.VulkanSets), n(s.World), n(s.Ui), n(s.ProjectedShadows), n(s.GeometryHits), n(s.VertexHits),
                      n(s.FragmentHits), n(s.TrimmedBytes), n(s.WorldParametric), n(s.WorldCmb), n(s.WorldUnmatched),
                      n(layouts.LayoutHits), n(layouts.LayoutMisses), n(s.SceneMaterials), n(s.BlockPixels),
-                     n(s.ColorMips), n(s.SplitMips), n(s.BatchedMips));
+                     n(s.ColorMips), n(s.SplitMips), n(s.BatchedMips), n(s.NriMipBatches), n(s.NriBarriersSaved));
         mMobileDrawStats = {};
+        constexpr std::array names{ "upload", "copy", "attachment", "shadow", "display", "frame", "other" };
+        static_assert(names.size() == static_cast<size_t>(PicaPassEnd::Count));
+        for (size_t i = 0; i < names.size(); ++i) {
+            const auto counts = mPicaPassStats.Reasons[i];
+            if (counts.Ends)
+                std::fprintf(stderr, "TRIAEVUM_PICA_PASS frame=%llu reason=%s ends=%llu reopens=%llu\n",
+                             n(mFrameCounter), names[i], n(counts.Ends), n(counts.Reopens));
+        }
+        mPicaPassStats = {};
     }
 #ifdef __ANDROID__
     // Read once per frame. Do not interrupt a draw or discard queued work.
@@ -1179,7 +1189,7 @@ void GfxRenderingAPIVulkan::EndFrame() {
     if (mOot3dShadow2dPassActive) {
         EndOot3dShadow2dDepthEncodePass();
     }
-    EndNativePicaRenderPass();
+    EndNativePicaRenderPass(PicaPassEnd::Frame);
     if (!mNativePicaPresentedThisFrame &&
         mLastPresentedNativePicaDisplayTransfer.has_value()) {
         std::string error;

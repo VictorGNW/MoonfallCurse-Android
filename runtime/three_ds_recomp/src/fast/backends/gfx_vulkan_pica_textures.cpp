@@ -983,20 +983,42 @@ void GfxRenderingAPIVulkan::CreateNativePicaTextureImage(
         (!lowerLevels.empty() && pixels.size() != baseBytes))
         throw std::runtime_error("native PICA texture upload size is invalid");
     CreateNativePicaTextureStorage(texture, width, height, mipLevels, format, storageView);
-    // The NRI uploader owns its mip states. Only batch on the raw Vulkan
-    // path, and only when we can fit the chain without growing the arena.
+    // Do not mix NRI and raw transitions for a chain. Try a complete
+    // upload before falling back to the existing per-level path.
     auto& frame = mFrameResources[mCurrentFrame];
     const auto fitsChain = [&] {
         const auto start = (frame.VertexBytesUsed + 15U) & ~VkDeviceSize{ 15U };
         return start <= frame.VertexBuffer.Size && *expectedBytes <= frame.VertexBuffer.Size - start;
     };
-    if (mipLevels > 1 && !mNriPicaTextureUploadPass.Available() && fitsChain()) {
-        EndNativePicaRenderPass();
+    bool uploadedChain = false;
+    const bool nriChain = mipLevels > 1 && mNriPicaTextureUploadPass.Available();
+    const bool rawChain = mipLevels > 1 && !nriChain && fitsChain();
+    if (nriChain || rawChain) {
+        EndNativePicaRenderPass(PicaPassEnd::Upload);
         if (mRenderPassActive) {
             vkCmdEndRenderPass(mCommandBuffers[mCurrentFrame]);
             mRenderPassActive = false;
             mOverlayRenderPassActive = false;
         }
+    }
+    if (nriChain) {
+        Extension::NriPicaTextureUploadDesc desc;
+        desc.FrameIndex = mCurrentFrame;
+        desc.FrameId = mFrameCounter;
+        desc.Image = texture.Image;
+        desc.Format = format;
+        desc.Width = width;
+        desc.Height = height;
+        desc.MipLevels = mipLevels;
+        desc.Pixels = pixels;
+        uploadedChain = mNriPicaTextureUploadPass.ExecuteMipChain(desc, lowerLevels);
+        if (uploadedChain) {
+            mDiagnostics.RecordNriPicaTextureUpload(true, mNriPicaTextureUploadPass.LastUploadedBytes());
+            ++mMobileDrawStats.NriMipBatches;
+            mMobileDrawStats.NriBarriersSaved += 2U * (mipLevels - 1U);
+        }
+    }
+    if (rawChain) {
         const auto start = EnsureFrameVertexCapacity(*expectedBytes);
         auto* out = static_cast<uint8_t*>(frame.VertexBuffer.Mapped) + start;
         std::memcpy(out, pixels.data(), pixels.size());
@@ -1009,7 +1031,7 @@ void GfxRenderingAPIVulkan::CreateNativePicaTextureImage(
         Renderer3ds::RecordMipTransfer(mCommandBuffers[mCurrentFrame], frame.VertexBuffer.Buffer, texture.Image, copies,
                                        false, mPicaTransferCaps);
         mMobileDrawStats.BatchedMips += mipLevels;
-    } else {
+    } else if (!uploadedChain) {
         size_t offset = 0U;
         for (uint32_t level = 0U; level < mipLevels; ++level) {
             const uint32_t mipWidth = std::max(1U, width >> level);
@@ -1034,7 +1056,7 @@ void GfxRenderingAPIVulkan::UploadNativePicaTextureRows(
     if (rowCount == 0U || rowOffset > height || rowCount > height - rowOffset ||
         static_cast<uint64_t>(width) * rowCount * 4U != pixels.size())
         throw std::runtime_error("native PICA texture upload region is invalid");
-    EndNativePicaRenderPass();
+    EndNativePicaRenderPass(PicaPassEnd::Upload);
     if (mRenderPassActive) {
         vkCmdEndRenderPass(mCommandBuffers[mCurrentFrame]);
         mRenderPassActive = false;

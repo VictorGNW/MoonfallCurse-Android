@@ -930,7 +930,7 @@ GfxRenderingAPIVulkan::GetOrCreateNativePicaRenderTarget(
     }
 
     if (mNriPicaRenderTargetInitPass.Available()) {
-        EndNativePicaRenderPass();
+        EndNativePicaRenderPass(PicaPassEnd::Attachment);
         if (mRenderPassActive) {
             vkCmdEndRenderPass(mCommandBuffers[mCurrentFrame]);
             mRenderPassActive = false;
@@ -1437,7 +1437,7 @@ void GfxRenderingAPIVulkan::CopyNativePicaUiDepth(
     const NativePicaRenderTarget& source, NativePicaRenderTarget& destination) {
     // Upscaler modes are single-sampled. Preserve native depth AND stencil;
     // clearing either would change depth-tested UI/isolated overlay semantics.
-    EndNativePicaRenderPass();
+    EndNativePicaRenderPass(PicaPassEnd::Copy);
     const auto command = mCommandBuffers[mCurrentFrame];
     std::array<VkImageMemoryBarrier, 2> barriers{};
     for (auto& barrier : barriers) {
@@ -1616,7 +1616,7 @@ bool GfxRenderingAPIVulkan::BeginNativePicaRenderPass(
         mActiveNativePicaAttachments == attachments) {
         return false;
     }
-    EndNativePicaRenderPass();
+    EndNativePicaRenderPass(PicaPassEnd::Attachment);
     if (timeline) mGpuProfiler.Mark(mCurrentFrame, "pica render scope setup", commandBuffer);
     if (mRenderPassActive) {
         vkCmdEndRenderPass(mCommandBuffers[mCurrentFrame]);
@@ -1770,19 +1770,23 @@ bool GfxRenderingAPIVulkan::BeginNativePicaRenderPass(
             mCommandBuffers[mCurrentFrame]);
     }
     mNriPicaPipelineBridge.InvalidateDrawState();
+    mPicaPassStats.Begin(target.Key, attachments.Key(), mFrameCounter);
     mNativePicaRenderPassActive = true;
     mActiveNativePicaRenderTarget = &target;
     mActiveNativePicaAttachments = attachments;
     return clearedOnLoad;
 }
 
-void GfxRenderingAPIVulkan::EndNativePicaRenderPass(std::source_location where) {
+void GfxRenderingAPIVulkan::EndNativePicaRenderPass(PicaPassEnd reason, std::source_location where) {
     if (!mNativePicaRenderPassActive) {
         return;
     }
     // A deferred prepass window belongs to this scope: record it before it ends.
     FlushNativePicaPrepass();
     if (!mNativePicaRenderPassActive) return; // ended by the window's A/B check
+    if (mActiveNativePicaRenderTarget)
+        mPicaPassStats.End(reason, mActiveNativePicaRenderTarget->Key, mActiveNativePicaAttachments.Key(),
+                           mFrameCounter);
     if (mGpuProfiler.TimelineEnabled()) {
         // Canonical passes also reload attachments when they resume.
         // Count the caller and the bound attachment profile.
@@ -1921,7 +1925,7 @@ void GfxRenderingAPIVulkan::ApplyPendingNativePicaMemoryFills(NativePicaRenderTa
             // active, neither the PICA one nor the swapchain/overlay pass. A
             // clear recorded inside the latter is invalid; on NVIDIA it wrote
             // past another image once targets were scaled (device lost).
-            EndNativePicaRenderPass();
+            EndNativePicaRenderPass(PicaPassEnd::Attachment);
             if (mRenderPassActive) {
                 vkCmdEndRenderPass(mCommandBuffers[mCurrentFrame]);
                 mRenderPassActive = false;

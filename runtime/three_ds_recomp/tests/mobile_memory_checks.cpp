@@ -141,6 +141,40 @@ static void CheckUploads() {
     }
 }
 
+static void CheckMipChain() {
+    std::array<Ext::PicaNriMipUpload, 3> levels;
+    std::array<uint8_t, 72> source{};
+    for (size_t i = 0; i < source.size(); ++i)
+        source[i] = static_cast<uint8_t>(i);
+    std::array<uint8_t, 160> staging;
+    auto pixels = std::span(source);
+    // 5x3, 2x1, 1x1. Host rows are tight. Staging starts at byte 16 and
+    // reserves 96 + 16 + 16 bytes with alignment.
+    for (size_t split : { 60U, 72U }) {
+        staging.fill(0xff);
+        assert(Ext::PlanPicaNriMipChain(levels, 5, 3, pixels.first(split), pixels.subspan(split), 1, 144, 16, 16));
+        assert(levels[0].Layout.Offset == 16 && levels[1].Layout.Offset == 112 && levels[2].Layout.RequiredSize == 144);
+        size_t consumed = 0;
+        for (const auto& level : levels) {
+            assert(Ext::PackPicaNriTextureUpload(level.Pixels, level.Width, level.Height, 4, level.Layout, staging));
+            for (uint32_t y = 0; y < level.Height; ++y) {
+                auto start = level.Layout.Offset + y * level.Layout.RowPitch;
+                for (unsigned x = 0; x < level.Width * 4; ++x)
+                    assert(staging[start + x] == source[consumed++]);
+                assert(staging[start + level.Width * 4] == 0xff);
+            }
+        }
+        assert(consumed == source.size() && staging[15] == 0xff && staging[144] == 0xff);
+    }
+    assert(!Ext::PlanPicaNriMipChain(levels, 5, 3, pixels, {}, 1, 143, 16, 16));
+    assert(!Ext::PlanPicaNriMipChain(levels, 5, 3, pixels.first(71), {}, 1, 144, 16, 16));
+    assert(!Ext::PlanPicaNriMipChain(levels, 5, 3, pixels.first(61), pixels.subspan(61), 1, 144, 16, 16));
+    assert(!Ext::PlanPicaNriMipChain(levels, 2, 2, pixels, {}, 0, 160, 1, 1));
+    assert(!Ext::PlanPicaNriMipChain(levels, 0, 32, pixels, {}, 0, 160, 1, 1));
+    assert(!Ext::PlanPicaNriMipChain(levels, UINT32_MAX, UINT32_MAX, pixels, {}, 0, UINT64_MAX, 1, 1));
+    assert(Ext::PlanPicaNriMipChain(levels, 1, 4, pixels.first(28), {}, 0, 28, 1, 1));
+}
+
 static void CheckGeometry() {
     Ext::PicaGeometryRegistry registry;
     std::array<uint8_t, 96> raw{};
@@ -212,6 +246,7 @@ int main(int argc, char** argv) {
 #endif
     CheckMemory();
     CheckUploads();
+    CheckMipChain();
     CheckGeometry();
     CheckCache(argv[1]);
     std::puts("UMA memory selection, uploads, geometry and cache validation: ok");

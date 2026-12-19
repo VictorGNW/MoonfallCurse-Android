@@ -258,7 +258,7 @@ bool GfxRenderingAPIVulkan::TryUploadBcnAsAstc(
         vkUpdateDescriptorSets(mDevice, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
     }
 
-    EndNativePicaRenderPass();
+    EndNativePicaRenderPass(PicaPassEnd::Upload);
     const VkCommandBuffer command = mCommandBuffers[mCurrentFrame];
     if (mRenderPassActive) {
         vkCmdEndRenderPass(command);

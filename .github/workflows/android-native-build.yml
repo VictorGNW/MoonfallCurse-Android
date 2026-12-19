@@ -69,6 +69,13 @@ jobs:
             -std=c++20 -fsyntax-only -Iruntime/three_ds_recomp/include \
             -include "$out/org_triaevum_android_AndroidResourceMonitor.h" \
             ports/android/runtime/android_resource_signals.cpp
+      - name: Check visual worker pool against Android CPU and thermal APIs
+        run: |
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang++" \
+            -std=c++20 -Werror=format -fsyntax-only -Iruntime/three_ds_recomp/include \
+            -Itools/oot3d/native_game_runtime -Itools/oot3d/native_pica_frontend \
+            -Itools/triaevum_release/vendor/include -Ititles/oot3d/{topscreen,environment,gameplay} \
+            tools/oot3d/native_game_runtime/oot3d_native_pica_visual_frame.cpp
       - name: Compile native host and module probes
         shell: bash
         run: bash scripts/build-android-native.sh
