@@ -2751,6 +2751,15 @@ void NativeA32WindowSession::PresentVisualFrame(
                                  CollectGuestCopyReferences()] {
         if (rendererFrameSkipped) return;
         guestCopyReferences = guestReferences;
+        const bool profileReplay = Fast::Renderer3ds::PicaReplayProfilingEnabled();
+        Fast::Renderer3ds::PicaReplayProfile profile;
+        const auto timingBefore = visualInterpolationTiming;
+        const auto drawsBefore = picaPresentationScheduler.Stats().ExecutedDraws;
+        const auto recordNative = [&] {
+          if (!profileReplay) return;
+          ++profile.NativeReplays;
+          profile.NativeDraws = picaPresentationScheduler.Stats().ExecutedDraws - drawsBefore;
+        };
         bool presentedVisualSample = false;
         bool selectedNewVisualFrame = false;
         const bool interpolate = visualInterpolationEnabled
@@ -2781,6 +2790,7 @@ void NativeA32WindowSession::PresentVisualFrame(
                       NativeFrame,
                   false, nativeTemporalSample,
                   kNativeDependencyRenderTargetNamespace);
+              recordNative();
               if (interpolate) {
                 Oot3dNativeGame::ComposeTopScreenFrontendFrame(
                     superseded, suppressTopScreenBackdrop);
@@ -2817,6 +2827,7 @@ void NativeA32WindowSession::PresentVisualFrame(
                     NativeFrame,
                 false, nativeTemporalSample,
                 kNativeDependencyRenderTargetNamespace);
+            recordNative();
             Oot3dNativeGame::ComposeTopScreenFrontendFrame(
                 *currentVisualFrame, suppressTopScreenBackdrop);
             if (!interpolate) {
@@ -2863,12 +2874,6 @@ void NativeA32WindowSession::PresentVisualFrame(
                 const float sampleAlpha =
                     visualSampleCadence.Resolve(
                         true, visualInterpolationAlpha);
-                const bool visualSampleReady =
-                    transitionPrepared &&
-                    preparedVisualTransition.Sample(
-                        *latestVisualFrame, *currentVisualFrame,
-                        sampleAlpha, sample,
-                        &visualInterpolationTiming);
                 ++visualStats.TransitionCount;
                 visualStats.MatchedDrawCount += transition.MatchedDraws;
                 visualStats.StrictUniqueMatchedDrawCount +=
@@ -2898,6 +2903,12 @@ void NativeA32WindowSession::PresentVisualFrame(
                 const bool continuousTransition =
                     transitionPrepared &&
                     visualContinuityTracker.Accept(transition);
+                const bool visualSampleReady =
+                    continuousTransition &&
+                    preparedVisualTransition.Sample(
+                        *latestVisualFrame, *currentVisualFrame,
+                        sampleAlpha, sample,
+                        &visualInterpolationTiming);
                 latestVisualTransitionContinuous = continuousTransition;
                 visualStats.DiscontinuityCount +=
                     continuousTransition ? 0U : 1U;
@@ -2941,7 +2952,7 @@ void NativeA32WindowSession::PresentVisualFrame(
                       {"continuous", continuousTransition},
                   });
                 }
-                if (continuousTransition && visualSampleReady) {
+                if (visualSampleReady) {
                   const auto temporalSample =
                       Fast::Extension::BuildNativeFrameTemporalSample(
                           frameCompositionPolicy,
@@ -3042,6 +3053,7 @@ void NativeA32WindowSession::PresentVisualFrame(
                 Oot3dNativeGame::
                     Oot3dPicaPresentationExecutionKind::RepeatedFrame,
                 true, temporalSample);
+            profile.Repeated = true;
             ++visualStats.SamplesPresented;
             visualStats.SampleDrawCount += sample.Draws.size();
             visualStats.InterpolatedDrawCount += sample.InterpolatedDraws;
@@ -3069,6 +3081,24 @@ void NativeA32WindowSession::PresentVisualFrame(
           }
           rendererTiming->VisualReplaySeconds += SecondsSince(started);
           ++visualStats.ReusedSnapshotPresentations;
+          profile.Kind = "snapshot";
+        }
+        if (profileReplay) {
+          if (presentedVisualSample && capturedTemporalSample) {
+            using Kind = Fast::Extension::NativeFrameTemporalSampleKind;
+            const auto &visible = *capturedTemporalSample;
+            profile.Kind = visible.Synthetic ? "intermediate"
+                         : visible.Kind == Kind::Transition ? "endpoint"
+                         : visible.Kind == Kind::Resynchronized ? "resync" : "direct";
+            profile.Alpha = visible.Alpha;
+            profile.Source = visible.CurrentSourceFrameId;
+          }
+          profile.VisualDraws = picaPresentationScheduler.Stats().ExecutedDraws -
+                                drawsBefore - profile.NativeDraws;
+          profile.MatchingNs = visualInterpolationTiming.MatchingNanoseconds - timingBefore.MatchingNanoseconds;
+          profile.AnalysisNs = visualInterpolationTiming.AnalysisNanoseconds - timingBefore.AnalysisNanoseconds;
+          profile.SamplingNs = visualInterpolationTiming.SamplingNanoseconds - timingBefore.SamplingNanoseconds;
+          api.RecordPicaReplayProfile(profile);
         }
         });
       }
@@ -4009,12 +4039,17 @@ void NativeA32WindowSession::ExecuteVisualSample(const Oot3dNativeGame::Oot3dPic
   // gave the next displayed sample a backward sweep.
   if (present) Fast::Extension::GrassInteractionBridge::Instance().SelectSample(temporalSample);
   PinGpuCopyResources(sample);
+  using Stage = Fast::Renderer3ds::PicaReplayStage;
+  const auto stage = present ? Stage::Visual : Stage::Native;
+  const bool profile = Fast::Renderer3ds::PicaReplayProfilingEnabled();
+  if (profile) api.SetPicaReplayScope(stage, true);
   if (!picaPresentationScheduler.Execute(
           api, sample, renderTargetNamespace, kind,
           present, &renderError)) {
     throw std::runtime_error(
         "native PICA scheduled presentation failed: " + renderError);
   }
+  if (profile) api.SetPicaReplayScope(stage, false);
   const double elapsed = SecondsSince(started);
   if (present) {
     capturedTemporalSample = temporalSample;

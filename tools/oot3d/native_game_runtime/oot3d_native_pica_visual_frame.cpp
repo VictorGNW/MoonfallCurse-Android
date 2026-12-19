@@ -2060,9 +2060,12 @@ bool SampleVisualFrameViewWithMatching(const Oot3dPicaVisualFrame& previous, con
             bool rigidModelView = false;
             if (delta.VertexUniforms) {
                 sampled.VertexUniforms.emplace(currentDraw.VertexShader.Uniforms);
-                rigidModelView = InterpolateVisualVertexUniforms(
-                    previousDraw, currentDraw, alpha, *sampled.VertexUniforms,
-                    palettes.empty() ? nullptr : &palettes[currentIndex]);
+                // At the current endpoint emplace already copied every row.
+                if (alpha != 1.0F) {
+                    rigidModelView = InterpolateVisualVertexUniforms(
+                        previousDraw, currentDraw, alpha, *sampled.VertexUniforms,
+                        palettes.empty() ? nullptr : &palettes[currentIndex]);
+                }
             }
             if (delta.LightBinding) {
                 sampled.LightBinding.emplace();

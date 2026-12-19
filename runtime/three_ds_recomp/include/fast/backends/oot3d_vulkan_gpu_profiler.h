@@ -4,6 +4,7 @@
 
 #include "fast/backends/oot3d_vulkan_diagnostics.h"
 #include "fast/extension/gpu_profile_plan.h"
+#include "fast/renderer3ds/pica_replay_profile.h"
 #include "fast/renderer3ds/vulkan_breadcrumbs.h"
 
 #include <vulkan/vulkan.h>
@@ -29,6 +30,9 @@ class Oot3dVulkanGpuProfiler {
 
     std::optional<Oot3dVulkanGpuTimings> BeginFrame(
         uint32_t slot, uint64_t frameIndex, VkCommandBuffer commandBuffer, bool reportPassTimings = false);
+    void RecordReplay(uint32_t slot, const Renderer3ds::PicaReplayProfile& profile) {
+        if (slot < mFrames.size()) mFrames[slot].Replay = profile;
+    }
     void RecordReadbackWait(uint32_t slot, double milliseconds);
     void EndFrame(uint32_t slot, VkCommandBuffer);
 
@@ -61,6 +65,7 @@ class Oot3dVulkanGpuProfiler {
     };
 
     struct FrameState {
+        std::optional<Renderer3ds::PicaReplayProfile> Replay;
         Extension::GpuProfileFramePlan Plan;
         uint64_t FrameIndex = 0;
         uint32_t Readbacks = 0;

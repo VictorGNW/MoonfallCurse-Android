@@ -4,21 +4,29 @@ Port experimental de **The Legend of Zelda: Majora’s Mask 3D** para Android, b
 
 [Progresso, testes e limitações](docs/PROGRESSO.md) · [Baixar versões publicadas](https://github.com/VictorGNW/MoonfallCurse-Android/releases) · [Guia de compilação](ports/android/MM3D.md) · [Documentação desta revisão](docs/INDEX.md) · [Relatar problema](https://github.com/VictorGNW/MoonfallCurse-Android/issues)
 
+## Moonfall Curse 0.5.2
+
+**[Baixar APK ARM64](https://github.com/VictorGNW/MoonfallCurse-Android/releases/download/v0.5.2/Moonfall-Curse-0.5.2-arm64.apk)** · [Notas e SHA-256](https://github.com/VictorGNW/MoonfallCurse-Android/releases/tag/v0.5.2) · [Histórico de mudanças](CHANGELOG.md)
+
 ## Instalação
 
-1. Para o caminho moderno, use **Android 10 ou superior**, sistema **ARM64** e driver **Vulkan 1.2+** com suporte à apresentação na tela. A versão da API sozinha não garante compatibilidade.
-2. Escolha um APK nas Releases e confira as notas daquela versão. Para atualizar, preserve os dados do aplicativo e confira pacote, certificado e código de versão. Se o Android recusar a atualização, guarde o erro antes de tentar outra instalação.
-3. Abra **Moonfall Curse** e selecione no Forge uma imagem de cartucho descriptografada da sua própria cópia. A preparação inicial pode demorar. O APK não inclui o jogo.
+1. Use Android 10 ou superior em ARM64. O renderizador moderno requer Vulkan 1.2 ou superior e suporte à apresentação na tela.
+2. Faça backup dos saves. A versão oficial atualiza a 0.5.1 com a mesma assinatura. Se você usou o Moonfall FG, exporte os saves pelo menu de backups do aplicativo de teste e importe na versão oficial.
+3. Abra **Moonfall Curse** e selecione no Forge uma imagem descriptografada do seu próprio cartucho europeu ou americano USA v1.1. O APK não inclui o jogo. A primeira preparação dos shaders pode demorar.
 
-O Forge para Android combina o [catálogo EUR](titles/mm3d/forge/supported_revisions.json) e a [variante USA v1.1](titles/mm3d/forge/android_usa_v11.json). A receita valida o executável comum e identifica os arquivos de cada região separadamente. Confirme a revisão incluída no APK que você baixou. A verificação física da variante USA nesta integração continua pendente.
+## Driver da GPU
 
-## Qual versão estou usando?
-
-| Origem | O que conferir |
+| GPU | Seleção automática |
 |---|---|
-| [Releases](https://github.com/VictorGNW/MoonfallCurse-Android/releases) | As notas, o APK e o hash da mesma publicação. O nome da tag pode diferir da versão exibida pelo aplicativo. |
-| [Actions](https://github.com/VictorGNW/MoonfallCurse-Android/actions/workflows/android-apk-artifact.yml) | O campo `source_commit` de `BUILD_INFO.txt` identifica o código compilado. O workflow pode apontar para um commit anterior. |
-| Checkout local | Veja [os dados do produto](titles/mm3d/android.json) e o commit. O pacote Android é `org.triaevum.moonfallcurse`, variante `mc`. |
+| Adreno série 600 | Turnip 26.3.0 |
+| Mali-G57, G68 e G78 com páginas de 4 KiB | PanVK faux123 2.0.0 experimental |
+| Outras GPUs, incluindo Xclipse e Mali-G615 | Driver do sistema |
+
+O menu **Driver da GPU** permite voltar ao sistema e importar pacotes compatíveis em Mali e Adreno. Importe apenas ZIPs de confiança. A escolha manual tem prioridade. A troca de driver pode exigir uma nova preparação dos pipelines. Consulte o [guia de compatibilidade](ports/android/MM3D.md#custom-vulkan-drivers-on-android-arm64).
+
+## Traduções e pacotes HD
+
+Use **Adicionar mod RomFS** para a tradução e **Adicionar texturas personalizadas** para o pacote HD. A prioridade da tradução vale para arquivos substituídos da interface e para texturas CTXB identificadas em pacotes com hash moderno. Confira os [formatos e limites](docs/TRIAEVUM_ENHANCEMENTS.md).
 
 ## Renderização móvel experimental
 

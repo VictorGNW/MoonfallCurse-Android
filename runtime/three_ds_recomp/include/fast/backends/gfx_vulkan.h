@@ -354,6 +354,8 @@ public:
     bool PublishSceneView(
         const Extension::TitleSceneViewSubmission& view) override;
     bool ResetTitleState(std::string* error = nullptr) override;
+    void SetPicaReplayScope(Renderer3ds::PicaReplayStage stage, bool begin) override;
+    void RecordPicaReplayProfile(const Renderer3ds::PicaReplayProfile& profile) override;
     bool PublishPicaFrameTemporalSample(
         const ::Fast::Renderer3ds::PicaFrameTemporalSample& sample) override;
     bool SetOot3dNativeTransform(const float* rowMajorMatrix) override;

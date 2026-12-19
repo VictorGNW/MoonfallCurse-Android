@@ -248,6 +248,18 @@ int main() {
     assert(totals.Calls[1] == 2 && totals.Covered == 8 && totals.Overlap == 4);
     assert(!plan.Measure({ticks, 3}, 255).Calls[0]);
     plan.Reset();
+    assert(plan.Begin(Scope::Frame));
+    assert(plan.Begin(Scope::NativeReplay));
+    assert(plan.Begin(Scope::NativePica) && plan.End(Scope::NativePica));
+    assert(plan.End(Scope::NativeReplay));
+    assert(plan.Begin(Scope::VisualReplay) && plan.End(Scope::VisualReplay));
+    assert(plan.End(Scope::Frame));
+    const uint64_t replayTicks[] = {0, 30, 1, 20, 2, 10, 18, 29};
+    const auto replay = plan.Measure(replayTicks, 255);
+    assert(replay.Ticks[static_cast<size_t>(Scope::NativeReplay)] == 19);
+    assert(replay.Ticks[static_cast<size_t>(Scope::VisualReplay)] == 11);
+    assert(replay.Covered == 8 && replay.Overlap == 0);
+    plan.Reset();
     assert(!plan.QueryCount() && !plan.Written(Scope::Frame));
     assert(plan.Begin(Scope::Frame));
     for (unsigned i = 1; i < kGpuProfileIntervals; ++i) {

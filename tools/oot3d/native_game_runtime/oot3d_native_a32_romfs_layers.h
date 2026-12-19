@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace Oot3dNativeGame {
 
@@ -30,8 +31,12 @@ struct NativeA32RomFsLayers {
     size_t ReplacedFiles = 0;
     size_t AddedFiles = 0;
     size_t AddedDirectories = 0;
+    // Native CTXB payloads supplied by the installed RomFS mod.
+    std::vector<uint64_t> ModTextureHashes;
 };
 
+// With a composed O3RO base, pass its original size as modDataStart.
+// Files redirected into the appended data take priority over prepared UI.
 // Used by Forge's immutable title UI layer and development LayeredFS.
 // Optional user mods use O3RO and can be composed as the base below.
 // A RomFS with files laid over the title's own, as LayeredFS does: base is
@@ -45,6 +50,6 @@ struct NativeA32RomFsLayers {
 // error set) on a malformed base or an unreadable layer.
 std::optional<NativeA32RomFsLayers> BuildNativeA32RomFsLayers(
     std::shared_ptr<NativeA32CtrFile> base, std::span<const std::filesystem::path> layers,
-    std::string* error = nullptr);
+    std::string* error = nullptr, uint64_t modDataStart = UINT64_MAX);
 
 } // namespace Oot3dNativeGame

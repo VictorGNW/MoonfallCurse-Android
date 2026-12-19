@@ -565,7 +565,7 @@ class InstallerActivity : Activity() {
         }
         val selectedMode = TurnipDriver.mode(this)
         val builder = AlertDialog.Builder(this)
-            .setTitle(if (mali) R.string.forge_panvk_title else R.string.forge_gpu_driver)
+            .setTitle(R.string.forge_gpu_driver)
             .setSingleChoiceItems(modes.map { (mode, label) ->
                 if (TurnipDriver.hasUnfinishedTrial(this, mode)) {
                     getString(R.string.forge_turnip_retry, getString(label))
@@ -1577,18 +1577,17 @@ class InstallerActivity : Activity() {
         body.addView(hdBox, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
         customTextures = Button(this).apply {
             setText(R.string.forge_texture_import)
-            minHeight = dp(48)
             visibility = View.GONE
             setOnClickListener { chooseEnhancement(romfs = false) }
         }
         customRomfs = Button(this).apply {
             setText(R.string.forge_romfs_import)
-            minHeight = dp(48)
             visibility = View.GONE
             setOnClickListener { chooseEnhancement(romfs = true) }
         }
-        body.addView(customTextures, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        body.addView(customRomfs, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        body.addView(styleButton(customTextures), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        body.addView(styleButton(customRomfs), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+            .apply { topMargin = dp(8) })
         status = TextView(this).apply {
             setTextColor(TEXT_COLOR)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)

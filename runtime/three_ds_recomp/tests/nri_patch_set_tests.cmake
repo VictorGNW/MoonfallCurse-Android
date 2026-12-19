@@ -27,7 +27,8 @@ endif()
 #    override provided it, is rejected and named.
 set(_files
     CMakeLists.txt Include/NRIDescs.h Source/Shared/DeviceBase.h Source/Shared/UpscalerInterface.hpp
-    Source/Validation/CommandBufferVal.hpp Source/VK/CommandBufferVK.hpp Source/VK/DescriptorVK.hpp
+    Source/Validation/CommandBufferVal.hpp Source/VK/CommandBufferVK.hpp Source/VK/DeviceVK.hpp
+    Source/VK/PipelineVK.hpp Source/VK/DescriptorVK.hpp
     Source/VK/PipelineLibraryMemoryVK.h Source/VK/GraphicsPipelineLibrariesVK.h
     Source/VK/DynamicPipelineStateVK.h)
 file(REMOVE_RECURSE "${WORK_DIR}")
@@ -56,7 +57,7 @@ function(unpatch file patch upstream)
     file(READ "${WORK_DIR}/${file}" _source)
     string(FIND "${_source}" "${patch}" _site)
     if(_site EQUAL -1)
-        message(FATAL_ERROR "${file}: the unbound color attachment patch text changed; update this test")
+        message(FATAL_ERROR "${file}: the patch text changed; update this test")
     endif()
     string(REPLACE "${patch}" "${upstream}" _source "${_source}")
     file(WRITE "${WORK_DIR}/${file}" "${_source}")
@@ -92,5 +93,14 @@ run_verify("${WORK_DIR}" _result _output)
 if(NOT _result EQUAL 0)
     message(FATAL_ERROR "the re-patched copy is not fully patched:\n${_output}")
 endif()
+# A cached NRI that still narrows the framebuffer limit directly must fail.
+unpatch("Source/VK/DeviceVK.hpp"
+    "attachmentMaxDim = nriDimension(std::min(limits.maxFramebufferWidth, limits.maxFramebufferHeight))"
+    "attachmentMaxDim = (Dim_t)std::min(limits.maxFramebufferWidth, limits.maxFramebufferHeight)")
+run_verify("${WORK_DIR}" _result _output)
+if(_result EQUAL 0 OR NOT _output MATCHES "nri_android_platform Vulkan dimensions not applied")
+    message(FATAL_ERROR "verification did not detect unsafe NRI dimension conversion: ${_output}")
+endif()
+
 file(REMOVE_RECURSE "${WORK_DIR}")
 message(STATUS "nri_patch_set_tests passed")

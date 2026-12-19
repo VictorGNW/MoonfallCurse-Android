@@ -287,6 +287,13 @@ TEST_F(Oot3dAzaharTexturePackTest, BaseDirectoriesLoadBeneathTheUserPackInOrder)
     const auto status = runtime.Snapshot();
     EXPECT_NE(status.LastError.find("another hash mode"), std::string::npos) << status.LastError;
     EXPECT_EQ(status.IndexedTextures, 1U) << "the user's pack must stay loaded";
+
+    runtime.SetHostDefaults({.RomFsTextureHashes = {hash}});
+    runtime.WaitForPendingLoads();
+    EXPECT_EQ(runtime.ResolveOrQueue(request).State, Oot3d::Renderer::AzaharTextureResolveState::Missing);
+    runtime.SetHostDefaults({.RomFsTextureHashes = {hash + 1}});
+    runtime.WaitForPendingLoads();
+    EXPECT_EQ(red(runtime), 33U) << "unrelated HD textures must remain available";
 }
 
 // Sets (or, with an empty value, removes) an environment variable for one

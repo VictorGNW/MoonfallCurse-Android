@@ -848,6 +848,18 @@ bool GfxRenderingAPIVulkan::PublishSceneView(
     return true;
 }
 
+void GfxRenderingAPIVulkan::SetPicaReplayScope(Renderer3ds::PicaReplayStage stage, bool begin) {
+    if (!mFrameActive) return;
+    const auto scope = stage == Renderer3ds::PicaReplayStage::Native
+        ? Extension::GpuProfileScope::NativeReplay : Extension::GpuProfileScope::VisualReplay;
+    if (begin) mGpuProfiler.BeginScope(mCurrentFrame, scope, mCommandBuffers[mCurrentFrame]);
+    else mGpuProfiler.EndScope(mCurrentFrame, scope, mCommandBuffers[mCurrentFrame]);
+}
+
+void GfxRenderingAPIVulkan::RecordPicaReplayProfile(const Renderer3ds::PicaReplayProfile& profile) {
+    if (mFrameActive) mGpuProfiler.RecordReplay(mCurrentFrame, profile);
+}
+
 bool GfxRenderingAPIVulkan::PublishPicaFrameTemporalSample(
     const ::Fast::Renderer3ds::PicaFrameTemporalSample& sample) {
     return mPicaSceneFrame.SetTemporalSample(sample);

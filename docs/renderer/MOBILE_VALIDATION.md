@@ -47,6 +47,12 @@ O diagnóstico registra `panvk_bundled_2.0.0_selected` para o integrado e `panvk
 
 ### PanVK e a tela de preparação
 
+No Edge 60 (Android 17, Mali-G615 MC2), o PanVK faux123 2.0.0 informa 65.536 para `maxFramebufferWidth` e `maxFramebufferHeight`. A conversão direta para `nri::Dim_t` de 16 bits produzia zero. O NRI então reduzia a área de renderização dos anexos a 0 × 0. A correção em `nri_android_platform.cmake` limita os valores ao máximo representável antes da conversão e preserva as dimensões reais dos anexos.
+
+Em 19/12/2026, a leitura de pixels com `TRIAEVUM_VULKAN_SCANOUT_PROBE` registrou apenas dois hashes alternados em 397 quadros PICA. Uma camada Vulkan temporária substituiu as áreas vazias pelas dimensões dos anexos ou da superfície. A abertura avançou e houve 252 hashes distintos em 264 quadros PICA. Numa execução separada, o NRI recompilado para ARM64 informou limite de 65.535 com PanVK e 16.384 com o driver r44p1.
+
+Para validar o APK recompilado, confirme no HUD que o PanVK está ativo, observe a abertura sem a camada de diagnóstico e repita com o driver do sistema. Se a imagem ficar parada, compare os hashes durante uma sequência animada. Desative a leitura ao medir desempenho.
+
 O evento `first_frame_presented` pode corresponder apenas à tela de carregamento. Em `First frames`, a espera inicial pelos programas terminou. O jogo já pode produzir imagens sob a tela de preparação. Para o PanVK faux123 v2.0.0, a primeira apresentação PICA aceita pelo Vulkan permite retirar a tela sem esperar dez quadros consecutivos abaixo de 100 ms. Isso pode expor pausas de primeira utilização. Os demais drivers mantêm o critério de estabilidade. A compilação de shaders permanece inalterada.
 
 - `preparation_wait` informa quantos programas terminaram e se o upscaler está pronto. `preparation_first_frames` marca a transição.

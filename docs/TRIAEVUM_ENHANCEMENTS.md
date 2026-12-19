@@ -123,6 +123,15 @@ folder off and applying again gives the byte-identical catalogue-only
 overlay. The overlay receipt records `custom_romfs: {unsupported: true,
 name, files, paths}`.
 
+In MM3D, an installed RomFS replacement wins when the prepared interface
+layer supplies the same path. At startup the game reads native CTXB textures
+from the overlay's `.ctxb` files and GAR v2 archives. For Azahar packs using
+`use_new_hash`, it excludes matching texture and material hashes from the
+combined HD index. This affects all uses of identical texture bytes. Other
+textures keep their usual priority. Legacy hash packs and other archive
+formats are outside this filter. Removing the mod and applying again restores
+the usual HD selection on the next launch.
+
 Diagnostics: the report and the support bundle carry one line,
 "Enhancements: HD interface pack ...; mods ...; custom textures ...; custom
 RomFS folder ACTIVE (unsupported), N files: <RomFS paths>" (names and

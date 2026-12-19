@@ -132,6 +132,55 @@ void WriteFile(const std::filesystem::path& path, const std::string& content) {
 
 std::vector<uint8_t> Bytes(const std::string& text) { return {text.begin(), text.end()}; }
 
+void TestModPriority(const std::filesystem::path& scratch) {
+    const auto mod = scratch / "localized", ui = scratch / "prepared";
+    const auto put32 = [](std::string& bytes, size_t at, uint32_t value) {
+        std::memcpy(bytes.data() + at, &value, 4);
+    };
+    std::string ctxb(0x48, '\0');
+    ctxb += "abc";
+    ctxb.replace(0, 4, "ctxb");
+    ctxb.replace(0x18, 4, "tex ");
+    put32(ctxb, 4, ctxb.size());
+    put32(ctxb, 8, 1);
+    put32(ctxb, 0x10, 0x18);
+    put32(ctxb, 0x14, 0x48);
+    put32(ctxb, 0x1c, 0x30);
+    put32(ctxb, 0x20, 1);
+    put32(ctxb, 0x24, 3);
+    std::string gar(0x30, '\0');
+    gar += ctxb;
+    gar.replace(0, 4, "GAR\x02");
+    put32(gar, 4, gar.size());
+    put32(gar, 8, 1U << 16);
+    put32(gar, 0x10, 0x20);
+    put32(gar, 0x14, 0x2c);
+    put32(gar, 0x20, ctxb.size());
+    put32(gar, 0x2c, 0x30);
+    WriteFile(mod / "layout/menu.gar", gar);
+    WriteFile(mod / "menu/icon.ctxb", ctxb);
+    put32(gar, 0x2c, UINT32_MAX);
+    WriteFile(mod / "bad.gar", gar);
+    WriteFile(mod / "message/us/use.gmsg", "translation");
+    WriteFile(ui / "message/us/use.gmsg", "standard");
+    WriteFile(ui / "layout/new.ctxb", ctxb);
+    std::string error;
+    const std::filesystem::path mods[]{mod}, layers[]{ui};
+    auto base = BuildNativeA32RomFsLayers(std::make_shared<MemoryFile>(EmptyRomFs()), mods, &error);
+    Require(base.has_value() && base->ModTextureHashes.empty(), "plain layer marked as a mod");
+    // Model the boundary between original data and O3RO's appended payloads.
+    const auto start = U32(*base->File, 0x24);
+    auto merged = BuildNativeA32RomFsLayers(base->File, layers, &error, start);
+    Require(merged && Lookup(*merged->File, u"/message/us/use.gmsg") == Bytes("translation"),
+            "prepared UI overwrote a translated message");
+    Require(merged->AddedFiles == 1 && merged->ReplacedFiles == 0, "prepared files lost");
+    Require(merged->ModTextureHashes == std::vector<uint64_t>(2, 0x24A5B3A074E7F369ULL),
+            "only the standalone and archived mod CTXB should reserve the native hash");
+    auto normal = BuildNativeA32RomFsLayers(base->File, layers, &error);
+    Require(normal && Lookup(*normal->File, u"/message/us/use.gmsg") == Bytes("standard"),
+            "ordinary directory layers lost their precedence");
+}
+
 void TestLayers(const std::filesystem::path& scratch) {
     const auto first = scratch / "first", second = scratch / "second";
     WriteFile(first / "layout" / "Joker.Main.New.gar", "hud layout");
@@ -251,6 +300,7 @@ int main() {
         const auto scratch = std::filesystem::temp_directory_path() / "oot3d_romfs_layers_tests";
         std::filesystem::remove_all(scratch);
         TestLayers(scratch);
+        TestModPriority(scratch);
         if (const char* image = std::getenv("OOT3D_ROMFS_OVERLAY_IMAGE")) {
             TestImage(image, scratch);
         }

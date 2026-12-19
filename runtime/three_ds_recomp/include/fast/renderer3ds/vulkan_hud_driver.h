@@ -22,6 +22,8 @@ inline std::string VulkanHudDriver(const VkPhysicalDeviceProperties& device,
         // Vulkan 1.1 can lack VK_KHR_driver_properties. Never override a reported driver.
         if (name == "turnip" || name == "Turnip")
             id = VK_DRIVER_ID_MESA_TURNIP;
+        else if (name == "panfrost" || name == "Panfrost" || name == "panvk" || name == "PanVK")
+            id = VK_DRIVER_ID_MESA_PANVK;
         else if (name.empty() && info.empty()) {
             if (device.vendorID == 0x5143 && major == 512)
                 id = VK_DRIVER_ID_QUALCOMM_PROPRIETARY;

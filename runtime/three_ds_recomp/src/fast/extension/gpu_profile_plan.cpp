@@ -58,6 +58,9 @@ GpuProfileTotals GpuProfileFramePlan::Measure(std::span<const uint64_t> ticks, u
         const auto index = static_cast<size_t>(mScopes[i]);
         totals.Ticks[index] += end - start;
         ++totals.Calls[index];
+        // Replay envelopes contain the individual passes already counted in coverage.
+        if (mScopes[i] == GpuProfileScope::NativeReplay || mScopes[i] == GpuProfileScope::VisualReplay)
+            continue;
         ranges[count++] = {start, end};
     }
     std::sort(ranges.begin(), ranges.begin() + count);

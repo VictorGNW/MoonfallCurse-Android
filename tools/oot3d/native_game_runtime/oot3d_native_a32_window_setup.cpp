@@ -336,8 +336,16 @@ void NativeA32WindowSession::Setup() {
     if (base && hostConfig.RomFsOverlay)
       base = Oot3dNativeGame::ComposeNativeA32RomFsOverlay(base, hostConfig.RomFsOverlay);
     const std::array layers{launch.TitleRomFsLayerPath};
-    auto built = base ? Oot3dNativeGame::BuildNativeA32RomFsLayers(base, layers, &layerError) : std::nullopt;
+    const auto modStart = hostConfig.RomFsOverlay ? hostConfig.RomFsOverlay->BaseViewSize() : UINT64_MAX;
+    auto built = base ? Oot3dNativeGame::BuildNativeA32RomFsLayers(base, layers, &layerError, modStart)
+                      : std::nullopt;
     if (!built) throw std::runtime_error("Prepared MM UI: " + layerError);
+    if (!built->ModTextureHashes.empty()) {
+      auto &packs = Oot3d::Renderer::AzaharTexturePackRuntime::Instance();
+      auto defaults = packs.HostDefaults();
+      defaults.RomFsTextureHashes = std::move(built->ModTextureHashes);
+      packs.SetHostDefaults(std::move(defaults));
+    }
     // The composite retains its O3RO reader; only one service view is mounted.
     hostConfig.RomFsOverlay.reset();
     hostConfig.RomFsLayers = built->File;

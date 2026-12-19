@@ -36,3 +36,34 @@ if(patched EQUAL -1)
     endforeach()
     file(WRITE "${path}" "${source}")
 endif()
+
+# PanVK can expose 65536 for both framebuffer axes. Narrowing to NRI's
+# uint16_t Dim_t first gives zero, so BeginRendering clamps every area to 0x0.
+set(path "${NRI_SOURCE_DIR}/Source/VK/DeviceVK.hpp")
+file(READ "${path}" source)
+set(old [=[        m_Desc.dimensions.attachmentMaxDim = (Dim_t)std::min(limits.maxFramebufferWidth, limits.maxFramebufferHeight);
+        m_Desc.dimensions.attachmentLayerMaxNum = (Dim_t)limits.maxFramebufferLayers;
+        m_Desc.dimensions.texture1DMaxDim = (Dim_t)limits.maxImageDimension1D;
+        m_Desc.dimensions.texture2DMaxDim = (Dim_t)limits.maxImageDimension2D;
+        m_Desc.dimensions.texture3DMaxDim = (Dim_t)limits.maxImageDimension3D;
+        m_Desc.dimensions.textureLayerMaxNum = (Dim_t)limits.maxImageArrayLayers;]=])
+set(new [=[        // Saturate Vulkan limits before narrowing to NRI dimensions.
+        constexpr auto nriDimension = [](uint32_t value) -> Dim_t {
+            return static_cast<Dim_t>(std::min<uint32_t>(value, UINT16_MAX));
+        };
+        static_assert(nriDimension(16384) == 16384 && nriDimension(65536) == 65535);
+        m_Desc.dimensions.attachmentMaxDim = nriDimension(std::min(limits.maxFramebufferWidth, limits.maxFramebufferHeight));
+        m_Desc.dimensions.attachmentLayerMaxNum = nriDimension(limits.maxFramebufferLayers);
+        m_Desc.dimensions.texture1DMaxDim = nriDimension(limits.maxImageDimension1D);
+        m_Desc.dimensions.texture2DMaxDim = nriDimension(limits.maxImageDimension2D);
+        m_Desc.dimensions.texture3DMaxDim = nriDimension(limits.maxImageDimension3D);
+        m_Desc.dimensions.textureLayerMaxNum = nriDimension(limits.maxImageArrayLayers);]=])
+string(FIND "${source}" "${new}" patched)
+if(patched EQUAL -1)
+    string(FIND "${source}" "${old}" location)
+    if(location EQUAL -1)
+        message(FATAL_ERROR "Pinned NRI Vulkan dimension limits changed; review the saturation patch")
+    endif()
+    string(REPLACE "${old}" "${new}" source "${source}")
+    file(WRITE "${path}" "${source}")
+endif()

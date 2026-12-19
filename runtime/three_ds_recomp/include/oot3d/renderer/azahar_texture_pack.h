@@ -35,6 +35,7 @@ struct AzaharTextureHostDefaults {
     // installation relative to it (fast/extension/portable_path_setting.h).
     // Empty: a relative F1 folder is read from the working folder, as before.
     std::filesystem::path SettingsDirectory;
+    std::vector<uint64_t> RomFsTextureHashes;
 
     bool operator==(const AzaharTextureHostDefaults&) const = default;
 };

@@ -1,6 +1,8 @@
 #include "oot3d_native_a32_romfs_layers.h"
 #include "oot3d_native_a32_romfs_overlay.h"
 
+#include "fast/renderer/content_hash.h"
+
 #include <algorithm>
 #include <cstring>
 #include <fstream>
@@ -132,7 +134,7 @@ struct DirectoryNode {
     std::vector<FileNode> Files;
 };
 
-uint32_t Read32(const std::vector<uint8_t>& bytes, uint64_t offset) {
+uint32_t Read32(std::span<const uint8_t> bytes, uint64_t offset) {
     uint32_t value = 0;
     std::memcpy(&value, bytes.data() + offset, sizeof(value));
     return value;
@@ -406,8 +408,47 @@ std::vector<uint8_t> Metadata(const Layout& layout, uint64_t* fileDataOffset) {
     return bytes;
 }
 
+// MM3D stores localized textures either as standalone CTXB files or as
+// members of GAR v2 archives. Azahar's modern key covers only the payload.
+void CollectCtxb(std::span<const uint8_t> bytes, std::vector<uint64_t>& hashes) {
+    constexpr size_t header = 0x48;
+    if (bytes.size() <= header || std::memcmp(bytes.data(), "ctxb", 4) ||
+        Read32(bytes, 4) != bytes.size() || Read32(bytes, 8) != 1 ||
+        Read32(bytes, 0x10) != 0x18 || Read32(bytes, 0x14) != header ||
+        std::memcmp(bytes.data() + 0x18, "tex ", 4) || Read32(bytes, 0x1c) != 0x30 ||
+        Read32(bytes, 0x20) != 1 || Read32(bytes, 0x24) != bytes.size() - header) return;
+    hashes.push_back(Fast::Renderer::ContentHash64(bytes.subspan(header)));
+}
+
+void CollectModTextures(const FileNode& file, std::vector<uint64_t>& hashes) {
+    if (!file.Name.ends_with(u".ctxb") && !file.Name.ends_with(u".gar")) return;
+    // Match Forge's per-file limit and read one archive at a time.
+    if (file.Size < 0x20 || file.Size > 64U * 1024U * 1024U) return;
+    std::vector<uint8_t> data(file.Size);
+    uint32_t read = 0;
+    if (!file.Source->Read(file.SourceOffset, data, &read) || read != data.size()) return;
+    const std::span<const uint8_t> bytes(data);
+    if (std::memcmp(data.data(), "GAR\x02", 4) != 0) {
+        CollectCtxb(bytes, hashes);
+        return;
+    }
+    const size_t count = Read32(bytes, 8) >> 16;
+    const size_t records = Read32(bytes, 0x10);
+    const size_t offsets = Read32(bytes, 0x14);
+    if (Read32(bytes, 4) != bytes.size() || records > bytes.size() || offsets > bytes.size() ||
+        count > (bytes.size() - records) / 12 || count > (bytes.size() - offsets) / 4) return;
+    size_t end = offsets + count * 4;
+    for (size_t i = 0; i < count; ++i) {
+        const size_t offset = Read32(bytes, offsets + i * 4);
+        const size_t size = Read32(bytes, records + i * 12);
+        if (offset < end || offset > bytes.size() || size > bytes.size() - offset) continue;
+        CollectCtxb(bytes.subspan(offset, size), hashes);
+        end = offset + size;
+    }
+}
+
 bool ApplyLayer(DirectoryNode& root, const std::filesystem::path& layer,
-                NativeA32RomFsLayers& overlay, std::string* error) {
+                NativeA32RomFsLayers& overlay, std::string* error, uint64_t modDataStart) {
     std::error_code code;
     if (!std::filesystem::is_directory(layer, code)) {
         SetError(error, "RomFS overlay layer is not a directory: " + layer.string());
@@ -456,6 +497,7 @@ bool ApplyLayer(DirectoryNode& root, const std::filesystem::path& layer,
         auto existing = std::find_if(directory->Files.begin(), directory->Files.end(),
                                      [&](const FileNode& candidate) { return candidate.Name == file.Name; });
         if (existing != directory->Files.end()) {
+            if (existing->SourceOffset >= modDataStart) continue;
             *existing = std::move(file);
             ++overlay.ReplacedFiles;
         } else {
@@ -512,7 +554,7 @@ std::shared_ptr<NativeA32CtrFile> ComposeNativeA32RomFsOverlay(
 
 std::optional<NativeA32RomFsLayers> BuildNativeA32RomFsLayers(
     std::shared_ptr<NativeA32CtrFile> base, std::span<const std::filesystem::path> layers,
-    std::string* error) {
+    std::string* error, uint64_t modDataStart) {
     if (base == nullptr) {
         SetError(error, "RomFS overlay has no base image");
         return std::nullopt;
@@ -523,7 +565,7 @@ std::optional<NativeA32RomFsLayers> BuildNativeA32RomFsLayers(
     }
     NativeA32RomFsLayers overlay;
     for (const auto& layer : layers) {
-        if (!ApplyLayer(*root, layer, overlay, error)) {
+        if (!ApplyLayer(*root, layer, overlay, error, modDataStart)) {
             return std::nullopt;
         }
     }
@@ -534,6 +576,8 @@ std::optional<NativeA32RomFsLayers> BuildNativeA32RomFsLayers(
     std::vector<OverlayFile::Segment> segments;
     segments.reserve(layout.Files.size());
     for (const auto& file : layout.Files) {
+        if (file.Node->SourceOffset >= modDataStart)
+            CollectModTextures(*file.Node, overlay.ModTextureHashes);
         if (file.Node->Size != 0U) {
             segments.push_back({fileDataOffset + file.DataOffset, file.Node->Size, file.Node->Source,
                                 file.Node->SourceOffset});

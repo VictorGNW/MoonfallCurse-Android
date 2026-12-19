@@ -271,21 +271,33 @@ void NativeInterpolationBudget::Observe(
     const auto interval = presentedAt - mPreviousPresentation;
     mPreviousPresentation = presentedAt;
     const auto period = std::chrono::nanoseconds(1000000000LL / targetHz);
-    const bool late = interval > period + period / 4;
+    constexpr auto nativePeriod = std::chrono::nanoseconds(1000000000LL / kOot3dOriginalSimulationRateHz);
+    mWindowTime += interval;
     if (mBypassed) {
-        // Recover slowly to avoid alternating between modes as the load
-        // moves around the 60 Hz deadline.
-        mOnTimeStreak = late ? 0U : mOnTimeStreak + 1U;
-        if (mOnTimeStreak >= 90U) {
-            mBypassed = false;
-            mOnTimeStreak = 0U;
+        // Without replay, new source frames can arrive at only 30 Hz. Keep the
+        // fast recovery path, but also retry after stable native-rate delivery.
+        mOnTimeStreak = interval > period + period / 4 ? 0U : mOnTimeStreak + 1U;
+        mLate += interval > nativePeriod + nativePeriod / 4 ? 1U : 0U;
+        constexpr uint32_t retryWindow = 6U * kOot3dOriginalSimulationRateHz;
+        if (++mSamples >= retryWindow || mOnTimeStreak >= 90U) {
+            const bool stableNative = mLate <= retryWindow / 10U &&
+                mWindowTime <= (nativePeriod + nativePeriod / 20) * retryWindow;
+            mBypassed = mOnTimeStreak < 90U && !stableNative;
+            mWindowTime = {};
+            mLate = mSamples = 0U;
+            if (!mBypassed) mOnTimeStreak = 0U;
         }
         return;
     }
 
-    mLate += late ? 1U : 0U;
+    // A missed 60/90 Hz deadline can still deliver useful intermediate
+    // frames. Suspend replay only when it is repeatedly near 30 Hz or worse.
+    constexpr auto minimumGainPeriod = nativePeriod - nativePeriod / 20;
+    mLate += interval >= minimumGainPeriod ? 1U : 0U;
     if (++mSamples >= 12U) {
-        mBypassed = mLate >= 6U;
+        // Alternating one and two refresh intervals can still exceed 30 FPS.
+        mBypassed = mLate >= 6U && mWindowTime >= minimumGainPeriod * mSamples;
+        mWindowTime = {};
         mLate = mSamples = 0U;
     }
 }

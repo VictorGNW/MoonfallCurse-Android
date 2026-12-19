@@ -185,6 +185,40 @@ void RunNativeFrameRateTests() {
         if (!budget.ShouldInterpolate()) throw std::runtime_error("resume kept stale presentation pressure");
     }
 
+    // Android can settle at the source rate after bypass. Requiring 60 or
+    // 90 presentations per second before retrying would latch that state.
+    for (uint32_t target : {60U, 90U}) {
+        using namespace std::chrono_literals;
+        Oot3dNativeGame::NativeInterpolationBudget budget;
+        auto now = std::chrono::steady_clock::time_point{};
+        budget.Observe(now, target);
+        const auto step = [&](int count, std::chrono::milliseconds interval) {
+            for (int i = 0; i < count; ++i) budget.Observe(now += interval, target);
+        };
+        for (int i = 0; i < 60; ++i) {
+            step(1, 17ms);
+            step(1, 33ms);
+        }
+        if (!budget.ShouldInterpolate()) throw std::runtime_error("mixed 40 Hz cadence was dropped");
+        step(120, 26ms);
+        if (!budget.ShouldInterpolate()) throw std::runtime_error("useful partial interpolation was dropped");
+        step(12, 35ms);
+        if (budget.ShouldInterpolate()) throw std::runtime_error("native-rate overload ignored");
+        step(180, 50ms);
+        if (budget.ShouldInterpolate()) throw std::runtime_error("replay retried under sustained overload");
+        step(180, 40ms);
+        if (budget.ShouldInterpolate()) throw std::runtime_error("25 Hz triggered a native-rate retry");
+        step(10, 46ms);
+        step(169, 33ms);
+        if (budget.ShouldInterpolate()) throw std::runtime_error("native retry window ended early");
+        step(1, 33ms);
+        if (!budget.ShouldInterpolate()) throw std::runtime_error("native cadence latched bypass");
+        step(12, 36ms);
+        if (budget.ShouldInterpolate()) throw std::runtime_error("failed retry did not return to bypass");
+        budget.Observe(now += 33ms, 0U);
+        if (!budget.ShouldInterpolate()) throw std::runtime_error("disabling the budget retained bypass");
+    }
+
     Oot3dNativeGame::NativeVisualSampleCadence x2Cadence(2U);
     ExpectNear(x2Cadence.Resolve(false, 0.4F), 0.0,
                "x2 cadence sampled before its first source frame");

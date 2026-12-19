@@ -4,6 +4,7 @@
 #include "fast/renderer3ds/pica_frame_timing.h"
 #include "fast/renderer3ds/pica_native_state.h"
 #include "fast/renderer3ds/pica_light_binding.h"
+#include "fast/renderer3ds/pica_replay_profile.h"
 #include "fast/renderer3ds/pica_shader_hooks.h"
 #include "fast/renderer3ds/pica_shader_source_identity.h"
 #include "fast/renderer3ds/pica_texture_copy_plan.h"
@@ -484,6 +485,8 @@ class PicaRenderBackend {
         return false;
     }
 
+    virtual void SetPicaReplayScope(PicaReplayStage, bool) {}
+    virtual void RecordPicaReplayProfile(const PicaReplayProfile&) {}
     virtual bool PublishPicaFrameTemporalSample(
         const PicaFrameTemporalSample&) {
         return false;

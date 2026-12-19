@@ -30,6 +30,8 @@ enum class GpuProfileScope : uint8_t {
     GrassCards,
     TextureCapture,
     TextureDerive,
+    NativeReplay,
+    VisualReplay,
     Count,
 };
 

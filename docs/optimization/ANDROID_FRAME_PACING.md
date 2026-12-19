@@ -22,3 +22,11 @@ Em teste isolado no Linux a 60 Hz, com a política Android compilada para o host
 - Medir tempo entre apresentações e latência de input, não apenas FPS médio.
 - Avaliar extensões e Swappy só se integração e testes mostrarem benefício.
 Fonte: https://developer.android.com/games/sdk/frame-pacing/
+
+## Recuperação da interpolação fixa no Android
+
+O controle adaptativo dos modos 2× e 3× observa intervalos entre apresentações. A simulação continua a 30 Hz. Em cada bloco de 12 intervalos, o controle suspende a interpolação se a média e pelo menos seis intervalos atingirem 95% do período nativo (cerca de 31,67 ms). Assim, alternar entre 17 e 33 ms ainda permite interpolar.
+
+O modo `latest_frame` pode apresentar apenas 30 vezes por segundo. Exigir 90 intervalos seguidos próximos da meta de 60 ou 90 Hz impedia a recuperação nessa situação. Além desse caminho rápido, o controle agora tenta retomar a interpolação após 180 intervalos com média de até 35 ms e no máximo 10% acima de 41,67 ms. Esses limiares são uma escolha inicial para validação em hardware.
+
+Confira as transições em `TRIAEVUM_INTERPOLATION_BUDGET`. Para isolar o custo do controle em um teste, use `TRIAEVUM_ANDROID_ADAPTIVE_INTERPOLATION=0` com o modo 2× ou 3× selecionado. Compare a mesma cena e registre intervalos P95/P99 e tempos de GPU. A taxa de apresentação sozinha não mede quantas imagens intermediárias são visualmente distintas.

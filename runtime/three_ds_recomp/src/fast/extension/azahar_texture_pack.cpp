@@ -1046,6 +1046,14 @@ class AzaharTexturePackRuntime::Impl {
                 if (!error.empty()) throw std::runtime_error(error);
                 unsupported += baseUnsupported;
             }
+            // Filter after merging all packs, before any replacement or PBR
+            // material can be queued. Legacy packs use a different hash domain.
+            if (pack.UseNewHash) {
+                for (const auto hash : configuration.HostDefaults.RomFsTextureHashes) {
+                    index.erase(hash);
+                    materials.erase(hash);
+                }
+            }
             if (configuration.DumpTextures) {
                 const auto dumpPack = ReadPackState(dumpDirectory / "pack.json", &error);
                 if (!error.empty()) throw std::runtime_error(error);

@@ -1,5 +1,36 @@
 # Changelog do Moonfall Curse Android
 
+## 0.5.2 · Drivers Vulkan, tradução e estabilidade
+
+19 de dezembro de 2026 · Android ARM64 · Código de versão 502900
+
+### Instalação e compatibilidade
+
+- O Forge reconhece também a edição americana **USA v1.1**, além da europeia. Use uma imagem descriptografada do seu próprio cartucho.
+- A seleção automática usa **Turnip 26.3.0** na série Adreno 600 e testa **PanVK faux123 2.0.0** em Mali-G57, G68 e G78 com páginas de 4 KiB. Nos demais aparelhos, o padrão é o driver do sistema. Escolhas manuais continuam valendo.
+- Em **Driver da GPU**, é possível importar um ZIP compatível ou voltar ao sistema. Use apenas arquivos de confiança. O jogo prepara os pipelines para o driver selecionado e pode voltar ao sistema se a inicialização falhar.
+- Corrigido o tratamento de limites de framebuffer anunciados pelo PanVK que podiam causar tela preta com áudio. O painel completo mostra o driver ativo.
+
+### Texturas e tradução
+
+- Em conflitos com a interface preparada pelo Forge, o arquivo substituído pelo mod RomFS tem prioridade. Pacotes HD com hash moderno também preservam texturas CTXB reconhecidas no mod, inclusive em arquivos GAR v2. Outros formatos e hashes antigos ficam fora desse filtro.
+- Os botões de importação de texturas e mods seguem o estilo das demais ações do instalador.
+
+### Renderização
+
+- O renderizador prioriza shaders do quadro atual, retoma pipelines adiados e agrupa envios de mipmaps. A liberação de imagens ociosas é gradual e a espera entre quadros se adapta à pressão térmica.
+- O Frame Gen ajusta a interpolação à carga, evita cálculos descartados e oferece diagnóstico opcional por tipo de quadro. A taxa de quadros depende da cena e da GPU.
+
+### Atualização
+
+Instale sobre a versão oficial 0.5.1. Faça backup dos saves antes de atualizar. O aplicativo de teste Moonfall FG mantém dados separados. A seleção automática do PanVK é experimental e a compatibilidade varia conforme o aparelho. A versão final assinada ainda não passou por uma partida completa em hardware.
+
+## 0.5.1 · Desempenho móvel
+
+13 de dezembro de 2026 · Android ARM64 · Código de versão 501900
+
+A versão introduziu o painel opcional de desempenho e reduziu trabalho repetido na CPU e na GPU. Consulte as [notas completas da 0.5.1](https://github.com/VictorGNW/MoonfallCurse-Android/releases/tag/v0.5.1).
+
 ## 0.5.0-alpha.2 · Desempenho móvel
 
 - O modo tela cheia usa a resolução detectada do celular. Os presets Authentic e Enhanced for Mobile renderizam a cena com escala inicial de 50% e 80%, respectivamente. Reaplique o preset para atualizar valores salvos.

@@ -21,6 +21,9 @@ int main() {
     driver.driverID = VK_DRIVER_ID_MESA_PANVK;
     device.driverVersion = VK_MAKE_VERSION(26, 2, 1);
     assert(VulkanHudDriver(device, driver) == "PanVK 26.2.1");
+    driver = {};
+    std::strcpy(driver.driverName, "panfrost");
+    assert(VulkanHudDriver(device, driver) == "PanVK 26.2.1");
 
     driver = {};
     device.vendorID = 0x5143;

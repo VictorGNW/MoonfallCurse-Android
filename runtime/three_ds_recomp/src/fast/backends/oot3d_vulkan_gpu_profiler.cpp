@@ -79,6 +79,8 @@ void StoreTiming(Oot3dVulkanGpuTimings& timings,
             break;
         case Extension::GpuProfileScope::TextureCapture:
         case Extension::GpuProfileScope::TextureDerive:
+        case Extension::GpuProfileScope::NativeReplay:
+        case Extension::GpuProfileScope::VisualReplay:
         case Extension::GpuProfileScope::Count:
             break;
     }
@@ -103,7 +105,8 @@ constexpr std::array<const char*, Extension::kGpuProfileScopeCount> kScopeBeginL
                                                                                    "grass_blades",
                                                                                    "grass_shadows",
                                                                                    "grass_lighting",
-                                                                                   "grass_cards", "texture_capture", "texture_derive" };
+                                                                                   "grass_cards", "texture_capture", "texture_derive",
+                "native_replay", "visual_replay" };
 constexpr std::array<const char*, Extension::kGpuProfileScopeCount> kScopeEndLabels{ "after frame",
                                                                                  "after native_pica",
                                                                                  "after toon_raster",
@@ -123,7 +126,8 @@ constexpr std::array<const char*, Extension::kGpuProfileScopeCount> kScopeEndLab
                                                                                  "after grass_blades",
                                                                                  "after grass_shadows",
                                                                                  "after grass_lighting",
-                                                                                 "after grass_cards", "after texture_capture", "after texture_derive" };
+                                                                                 "after grass_cards", "after texture_capture", "after texture_derive",
+                "after native_replay", "after visual_replay" };
 
 bool EnvironmentFlag(const char* name) {
     const char* value = std::getenv(name);
@@ -139,7 +143,8 @@ void Oot3dVulkanGpuProfiler::Initialize(
     // Either developer trace enables the timestamps by itself.
     const bool timeline = EnvironmentFlag("TRIAEVUM_GPU_TIMELINE");
     mGapTrace = EnvironmentFlag("TRIAEVUM_GPU_GAP_TRACE");
-    mDetailed = detailed || timeline || mGapTrace || Extension::GrassStageProfileEnabled();
+    mDetailed = detailed || timeline || mGapTrace || Extension::GrassStageProfileEnabled() ||
+                Renderer3ds::PicaReplayProfilingEnabled();
     if (!(mDetailed || allowFrameTiming) ||
         physicalDevice == VK_NULL_HANDLE || device == VK_NULL_HANDLE) {
         return;
@@ -382,6 +387,30 @@ Oot3dVulkanGpuProfiler::BeginFrame(
                                   VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
             const auto totals = frame.Plan.Measure({ticks.data(), count}, mTimestampMask);
             const auto ms = mNanosecondsPerTick / 1'000'000.0;
+            if (frame.Replay && totals.Calls[0]) {
+                using Scope = Extension::GpuProfileScope;
+                const auto& r = *frame.Replay;
+                const auto duration = [&](Scope scope) {
+                    const auto i = static_cast<size_t>(scope);
+                    return !frame.Plan.Dropped() && totals.Calls[i] ? totals.Ticks[i] * ms : -1.0;
+                };
+                std::fprintf(stderr,
+                    "TRIAEVUM_FRAME_GEN frame=%llu kind=%s source=%llu alpha=%.4f repeated=%d "
+                    "native_replays=%llu native_draws=%llu visual_draws=%llu "
+                    "match_ms=%.4f analysis_ms=%.4f sample_ms=%.4f gpu_ms=%.4f "
+                    "native_ms=%.4f visual_ms=%.4f pica_ms=%.4f transfer_ms=%.4f "
+                    "capture_ms=%.4f derive_ms=%.4f scanout_ms=%.4f overlay_ms=%.4f dropped=%u\n",
+                    static_cast<unsigned long long>(frame.FrameIndex), r.Kind,
+                    static_cast<unsigned long long>(r.Source), r.Alpha, r.Repeated,
+                    static_cast<unsigned long long>(r.NativeReplays),
+                    static_cast<unsigned long long>(r.NativeDraws),
+                    static_cast<unsigned long long>(r.VisualDraws),
+                    r.MatchingNs / 1e6, r.AnalysisNs / 1e6, r.SamplingNs / 1e6, totals.Ticks[0] * ms,
+                    duration(Scope::NativeReplay), duration(Scope::VisualReplay),
+                    duration(Scope::NativePica), duration(Scope::DisplayTransfer),
+                    duration(Scope::TextureCapture), duration(Scope::TextureDerive),
+                    duration(Scope::Scanout), duration(Scope::Overlay), frame.Plan.Dropped());
+            }
             const bool report = reportPassTimings && frame.ReportPassTimings;
             Oot3dVulkanGpuTimings timings{};
             for (size_t i = 0; i < totals.Calls.size(); ++i) {
@@ -411,6 +440,7 @@ Oot3dVulkanGpuProfiler::BeginFrame(
         if (mTimelinePool != VK_NULL_HANDLE) ReadTimeline(slot);
     }
 
+    frame.Replay.reset();
     frame.Plan.Reset();
     frame.TimelineLabels.clear();
     frame.Pending = false;
