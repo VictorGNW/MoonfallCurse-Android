@@ -6,9 +6,9 @@ Comece por [Progresso, testes e limitações](PROGRESSO.md) para entender o que 
 
 ## Versão 0.5.2
 
-- [Instalar e configurar os gráficos](../README.md#instalação) · [Notas da versão](../CHANGELOG.md) · [Identificar o APK](DEVELOPMENT_STATUS.md)
+- [Instalar e configurar os gráficos](../README.pt-BR.md#instalação) · [Notas da versão](../CHANGELOG.md) · [Identificar o APK](DEVELOPMENT_STATUS.md)
 - [Selecionar o driver](GPU_COMPATIBILITY.md) · [Combinar tradução e HD](TRIAEVUM_ENHANCEMENTS.md#custom-romfs-folder-unsupported-decision-6) · [Investigar o Frame Gen](optimization/FRAME_GEN_PROFILE.md)
-- [Relatar um bug](../README.md#como-relatar-um-bug) · [Testes pendentes](ROADMAP.md)
+- [Relatar um bug](../README.pt-BR.md#como-relatar-um-bug) · [Testes pendentes](ROADMAP.md)
 
 ## Guias por tarefa
 

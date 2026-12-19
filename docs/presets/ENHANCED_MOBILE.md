@@ -1,6 +1,6 @@
 # Authentic e Enhanced for Mobile
 
-Para a versão 0.5.2, consulte a [configuração gráfica recomendada](../../README.md#configuração-gráfica-recomendada). A resolução interna de 50% e o Frame Gen desligado são sugestões de ajuste manual para aparelhos com GPU limitada.
+Para a versão 0.5.2, consulte a [configuração gráfica recomendada](../../README.pt-BR.md#configuração-gráfica-recomendada). A resolução interna de 50% e o Frame Gen desligado são sugestões de ajuste manual para aparelhos com GPU limitada.
 
 Configurações documentadas para a [integração 43bf8fe](../../ports/android/MM3D.md#enhanced-for-mobile). Confira a revisão do APK e os valores salvos. Reaplicar um preset substitui as personalizações correspondentes.
 

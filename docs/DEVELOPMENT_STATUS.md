@@ -10,7 +10,7 @@ A [versão 0.5.2](https://github.com/VictorGNW/MoonfallCurse-Android/releases/ta
 | Teste do Actions | `org.triaevum.moonfallcurse.test` | Instalação separada com certificado de depuração que pode variar. |
 | Moonfall FG | `org.triaevum.moonfallcurse.test.fg` | Teste local do Edge 60. O modo 2× forçado e o diagnóstico dessa sessão eram ajustes de teste. |
 
-O APK oficial requer Android 10 ou superior e ARM64. O caminho moderno solicita Vulkan 1.2. Confira os [drivers disponíveis](GPU_COMPATIBILITY.md) e as [configurações recomendadas](../README.md#configuração-gráfica-recomendada).
+O APK oficial requer Android 10 ou superior e ARM64. O caminho moderno solicita Vulkan 1.2. Confira os [drivers disponíveis](GPU_COMPATIBILITY.md) e as [configurações recomendadas](../README.pt-BR.md#configuração-gráfica-recomendada).
 
 ### Evidências da versão
 
