@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import zipfile
+from urllib.parse import urlsplit
 
 from tools.triaevum_release import android_forge_package as forge
 from tools.triaevum_release.common import sha256_file
@@ -24,26 +25,86 @@ REGISTRY = ("registry.cpp", "oot3d_a32_generated.h", "oot3d_a32_true_aot_generat
             "oot3d_a32_true_aot_generated.cpp")
 
 
-def unpack(work, name):
+def download(url, path):
+    subprocess.run(["curl", "--proto", "=https", "--fail", "--location", "--retry", "3",
+                    "--silent", "--show-error", "--max-time", "300", "-o", str(path), url], check=True)
+
+
+def extract(archive, out, expected):
+    if sha256_file(archive) != expected:
+        raise ValueError("Unexpected SHA-256 for " + out.name)
+    with zipfile.ZipFile(archive) as source:
+        print(out.name, "verified", expected, "files", len(source.infolist()), flush=True)
+        source.extractall(out)
+    return out
+
+
+def release_registry(work, digest):
+    # The old beta tag was removed. Accept a re-upload under any tag only
+    # when both the release metadata and the downloaded bytes match.
+    for repo in ("VictorGNW/MoonfallCurse-Android", "coccofresco/TriAevum"):
+        metadata = work / "releases.json"
+        download(f"https://api.github.com/repos/{repo}/releases?per_page=100", metadata)
+        for release in json.loads(metadata.read_text()):
+            for asset in release.get("assets", []):
+                if asset.get("digest") != "sha256:" + digest:
+                    continue
+                url = asset["browser_download_url"]
+                if not url.startswith(f"https://github.com/{repo}/releases/download/"):
+                    raise ValueError("Unexpected release URL")
+                return url
+    raise ValueError(f"Missing rule-D8 A32 registry. Restore {Path(urlsplit(ARCHIVES['registry'][0]).path).name} "
+                     f"(SHA-256 {digest}) as a public project release asset, or configure the publisher bundle.")
+
+
+def embedded_registry(work, reference):
+    # Some source distributions nest the generated code inside their source
+    # package. The complete desktop ZIP is SHA-pinned before any reads here.
+    for archive in sorted(reference.rglob("*.zip")):
+        if "source" not in archive.relative_to(reference).parts:
+            continue
+        with zipfile.ZipFile(archive) as source:
+            members = set(source.namelist())
+            roots = {Path(m).parent for m in members if Path(m).name == "registry.cpp"}
+            print(archive.name, "source members", len(members), "registry candidates", len(roots), flush=True)
+            for root in roots:
+                if not all((root / n).as_posix() in members for n in REGISTRY):
+                    continue
+                if not any(Path(m).parent == root and Path(m).match("shard_*.cpp") for m in members):
+                    continue
+                out = work / "registry"
+                source.extractall(out, members=[m for m in members if Path(m).parent == root])
+                return out
+    return None
+
+
+def unpack(work, name, reference=None):
     url, sha = ARCHIVES[name]
     archive = work / (name + ".zip")
-    subprocess.run(["curl", "--proto", "=https", "--fail", "--location", "--retry", "3",
-                    "--silent", "--show-error", "--max-time", "300", "-o", str(archive), url], check=True)
-    if sha256_file(archive) != sha:
-        raise ValueError("Unexpected SHA-256 for " + name)
     out = work / name
-    with zipfile.ZipFile(archive) as source:
-        print(name, "verified", sha, "files", len(source.infolist()), flush=True)
-        source.extractall(out)
+    if reference is not None:
+        member = Path(urlsplit(url).path).name
+        for candidate in reference.rglob(member):
+            if sha256_file(candidate) == sha:
+                return extract(candidate, out, sha)
+    try:
+        download(url, archive)
+    except subprocess.CalledProcessError as exc:
+        if name != "registry" or exc.returncode != 22:
+            raise
+        download(release_registry(work, sha), archive)
+    extract(archive, out, sha)
     archive.unlink()
     return out
 
 
 def prepare(work):
     work.mkdir(parents=True, exist_ok=False)
-    registry = unpack(work, "registry")
-    translated = unpack(work, "translated")
     desktop = unpack(work, "desktop")
+    # The pinned desktop catalogue already binds a translated archive.
+    # Avoid a second network dependency when it has the same digest.
+    registry = embedded_registry(work, desktop) or unpack(work, "registry", desktop)
+    translated = unpack(work, "translated", desktop)
     for folder, marker in ((registry, "registry.cpp"), (translated, "TITLE_SOURCE_MANIFEST.json"),
                            (desktop, "precompiled-titles.json")):
         print(folder.name, marker, [str(p.relative_to(folder)) for p in folder.rglob(marker)][:8], flush=True)

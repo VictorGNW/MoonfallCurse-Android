@@ -19,7 +19,9 @@ O workflow usa `github.sha` por padrão. A execução automática acompanha alte
 
 ## Insumos do publisher
 
-Sem URL privada, a revisão atual baixa os arquivos A32 e de fontes traduzidas da [release de teste Android](https://github.com/VictorGNW/MoonfallCurse-Android/releases/tag/v0.5.0-beta.1-xclipse-sgsr-test) e usa a [referência desktop](https://github.com/coccofresco/TriAevum/releases/tag/moonfall-curse-v0.5.0-alpha.1). O [verificador](../tools/android/mm3d_test_inputs.py) confere o SHA-256 de cada ZIP, a identidade da tradução no catálogo, o inventário das fontes e a estrutura do registro. Qualquer divergência interrompe a preparação. A versão do aplicativo continua definida na árvore de código.
+O endereço da antiga beta Android passou a retornar HTTP 404. O [verificador](../tools/android/mm3d_test_inputs.py) usa a [referência desktop](https://github.com/coccofresco/TriAevum/releases/tag/moonfall-curse-v0.5.0-alpha.1) fixada por SHA-256. Procura nela as fontes traduzidas e o registro gerado completo. Se o ZIP A32 antigo estiver indisponível, procura uma cópia com o mesmo SHA-256 nas releases do projeto e do TriAevum. A preparação confere o catálogo e o inventário, e o CMake verifica os pontos de entrada exigidos pelo runtime. Um registro vazio impede a geração do APK.
+
+Para restaurar o build público, o ZIP original `Moonfall-Curse-Android-a32-source.zip` pode ser anexado a uma release do projeto. O digest esperado é `73191c3e5364d51ed3e56b07af8e3122859e1aa7c5602239c7a43f7d1f56a3a8`. Não inclua ROM, chaves ou arquivos pessoais.
 
 O ZIP privado tem preferência quando configurado e continua necessário para revisões anteriores sem o verificador. O [guia local](../ports/android/MM3D.md) explica a relação entre o código traduzido, o registro A32 e a referência desktop. Mantenha ROMs, chaves, saves e insumos privados fora dos artefatos.
 
