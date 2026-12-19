@@ -10,7 +10,7 @@ from precompiled_title_layout import artifact
 from precompiled_titles import FORMAT, MODEL, CATALOG
 from release_platform import ANDROID, WINDOWS
 from android_forge_package import (ASSET_ROOT, INVENTORY, SIGNATURE, create_package, require_arm64_library,
-                                   sign_android_package, verify_android_package)
+                                   sign_android_package, verify_android_package, verify_packaged_apk)
 import release_signature
 
 
@@ -330,6 +330,38 @@ class AndroidForgePackageSignatureTests(unittest.TestCase):
         package = fixture.output / ASSET_ROOT
         sign_android_package(package, root / "keys/test.pem", keys)
         return package, keys
+
+    def test_final_apk_binds_libraries_catalog_assets_and_signature(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package, keys = self._signed(root)
+            apk = root / "final.apk"
+            files = {"assets/" + p.relative_to(package.parent).as_posix(): p.read_bytes()
+                     for p in package.parent.rglob("*") if p.is_file()}
+            stage = root / "work/stage"
+            files.update({"lib/" + p.relative_to(stage).as_posix(): p.read_bytes()
+                          for p in stage.rglob("*.so")})
+
+            def check(signed=True, **changes):
+                with zipfile.ZipFile(apk, "w") as archive:
+                    for path, data in {**files, **changes}.items():
+                        archive.writestr(path, data)
+                return verify_packaged_apk(apk, title="oot3d", source_commit="8" * 40,
+                                           signed=signed, keys_path=keys)
+
+            self.assertGreater(check()[1], 1)
+            self.assertEqual(check(signed=False), check())
+            with self.assertRaisesRegex(ValueError, "SHA-256.*libTriAevum"):
+                check(**{ANDROID.runtime: files[ANDROID.runtime][:-1] + b"!"})
+            with self.assertRaisesRegex(ValueError, "Size differs"):
+                check(**{"assets/forge-package/forge/shader-corpus/portable.o3ps": b"partial"})
+            name = f"assets/{ASSET_ROOT}/{CATALOG}"
+            catalog = json.loads(files[name])
+            catalog["titles"][0]["shader_preparation"]["compiler"]["sha256"] = "0" * 64
+            with self.assertRaisesRegex(ValueError, "catalog differs"):
+                check(signed=False, **{name: json.dumps(catalog)})
+            with self.assertRaises(ValueError):
+                check(**{f"assets/{ASSET_ROOT}/{SIGNATURE}": b"{}"})
 
     def test_signed_package_verifies(self):
         with tempfile.TemporaryDirectory() as directory:

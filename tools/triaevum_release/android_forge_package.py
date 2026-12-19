@@ -10,6 +10,7 @@ The output folder holds `forge-package/`; pass the folder to Gradle as
 
 import argparse
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -378,6 +379,70 @@ def verify_android_package(package_dir: Path, keys_path: Path = release_signatur
         if not path.is_file() or path.stat().st_size != record["bytes"] or sha256_file(path) != record["sha256"]:
             errors.append(f"{relative} does not match the signed inventory")
     return errors
+
+
+def verify_packaged_apk(apk: Path, *, title: str, source_commit: str, signed: bool,
+                        staged: Path | None = None, keys_path: Path = release_signature.KEYS) -> tuple[int, int]:
+    """Check the final ZIP after Gradle. Read each large payload only once."""
+    root = f"assets/{ASSET_ROOT}/"
+    with zipfile.ZipFile(apk) as archive:
+        if len(archive.namelist()) != len(set(archive.namelist())):
+            raise ValueError("Duplicate APK entries")
+        inventory_bytes = archive.read(root + INVENTORY)
+        catalog_bytes = archive.read(root + CATALOG)
+        if staged is not None:
+            for name, data in ((INVENTORY, inventory_bytes), (CATALOG, catalog_bytes)):
+                if (staged / name).read_bytes() != data:
+                    raise ValueError(f"Packaged {name} differs from staging")
+        if signed:
+            errors = release_signature.signature_errors(inventory_bytes, archive.read(root + SIGNATURE),
+                                                        release_signature.load_keys(keys_path))
+            if errors:
+                raise ValueError("; ".join(errors))
+
+        inventory, catalog = json.loads(inventory_bytes), json.loads(catalog_bytes)
+        if (inventory["format"] != INVENTORY_FORMAT or inventory["title"] != title
+                or inventory["source_commit"] != source_commit or inventory["target"] != ANDROID.target
+                or catalog["target"] != ANDROID.target or not catalog["titles"]):
+            raise ValueError("Forge package title, target or source revision mismatch")
+
+        verified = {}
+        for group, prefix in (("libraries", ""), ("files", root), ("notices", f"assets/{NOTICES}/")):
+            for record in inventory[group]:
+                relative = normalize_relative_path(record["path"])
+                name = prefix + relative
+                if name in verified or (group == "libraries" and not name.startswith(LIBRARIES)):
+                    raise ValueError(f"Unexpected or duplicate Forge entry: {name}")
+                if archive.getinfo(name).file_size != record["bytes"]:
+                    raise ValueError(f"Size differs from Forge inventory: {name}")
+                digest = hashlib.sha256()
+                with archive.open(name) as stream:
+                    for block in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(block)
+                if digest.hexdigest() != record["sha256"]:
+                    raise ValueError(f"SHA-256 differs from Forge inventory: {name}")
+                verified[name] = (record["bytes"], record["sha256"])
+
+        for name in (ANDROID.runtime, ANDROID.forge, LIBRARIES + ANDROID.title_module):
+            if name not in verified:
+                raise ValueError(f"Missing Forge library record: {name}")
+        if catalog["runtime"]["path"] != ANDROID.runtime:
+            raise ValueError("Unexpected runtime in Forge catalog")
+        entries = [catalog["runtime"]]
+        for item in catalog["titles"]:
+            if (item["target"] != ANDROID.target or item["plugin"]["path"] != LIBRARIES + ANDROID.title_module
+                    or item["platform_build"]["source_commit"] != source_commit):
+                raise ValueError("Unexpected module or revision in Forge catalog")
+            # Corresponding source archives are distributed alongside the APK.
+            entries.append({k: v for k, v in item.items() if k != "sources"})
+        references = 0
+        for record in _records(entries):
+            path = normalize_relative_path(record["path"])
+            name = path if path.startswith(LIBRARIES) else root + path
+            if verified.get(name) != (record["bytes"], record["sha256"]):
+                raise ValueError(f"Forge catalog differs from packaged file: {name}")
+            references += 1
+        return len(verified), references
 
 
 def main():

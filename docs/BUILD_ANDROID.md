@@ -14,4 +14,6 @@ O aplicativo de distribuição usa `mc`, `org.triaevum.moonfallcurse` e `arm64-v
 
 Ao substituir `libTriAevum.so`, atualize os hashes em `recipes/precompiled-titles.json` e `forge-package.json` antes de assinar. Confira a assinatura do Forge e a integridade dos arquivos no APK final.
 
+Após a 0.5.2, `tools/android/android_release.py --run` também verifica o APK montado pelo Gradle nas variantes de teste, candidata e assinada. O processo compara catálogo e inventário com os arquivos preparados, confere a revisão, o tamanho e o SHA-256 de cada entrada e valida as referências do catálogo. A distribuição assinada também exige a assinatura do Forge e o certificado do APK. A validação termina com erro antes de publicar o artefato se os arquivos divergirem.
+
 Prefira testes específicos e compilação incremental. Registre o que foi executado e quais verificações dependem de hardware. Não execute gameplay autônomo sem solicitação.

@@ -27,6 +27,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/triaevum_release"))
@@ -237,13 +238,22 @@ def main(argv=None) -> int:
             if completed.returncode:
                 print(f"step {step!r} failed with exit code {completed.returncode}", file=sys.stderr)
                 return completed.returncode
-    if args.run and signed:
+    if args.run:
+        from android_forge_package import ASSET_ROOT, verify_packaged_apk
         flavor = android_facts(args.title)["flavor"]
-        apk = ROOT / f"ports/android/app/build/outputs/apk/{flavor}/release/app-{flavor}-release.apk"
+        variant = "debug" if args.isolated_test else "release"
+        suffix = "-unsigned" if args.unsigned_candidate and not args.isolated_test else ""
+        folder = ROOT / "ports/android/app/build/outputs/apk" / flavor / variant
+        apk = folder / f"app-{flavor}-{variant}{suffix}.apk"
         try:
-            verify_apk(args.apksigner, apk, expected_signer)
-        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
-            print(f"APK signature verification failed: {exc}", file=sys.stderr)
+            if signed:
+                verify_apk(args.apksigner, apk, expected_signer)
+            records, references = verify_packaged_apk(
+                apk, title=args.title, source_commit=args.source_commit, signed=signed,
+                staged=args.work / f"forge-package-{args.title}" / ASSET_ROOT)
+            print(f"Verified final APK against {records} Forge inventory entries and {references} catalog references")
+        except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile, subprocess.CalledProcessError) as exc:
+            print(f"Final APK verification failed: {exc}", file=sys.stderr)
             return 1
     print("# then: aapt2 dump badging, apksigner verify --print-certs, android_release_policy.py audit "
           f"<apk> --title {args.title} (docs/TRIAEVUM_ANDROID_RELEASE.md)")
