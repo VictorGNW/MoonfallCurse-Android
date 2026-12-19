@@ -20,7 +20,7 @@ Port experimental de **The Legend of Zelda: Majora’s Mask 3D** para Android, b
 |---|---|
 | Adreno série 600 | Turnip 26.3.0 |
 | Mali-G57, G68 e G78 com páginas de 4 KiB | PanVK faux123 2.0.0 experimental |
-| Outras GPUs, incluindo Xclipse e Mali-G615 | Driver do sistema |
+| Outras GPUs, incluindo Xclipse e Mali-GXXX | Driver do sistema |
 
 O menu **Driver da GPU** permite voltar ao sistema e importar pacotes compatíveis em Mali e Adreno. Importe apenas ZIPs de confiança. A escolha manual tem prioridade. A troca de driver pode exigir uma nova preparação dos pipelines. Consulte o [guia de compatibilidade](ports/android/MM3D.md#custom-vulkan-drivers-on-android-arm64).
 
