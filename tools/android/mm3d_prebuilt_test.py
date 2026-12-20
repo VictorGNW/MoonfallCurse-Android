@@ -19,7 +19,7 @@ RUNTIME = "5a886203a802906e49e888486e95d23461e6e7d1"
 TITLE = "1b2647d9d3259576aadc010c21144298fd54ca93"
 PROXY = "libtriaevum_vulkan.so"
 LIB = "lib/arm64-v8a/"
-ASSETS = ("assets/forge-package/", "assets/notices/", "assets/drivers/")
+ASSETS = ("assets/forge-package/", "assets/notices/")
 
 
 def verify_payload(apk):
@@ -46,6 +46,8 @@ def stage(base, work, proxy):
                 if name == LIB + PROXY:
                     continue
                 target = libs / Path(name).name
+            elif name.startswith("assets/drivers/") and not name.endswith("/"):
+                target = work / "native/driver-assets" / name.removeprefix("assets/")
             elif name.startswith(ASSETS) and not name.endswith("/"):
                 target = work / "assets" / name.removeprefix("assets/")
             else:
@@ -65,7 +67,9 @@ def stage(base, work, proxy):
 def verify_final(apk, work):
     verify_payload(apk)
     with zipfile.ZipFile(apk) as z:
-        for root, prefix in ((work / "native", "lib/"), (work / "assets", "assets/")):
+        for root, prefix in ((work / "native/arm64-v8a", LIB),
+                             (work / "native/driver-assets", "assets/"),
+                             (work / "assets", "assets/")):
             for path in root.rglob("*"):
                 if path.is_file():
                     name = prefix + path.relative_to(root).as_posix()
