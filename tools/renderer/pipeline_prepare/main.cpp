@@ -300,7 +300,7 @@ int TriAevumPipelinePrepareMain(int argc, char** argv) {
         VkPhysicalDeviceProperties properties{};
         vkGetPhysicalDeviceProperties(physical, &properties);
         const auto identity = Renderer3ds::MakePipelineCacheHeader(properties);
-        const auto depthFormat = Fast::Extension::FindPicaDepthFormat(physical);
+        const auto depthFormat = Fast::Extension::FindPicaDepthFormat(physical, device.DriverId);
         Renderer3ds::NriPicaPipelineBridge bridge;
         Renderer3ds::NriPicaExecutionConfig execution;
         execution.OwnedDraws = false;

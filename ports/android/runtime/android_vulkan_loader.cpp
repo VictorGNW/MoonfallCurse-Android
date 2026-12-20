@@ -7,6 +7,7 @@
 #define VK_NO_PROTOTYPES
 #define VK_USE_PLATFORM_ANDROID_KHR
 #include <vulkan/vulkan.h>
+#include "fast/renderer3ds/pica_vulkan_targets.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -36,30 +37,37 @@ Function VulkanEntry(const char* name) {
 // JNI family codes: Mali < 0, unknown = 0, Adreno = positive series.
 constexpr int kMali = -1;
 constexpr int kMaliBundled = -2;
+constexpr int kMaliBundledManual = -3;
 constexpr uint32_t kArmVendorId = 0x13B5;
 constexpr uint32_t kQualcommVendorId = 0x5143;
 
-constexpr bool BundledPanvkGpu(std::string_view name, long pageSize) {
+constexpr int MaliFamily(std::string_view name, long pageSize) {
     // faux123 v2.0.0 has 4 KiB PT_LOAD alignment. Never match G78AE or longer model numbers.
-    if (pageSize != 4096) return false;
+    if (pageSize != 4096) return kMali;
     if (name.substr(0, 4) == "ARM ") name.remove_prefix(4);
-    if (name.substr(0, 5) != "Mali-" && name.substr(0, 5) != "Mali ") return false;
+    if (name.substr(0, 5) != "Mali-" && name.substr(0, 5) != "Mali ") return kMali;
     name.remove_prefix(5);
-    const auto model = name.substr(0, 3);
-    if (model != "G57" && model != "G68" && model != "G78") return false;
-    name.remove_prefix(3);
-    return name.empty() || name.front() == ' ' || name.front() == '(';
+    const auto model = name.substr(0, name.find_first_of(" ("));
+    if (model == "G57" || model == "G68" || model == "G78") return kMaliBundled;
+    // Additional models in faux123's v2.0.0 device tests. An explicit choice
+    // is still needed: the kernel and window buffers vary between devices.
+    if (model == "G77" || model == "G610" || model == "G615" || model == "G710") return kMaliBundledManual;
+    return kMali;
 }
 
-static_assert(BundledPanvkGpu("Mali-G57 MC2", 4096) && BundledPanvkGpu("Mali-G68", 4096) &&
-              BundledPanvkGpu("ARM Mali-G78 MP14", 4096));
-static_assert(!BundledPanvkGpu("Mali-G52", 4096) && !BundledPanvkGpu("Mali-G78AE", 4096) &&
-              !BundledPanvkGpu("Mali-G615", 4096) && !BundledPanvkGpu("Mali-G57", 16384));
+static_assert(MaliFamily("Mali-G57 MC2", 4096) == kMaliBundled && MaliFamily("Mali-G68", 4096) == kMaliBundled &&
+              MaliFamily("ARM Mali-G78 MP14", 4096) == kMaliBundled);
+static_assert(MaliFamily("Mali-G77", 4096) == kMaliBundledManual && MaliFamily("Mali G610", 4096) == kMaliBundledManual &&
+              MaliFamily("Mali-G615 MC2", 4096) == kMaliBundledManual &&
+              MaliFamily("ARM Mali-G710(MC10)", 4096) == kMaliBundledManual);
+static_assert(MaliFamily("Mali-G52", 4096) == kMali && MaliFamily("Mali-G78AE", 4096) == kMali &&
+              MaliFamily("Mali-G6150", 4096) == kMali && MaliFamily("Mali-G615", 16384) == kMali &&
+              MaliFamily("Mali-G57", 16384) == kMali && MaliFamily("Mali-G710", -1) == kMali);
 
 int GpuFamily(const VkPhysicalDeviceProperties& gpu) {
     std::string_view name(gpu.deviceName);
     if (gpu.vendorID == kArmVendorId && name.find("Mali") != std::string_view::npos)
-        return BundledPanvkGpu(name, sysconf(_SC_PAGESIZE)) ? kMaliBundled : kMali;
+        return MaliFamily(name, sysconf(_SC_PAGESIZE));
     if (gpu.vendorID != kQualcommVendorId) return 0;
     if (name.substr(0, 6) != "Adreno") return 1;
     name.remove_prefix(6);
@@ -114,7 +122,7 @@ int SystemGpuFamily() {
 
 bool AllowsDriver(int family, bool bundled, bool panvk) {
     if (panvk)
-        return family == kMaliBundled || (!bundled && family == kMali);
+        return family == kMaliBundled || family == kMaliBundledManual || (!bundled && family == kMali);
     return family > 0 && (!bundled || family == 6);
 }
 
@@ -158,6 +166,20 @@ bool SupportsDriver(PFN_vkGetInstanceProcAddr getProc, VkDriverId expected) {
                 if (driver.driverID != expected ||
                     device.properties.apiVersion < VK_API_VERSION_1_2)
                     continue;
+
+                if (expected == VK_DRIVER_ID_MESA_PANVK) {
+                    const Fast::Renderer3ds::PicaVulkanTargets targets{
+                        devices[i],
+                        reinterpret_cast<PFN_vkGetPhysicalDeviceFormatProperties>(
+                            getProc(instance, "vkGetPhysicalDeviceFormatProperties")),
+                        reinterpret_cast<PFN_vkGetPhysicalDeviceImageFormatProperties>(
+                            getProc(instance, "vkGetPhysicalDeviceImageFormatProperties"))};
+                    if (const char* missing = targets.MissingPanvkTarget()) {
+                        __android_log_print(ANDROID_LOG_WARN, "TriAevum", "PanVK gpu=%s missing %s",
+                                            device.properties.deviceName, missing);
+                        continue;
+                    }
+                }
 
                 uint32_t extensionCount = 0;
                 if (enumerateExtensions(devices[i], nullptr, &extensionCount, nullptr) != VK_SUCCESS ||
@@ -233,7 +255,7 @@ Java_org_triaevum_android_TurnipDriver_selectNative(
     // AdrenoTools can transparently return the system HAL. Require the requested
     // Mesa driver on the actual Vulkan instance before publishing the proxy.
     if (!SupportsDriver(getProc, expected)) {
-        __android_log_print(ANDROID_LOG_WARN, "TriAevum", "Rejected %s: driver identity, Vulkan 1.2 or WSI", library);
+        __android_log_print(ANDROID_LOG_WARN, "TriAevum", "Rejected %s: driver identity, Vulkan 1.2, targets or WSI", library);
         dlclose(handle);
         return JNI_FALSE;
     }

@@ -558,8 +558,11 @@ class InstallerActivity : Activity() {
                 add(TurnipDriver.Mode.BUNDLED to R.string.forge_turnip_use_bundled)
             if (gpu.allows(TurnipDriver.Mode.IMPORTED) && TurnipDriver.imported(this@InstallerActivity))
                 add(TurnipDriver.Mode.IMPORTED to R.string.forge_turnip_use_imported)
-            if (gpu.allows(TurnipDriver.Mode.PANVK_BUNDLED))
-                add(TurnipDriver.Mode.PANVK_BUNDLED to R.string.forge_panvk_use_bundled)
+            if (gpu.allows(TurnipDriver.Mode.PANVK_BUNDLED)) {
+                val label = if (gpu == TurnipDriver.Gpu.MALI_BUNDLED_MANUAL)
+                    R.string.forge_panvk_try_bundled else R.string.forge_panvk_use_bundled
+                add(TurnipDriver.Mode.PANVK_BUNDLED to label)
+            }
             if (mali && TurnipDriver.panvkImported(this@InstallerActivity))
                 add(TurnipDriver.Mode.PANVK to R.string.forge_panvk_use_imported)
         }

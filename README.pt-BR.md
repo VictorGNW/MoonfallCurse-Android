@@ -54,6 +54,8 @@ O APK oficial inclui **Turnip e PanVK**. No Edge 60 com Mali-G615, o modo autom�
 | Mali-G57, G68 e G78 com páginas de 4 KiB | PanVK faux123 2.0.0 experimental |
 | Outras GPUs, incluindo Xclipse e Mali-G615 | Driver do sistema |
 
+Em builds desta revisão, a opção **Testar PanVK faux123 2.0.0 integrado (experimental)** também aparece em Mali-G77, G610, G615 e G710 com páginas de 4 KiB. Veja o [guia de teste do PanVK](docs/renderer/PANVK.md).
+
 O menu **Driver da GPU** permite voltar ao sistema e importar pacotes compatíveis em Mali e Adreno. Importe apenas ZIPs de confiança. A escolha manual tem prioridade. A troca de driver pode exigir uma nova preparação dos pipelines. Consulte o [guia de compatibilidade](ports/android/MM3D.md#custom-vulkan-drivers-on-android-arm64).
 
 ## Traduções e pacotes HD

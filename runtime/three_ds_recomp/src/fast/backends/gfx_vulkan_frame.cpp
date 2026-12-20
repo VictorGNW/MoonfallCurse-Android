@@ -755,6 +755,7 @@ void GfxRenderingAPIVulkan::StartFrame() {
     }
     mNativePicaShadowReadsVisible = false;
     if (mFrameCounter && mFrameCounter % 240 == 0) {
+        ReportPanvkDescriptors();
         const auto& cost = mGpuTextureCopySamplerCost;
         std::fprintf(stderr, "TRIAEVUM_COPY_REUSE frame=%llu captures=%llu derived=%llu shared_derived=%llu "
             "mapping_hits=%llu transfer_captures=%llu compute_captures=%llu batched_boundaries=%llu derived_images=%llu\n",
@@ -1009,7 +1010,7 @@ void GfxRenderingAPIVulkan::StartFrame() {
     frame.BalancedSurfaceUniforms.Reset();
     frame.RecentVertex.Reset();
     frame.RecentFragment.Reset();
-    CheckVk(vkResetDescriptorPool(mDevice, frame.DescriptorPool, 0), "vkResetDescriptorPool");
+    CheckVk(frame.Descriptors.Reset(mDevice), "vkResetDescriptorPool");
     frame.TextureDescriptorSets.clear();
     CheckVk(vkResetFences(mDevice, 1, &mInFlightFences[mCurrentFrame]), "vkResetFences");
     CheckVk(vkResetCommandBuffer(mCommandBuffers[mCurrentFrame], 0), "vkResetCommandBuffer");

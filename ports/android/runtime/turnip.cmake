@@ -25,7 +25,8 @@ function(triaevum_enable_turnip runtime_target)
 
     add_library(triaevum_vulkan SHARED "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/android_vulkan_loader.cpp" "${dispatch}")
     target_compile_features(triaevum_vulkan PRIVATE cxx_std_17)
-    target_include_directories(triaevum_vulkan PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_include_directories(triaevum_vulkan PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../../runtime/three_ds_recomp/include")
     target_link_libraries(triaevum_vulkan PRIVATE adrenotools dl log)
     add_dependencies(triaevum_vulkan main_hook)
     set_target_properties(triaevum_vulkan main_hook hook_impl PROPERTIES

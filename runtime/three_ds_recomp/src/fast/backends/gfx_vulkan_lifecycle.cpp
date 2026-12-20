@@ -300,7 +300,8 @@ void GfxRenderingAPIVulkan::Init() {
         std::string_view(nriPicaPipelines) != "0";
     if (!nriPicaPipelinesEnabled ||
         !mNriPicaPipelineBridge.Initialize(mNriInterop, mAllNativePipelinesUseLibraries,
-                                           mGraphicsPipelineLibrariesEnabled, mPreferFastPicaPipelineCompilation)) {
+                                           mGraphicsPipelineLibrariesEnabled, mPreferFastPicaPipelineCompilation,
+                                           mPanvkDescriptors)) {
         SPDLOG_INFO("OOT3D Vulkan NRI PICA pipeline bridge unavailable: {}",
                     nriPicaPipelinesEnabled
                         ? mNriPicaPipelineBridge.UnavailableReason()
@@ -920,11 +921,9 @@ void GfxRenderingAPIVulkan::Shutdown() {
         std::fprintf(stderr, "TRIAEVUM_VULKAN_VERTEX_ARENA summary initial=%llu peak_frame_bytes=%llu grown=%u\n",
                      static_cast<unsigned long long>(InitialFrameVertexArenaBytes()),
                      static_cast<unsigned long long>(mPeakFrameVertexBytes), mFrameVertexArenaGrowths);
+        ReportPanvkDescriptors();
         for (auto& frame : mFrameResources) {
-            if (frame.DescriptorPool != VK_NULL_HANDLE) {
-                vkDestroyDescriptorPool(mDevice, frame.DescriptorPool, nullptr);
-                frame.DescriptorPool = VK_NULL_HANDLE;
-            }
+            frame.Descriptors.Destroy(mDevice);
             DestroyBuffer(frame.VertexBuffer);
             DestroyBuffer(frame.UniformBuffer);
             for (auto& buffer : frame.RetiredUniformBuffers) DestroyBuffer(buffer);
@@ -967,7 +966,7 @@ void GfxRenderingAPIVulkan::Shutdown() {
             mRawCopyFence = VK_NULL_HANDLE;
         }
         DestroyGpuTextureCopySurfaces();  // also releases the GPU-copy image pool
-        ReleaseGpuCopySamplerCache();
+        mTextureSamplers.Destroy(mDevice);
         DestroyRawCopyEncodeResources();
         if (mOot3dShadow2dRenderPass != VK_NULL_HANDLE) {
             vkDestroyRenderPass(mDevice, mOot3dShadow2dRenderPass, nullptr);

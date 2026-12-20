@@ -92,6 +92,7 @@
     <string name="forge_gpu_driver">Driver da GPU</string>
     <string name="forge_panvk_title">PanVK experimental · Importe apenas ZIPs de confiança</string>
     <string name="forge_panvk_use_bundled">Automático · PanVK faux123 2.0.0 integrado (experimental)</string>
+    <string name="forge_panvk_try_bundled">Testar PanVK faux123 2.0.0 integrado (experimental)</string>
     <string name="forge_panvk_use_imported">Usar PanVK importado (experimental)</string>
     <string name="forge_panvk_import">Importar ZIP do PanVK</string>
     <string name="forge_panvk_imported">PanVK importado. O jogo vai testar o driver na próxima abertura. Se a inicialização parar antes do primeiro quadro do jogo após a preparação, a próxima abertura usará o driver do sistema.</string>

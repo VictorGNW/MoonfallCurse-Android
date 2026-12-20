@@ -38,7 +38,8 @@ def summarize(lines):
             elif tag in ("TRIAEVUM_MOBILE_DRAW", "TRIAEVUM_HNR") and "frame" in fields:
                 for key in ("scene_materials", "general_world", "general_projected_shadows",
                             "geometry_binds_saved", "pool_binds_saved", "block_pixels", "split_mips", "batched_mips",
-                            "descriptor_sets_saved", "descriptor_sets_rebound", "nri_mip_batches", "nri_barriers_saved",
+                            "descriptor_sets_saved", "descriptor_sets_rebound", "descriptor_sets_cross_pipeline",
+                            "nri_mip_batches", "nri_barriers_saved",
                             "direct_materials", "draws", "native_geometry", "complex_materials",
                             "color_mips", "shadow_barriers", "shadow_reused", "vk_fallback_sets"):
                     if key in fields:
@@ -94,9 +95,25 @@ def summarize(lines):
                     flags["thermal_limited_last"] = limited
                 if fields.get("trim") == "1":
                     counters["android_memory_trims"] += 1
+            elif tag == "TRIAEVUM_PANVK":
+                for key in ("descriptors", "astc_push"):
+                    if fields.get(key) in ("0", "1"):
+                        flags["panvk_" + key] = int(fields[key])
+                if fields.get("timestamp_bits", "").isdigit() and int(fields["timestamp_bits"]) <= 64:
+                    flags["panvk_timestamp_bits"] = int(fields["timestamp_bits"])
+            elif tag == "TRIAEVUM_PANVK_DESCRIPTORS" and fields.get("frame", "").isdigit():
+                # Cumulative session figures and current capacity, never window deltas.
+                for key in ("peak_sets_per_slot", "capacity_total", "astc_mips", "rgba_bytes", "astc_bytes",
+                            "sampler_hits", "sampler_created"):
+                    if fields.get(key, "").isdigit():
+                        flags["panvk_" + key] = int(fields[key])
             elif tag == "TRIAEVUM_BCN_ASTC":
                 if fields.get("mode") in ("available", "active", "disabled", "unsupported"):
                     flags["astc_mode"] = fields["mode"]
+                if fields.get("encoder") in ("none", "fp16", "fp32"):
+                    flags["astc_encoder"] = fields["encoder"]
+                if fields.get("descriptors") in ("push", "pool"):
+                    flags["astc_descriptors"] = fields["descriptors"]
                 if fields.get("result") == "recorded":
                     flags["astc_upload_recorded"] = 1
                 if fields.get("fallback") in ("upload", "pipeline"):

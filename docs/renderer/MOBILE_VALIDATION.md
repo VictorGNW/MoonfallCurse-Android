@@ -45,6 +45,8 @@ Em Mali-G57, G68 e G78 com páginas de 4 KiB, **Driver da GPU → Automático** 
 
 O diagnóstico registra `panvk_bundled_2.0.0_selected` para o integrado e `panvk_imported_selected` para um ZIP manual. A versão Mesa exibida no HUD pode diferir da versão do pacote. Se aparecer `panvk_unavailable_using_system` ou `panvk_previous_startup_incomplete_using_system`, o jogo voltou ao driver do sistema. Cada opção tem um registro de falha próprio. Se o PanVK parar antes do primeiro quadro do jogo após a preparação, a próxima abertura usará o sistema. Selecione novamente a opção no menu para repetir o teste.
 
+Nas builds com a [revisão de PanVK](PANVK.md), G77, G610, G615 e G710 com páginas de 4 KiB também podem testar o pacote integrado pelo menu. A escolha é manual. Consulte o guia para interpretar os contadores e medir a cadência sem consultas de tempo na GPU.
+
 ### PanVK e a tela de preparação
 
 No Edge 60 (Android 17, Mali-G615 MC2), o PanVK faux123 2.0.0 informa 65.536 para `maxFramebufferWidth` e `maxFramebufferHeight`. A conversão direta para `nri::Dim_t` de 16 bits produzia zero. O NRI então reduzia a área de renderização dos anexos a 0 × 0. A correção em `nri_android_platform.cmake` limita os valores ao máximo representável antes da conversão e preserva as dimensões reais dos anexos.

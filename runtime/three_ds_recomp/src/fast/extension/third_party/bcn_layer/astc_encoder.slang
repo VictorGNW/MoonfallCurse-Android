@@ -27,13 +27,23 @@ PushConstants pushConstants;
 static uint buffer_index;
 static uint8_t4 pixels[16];
 
+// PanVK can expose ASTC LDR and Int8 without Float16. Only the weight
+// computation uses floating-point arithmetic. Both variants share the packer.
+#ifdef ASTC_USE_FP32
+typealias Weight = float;
+typealias Weight4 = float4;
+#else
+typealias Weight = half;
+typealias Weight4 = half4;
+#endif
+
 extension uint8_t4 {
-  half4 to_unorm() { return half4(this) / 255.0h; }
+  Weight4 to_unorm() { return Weight4(this) / Weight(255.0); }
 }
 
-void solve_weights(half4 ep0, half4 ep1, out uint8_t weights[16]) {
+void solve_weights(Weight4 ep0, Weight4 ep1, out uint8_t weights[16]) {
   let L = ep1 - ep0;
-  let lenSq = max(dot(L, L), 0.00006103515625h);
+  let lenSq = max(dot(L, L), Weight(0.00006103515625));
   for (int i = 0; i < 16; i++) {
 #ifndef UNROLL_SOLVE_WEIGHTS
     // 3x + 1 mod 3 is always 1, but our compilers aren't smart enough to figure
@@ -68,8 +78,8 @@ void encode_block_AABB(out uint8_t4 endpoint_start, out uint8_t4 endpoint_end,
     endpoint_end = max(endpoint_end, pixels[i]);
   }
 
-  var ep0 = half4(endpoint_start) / 255.0h;
-  var ep1 = half4(endpoint_end) / 255.0h;
+  var ep0 = Weight4(endpoint_start) / Weight(255.0);
+  var ep1 = Weight4(endpoint_end) / Weight(255.0);
   solve_weights(ep0, ep1, weights);
 }
 

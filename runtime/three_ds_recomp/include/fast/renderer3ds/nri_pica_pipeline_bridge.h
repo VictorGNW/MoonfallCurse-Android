@@ -51,6 +51,7 @@ struct NriPicaExecutionConfig {
     // NriPicaPipelineFactory::Libraries request may use them.
     bool PipelineLibrariesAvailable = false;
     bool PreferFastPipelineCompilation = false;
+    bool ReuseSetsAcrossPipelines = false;
 };
 
 enum class NriPicaPipelineFactory : uint8_t {

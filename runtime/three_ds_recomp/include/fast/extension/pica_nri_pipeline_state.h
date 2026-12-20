@@ -5,7 +5,7 @@
 #include "fast/extension/pica_shader_instrumentation.h"
 
 namespace Fast::Extension {
-VkFormat FindPicaDepthFormat(VkPhysicalDevice physicalDevice);
+VkFormat FindPicaDepthFormat(VkPhysicalDevice physicalDevice, VkDriverId driver = {});
 VkCompareOp ToNativeVkCompare(Renderer3ds::PicaCompareFunction value);
 VkStencilOp ToNativeVkStencil(Renderer3ds::PicaStencilAction value);
 VkLogicOp ToNativeVkLogic(Renderer3ds::PicaLogicOperation value);

@@ -205,23 +205,42 @@ static void CheckNativeDrawState() {
 }
 
 static void CheckDescriptorHistory() {
+    using enum Renderer3ds::NativeSetScope;
     Renderer3ds::NativeSetHistory<int, int, 31> sets;
     std::array<int, 31> a{}, b{};
     b.back() = 7;
-    auto first = sets.Select(false, a, 1);
+    auto first = sets.Select(Reset, a, 1);
     assert(first.Write && first.Bind && first.Handle == 1);
-    auto hit = sets.Select(true, a, 2);
+    auto hit = sets.Select(SamePipeline, a, 2);
     assert(!hit.Write && !hit.Bind && hit.Handle == 1);
-    assert(sets.Select(true, b, 2).Write);
-    auto previous = sets.Select(true, a, 3);
+    assert(sets.Select(SamePipeline, b, 2).Write);
+    auto previous = sets.Select(SamePipeline, a, 3);
     assert(!previous.Write && previous.Bind && previous.Handle == 1);
-    assert(sets.Select(true, b, 3).Handle == 2);
+    assert(sets.Select(SamePipeline, b, 3).Handle == 2);
     a[5] = 1;
-    assert(sets.Select(true, a, 3).Write);
-    assert(sets.Select(false, a, 4).Write);
-    assert(sets.Select(true, b, 5).Write);
-    assert(sets.Select(true, a, 6, false).Write);
-    assert(!sets.Select(true, a, 7, false).Bind);
+    assert(sets.Select(SamePipeline, a, 3).Write);
+    assert(sets.Select(Reset, a, 4).Write);
+    assert(sets.Select(SamePipeline, b, 5).Write);
+    assert(sets.Select(SamePipeline, a, 6, false).Write);
+    assert(!sets.Select(SamePipeline, a, 7, false).Bind);
+
+    // A pipeline switch must bind, even for an exact hit. A scope break
+    // invalidates both entries, and disabling rebind also covers switches.
+    assert(sets.Select(Reset, a, 6).Write);
+    auto switched = sets.Select(SharedLayout, a, 7);
+    assert(!switched.Write && switched.Bind && switched.Handle == 6);
+    assert(sets.Select(SharedLayout, b, 7).Write);
+    assert(sets.Select(SharedLayout, a, 8).Handle == 6);
+    assert(sets.Select(SharedLayout, a, 8, false).Write);
+    assert(sets.Select(SharedLayout, b, 9).Write);
+    assert(sets.Select(Reset, b, 10).Write);
+    assert(sets.Select(SharedLayout, a, 11).Write);
+    for (size_t i = 0; i < a.size(); ++i) {
+        auto changed = a;
+        ++changed[i];
+        assert(sets.Select(Reset, a, 1).Write);
+        assert(sets.Select(SharedLayout, changed, 2).Write);
+    }
 }
 
 int main() {

@@ -37,12 +37,12 @@ public final class TurnipDriver {
     // Keep IMPORTED and the original directory for existing Turnip installations.
     public enum Mode { BUNDLED, IMPORTED, PANVK, PANVK_BUNDLED, SYSTEM }
     public enum Gpu {
-        MALI, MALI_BUNDLED, ADRENO_6XX, ADRENO, OTHER;
+        MALI, MALI_BUNDLED, MALI_BUNDLED_MANUAL, ADRENO_6XX, ADRENO, OTHER;
 
         public boolean allows(Mode mode) {
             switch (mode) {
-                case PANVK: return this == MALI || this == MALI_BUNDLED;
-                case PANVK_BUNDLED: return this == MALI_BUNDLED;
+                case PANVK: return this == MALI || this == MALI_BUNDLED || this == MALI_BUNDLED_MANUAL;
+                case PANVK_BUNDLED: return this == MALI_BUNDLED || this == MALI_BUNDLED_MANUAL;
                 case IMPORTED: return this == ADRENO || this == ADRENO_6XX;
                 case BUNDLED: return this == ADRENO_6XX;
                 default: return mode == Mode.SYSTEM;
@@ -78,6 +78,7 @@ public final class TurnipDriver {
         try {
             System.loadLibrary("triaevum_vulkan");
             int family = systemGpuFamily();
+            if (family == -3) return Gpu.MALI_BUNDLED_MANUAL;
             if (family == -2) return Gpu.MALI_BUNDLED;
             if (family == -1) return Gpu.MALI;
             if (family == 6) return Gpu.ADRENO_6XX;
@@ -99,7 +100,7 @@ public final class TurnipDriver {
     }
 
     static Mode automaticMode(Gpu gpu) {
-        if (gpu.allows(Mode.PANVK_BUNDLED)) return Mode.PANVK_BUNDLED;
+        if (gpu == Gpu.MALI_BUNDLED) return Mode.PANVK_BUNDLED;
         return gpu.allows(Mode.BUNDLED) ? Mode.BUNDLED : Mode.SYSTEM;
     }
 

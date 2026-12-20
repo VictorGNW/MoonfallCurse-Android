@@ -131,7 +131,7 @@ GfxRenderingAPIVulkan::CreateGpuCopiedTextureRecord(
     record.UploadedMipLevels = 1U;
     record.Uploaded = true;
     // Samplers are cached by state for the device's lifetime.
-    record.Sampler = AcquireSharedGpuCopySampler(record);
+    record.Sampler = AcquireSharedSampler(BuildTextureSamplerInfo(record), /*gpuCopy=*/true);
     record.SamplerShared = true;
     record.AppliedSamplerState = record.SamplerState;
     record.SamplerStateApplied = true;

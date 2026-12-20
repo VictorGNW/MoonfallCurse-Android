@@ -119,20 +119,25 @@ void GfxRenderingAPIVulkan::CreateFrameResources() {
                                                 VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                          true);
-        const std::array<VkDescriptorPoolSize, 5> poolSizes = {
-            VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096 * 9 },
-            VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 4096 },
-            VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4096 * 7 },
-            VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4096 },
-            VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4096 },
-        };
-        VkDescriptorPoolCreateInfo poolInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-        poolInfo.maxSets = 4096;
-        poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());
-        poolInfo.pPoolSizes = poolSizes.data();
-        CheckVk(vkCreateDescriptorPool(mDevice, &poolInfo, nullptr, &frame.DescriptorPool),
+        CheckVk(frame.Descriptors.Initialize(mDevice, mPanvkDescriptors),
                 "vkCreateDescriptorPool");
     }
+}
+
+void GfxRenderingAPIVulkan::ReportPanvkDescriptors() const {
+    if (mVulkanDriverId != VK_DRIVER_ID_MESA_PANVK) return;
+    uint32_t peak = 0, capacity = 0;
+    for (const auto& frame : mFrameResources) {
+        peak = std::max(peak, frame.Descriptors.PeakSets());
+        capacity += frame.Descriptors.Capacity();
+    }
+    // Session totals include repeated uploads and exclude padding. They
+    // measure encoded payloads, independently of the driver's heap usage.
+    std::fprintf(stderr, "TRIAEVUM_PANVK_DESCRIPTORS frame=%u peak_sets_per_slot=%u capacity_total=%u "
+                         "astc_mips=%llu rgba_bytes=%llu astc_bytes=%llu sampler_hits=%llu sampler_created=%llu\n",
+                 mFrameCounter, peak, capacity, static_cast<unsigned long long>(mAstcMips),
+                 static_cast<unsigned long long>(mAstcRgbaBytes), static_cast<unsigned long long>(mAstcBlockBytes),
+                 static_cast<unsigned long long>(mPanvkSamplerHits), static_cast<unsigned long long>(mPanvkSamplerCreations));
 }
 
 void GfxRenderingAPIVulkan::CreateFallbackTexture() {
@@ -798,19 +803,38 @@ VkSamplerCreateInfo GfxRenderingAPIVulkan::BuildTextureSamplerInfo(
     return samplerInfo;
 }
 
+VkSampler GfxRenderingAPIVulkan::AcquireSharedSampler(const VkSamplerCreateInfo& info, bool gpuCopy) {
+    std::lock_guard lock(mGpuCopyImagePoolMutex);
+    const auto sampler = mTextureSamplers.Acquire(mDevice, info, gpuCopy ? SIZE_MAX : mPanvkSamplerLimit);
+    CheckVk(sampler.Result, "vkCreateSampler(shared)");
+    if (gpuCopy) {
+        if (sampler.Hit) ++mGpuTextureCopySamplerCost.SamplerCacheHits;
+        else ++mGpuTextureCopySamplerCost.SamplerCacheCreated;
+    } else if (sampler.Hit) {
+        ++mPanvkSamplerHits;
+    } else if (sampler.Handle) {
+        ++mPanvkSamplerCreations;
+    }
+    return sampler.Handle;
+}
+
 void GfxRenderingAPIVulkan::RecreateSampler(TextureRecord& texture) {
     if (!texture.Uploaded && texture.Image == VK_NULL_HANDLE) {
         return;
     }
-    // A shared sampler belongs to the GPU-copy sampler cache; the record just
-    // stops using it.
+    const VkSamplerCreateInfo info = BuildTextureSamplerInfo(texture);
+    VkSampler next = mPanvkSamplerLimit ? AcquireSharedSampler(info, /*gpuCopy=*/false) : VK_NULL_HANDLE;
+    const bool shared = next != VK_NULL_HANDLE;
+    if (!shared) {
+        CheckVk(vkCreateSampler(mDevice, &info, nullptr, &next), "vkCreateSampler");
+        if (mVulkanDriverId == VK_DRIVER_ID_MESA_PANVK) ++mPanvkSamplerCreations;
+    }
+    // Keep the live record intact if creation fails.
     if (texture.Sampler != VK_NULL_HANDLE && !texture.SamplerShared) {
         mRetiredSamplers.push_back(texture.Sampler);
     }
-    texture.SamplerShared = false;
-    const VkSamplerCreateInfo samplerInfo = BuildTextureSamplerInfo(texture);
-    CheckVk(vkCreateSampler(mDevice, &samplerInfo, nullptr, &texture.Sampler),
-            "vkCreateSampler");
+    texture.Sampler = next;
+    texture.SamplerShared = shared;
     texture.AppliedSamplerState = texture.SamplerState;
     texture.SamplerStateApplied = true;
 }
@@ -861,14 +885,8 @@ void GfxRenderingAPIVulkan::DestroyTexture(TextureRecord& texture) {
 }
 
 VkDescriptorSet GfxRenderingAPIVulkan::AllocateTextureDescriptorSet() {
-    VkDescriptorSetAllocateInfo allocationInfo{
-        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO
-    };
-    allocationInfo.descriptorPool = mFrameResources[mCurrentFrame].DescriptorPool;
-    allocationInfo.descriptorSetCount = 1;
-    allocationInfo.pSetLayouts = &mTextureDescriptorSetLayout;
     VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
-    CheckVk(vkAllocateDescriptorSets(mDevice, &allocationInfo, &descriptorSet),
+    CheckVk(mFrameResources[mCurrentFrame].Descriptors.Allocate(mDevice, mTextureDescriptorSetLayout, descriptorSet),
             "vkAllocateDescriptorSets");
     return descriptorSet;
 }

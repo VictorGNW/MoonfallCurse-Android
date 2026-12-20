@@ -606,46 +606,6 @@ void GfxRenderingAPIVulkan::ReleaseGpuCopyImagePool() {
     DestroyGpuCopyImages(std::move(evicted));
 }
 
-void GfxRenderingAPIVulkan::ReleaseGpuCopySamplerCache() {
-    if (mDevice != VK_NULL_HANDLE) {
-        for (auto& [key, sampler] : mGpuCopySamplerCache)
-            if (sampler != VK_NULL_HANDLE) vkDestroySampler(mDevice, sampler, nullptr);
-    }
-    mGpuCopySamplerCache.clear();
-}
-
-VkSampler GfxRenderingAPIVulkan::AcquireSharedGpuCopySampler(const TextureRecord& texture) {
-    const VkSamplerCreateInfo info = BuildTextureSamplerInfo(texture);
-    const auto bits = [](float value) {
-        uint32_t out = 0;
-        std::memcpy(&out, &value, sizeof(out));
-        return out;
-    };
-    Fast::GpuCopySamplerKey key;
-    key.MagFilter = static_cast<uint32_t>(info.magFilter);
-    key.MinFilter = static_cast<uint32_t>(info.minFilter);
-    key.MipmapMode = static_cast<uint32_t>(info.mipmapMode);
-    key.AddressU = static_cast<uint32_t>(info.addressModeU);
-    key.AddressV = static_cast<uint32_t>(info.addressModeV);
-    key.AddressW = static_cast<uint32_t>(info.addressModeW);
-    key.MipLodBiasBits = bits(info.mipLodBias);
-    key.MinLodBits = bits(info.minLod);
-    key.MaxLodBits = bits(info.maxLod);
-    key.AnisotropyEnable = info.anisotropyEnable;
-    key.MaxAnisotropyBits = bits(info.maxAnisotropy);
-    std::lock_guard lock(mGpuCopyImagePoolMutex);
-    const auto found = mGpuCopySamplerCache.find(key);
-    if (found != mGpuCopySamplerCache.end()) {
-        ++mGpuTextureCopySamplerCost.SamplerCacheHits;
-        return found->second;
-    }
-    VkSampler sampler = VK_NULL_HANDLE;
-    CheckVk(vkCreateSampler(mDevice, &info, nullptr, &sampler), "vkCreateSampler(GPU copy)");
-    mGpuCopySamplerCache.emplace(key, sampler);
-    ++mGpuTextureCopySamplerCost.SamplerCacheCreated;
-    return sampler;
-}
-
 void GfxRenderingAPIVulkan::FlushGpuTextureCopyPrefix() {
     if (!mFrameActive) return;
     EndNativePicaRenderPass(PicaPassEnd::Copy);

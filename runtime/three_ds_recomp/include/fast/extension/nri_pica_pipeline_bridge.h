@@ -47,7 +47,8 @@ class NriPicaPipelineBridge final {
     NriPicaPipelineBridge& operator=(const NriPicaPipelineBridge&) = delete;
 
     bool Initialize(NriInteropContext& interop, bool pipelineLibrariesEnabled = false,
-                    bool pipelineLibrariesAvailable = false, bool preferFastPipelineCompilation = false);
+                    bool pipelineLibrariesAvailable = false, bool preferFastPipelineCompilation = false,
+                    bool reuseSetsAcrossPipelines = false);
     bool InitializePipelineCache(std::span<const uint8_t> data = {});
     bool PreparePipeline(const NriPicaGraphicsPipelineDesc& desc,
                          NriPicaPipelineFactory factory = NriPicaPipelineFactory::Default);

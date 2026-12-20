@@ -232,37 +232,14 @@ if(THREE_DS_RECOMP_ENABLE_VULKAN)
 		if(NOT _oot3d_nri_existing_source AND FETCHCONTENT_SOURCE_DIR_NRI)
 			set(_oot3d_nri_existing_source "${FETCHCONTENT_SOURCE_DIR_NRI}")
 		endif()
+		set(_oot3d_nri_patch_script "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/oot3d_nri_apply_patches.cmake")
 		if(_oot3d_nri_existing_source)
 			FetchContent_Declare(nri SOURCE_DIR "${_oot3d_nri_existing_source}")
 			execute_process(
 				COMMAND ${CMAKE_COMMAND}
 					-DNRI_SOURCE_DIR=${_oot3d_nri_existing_source}
-					-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/nri_android_platform.cmake
-				COMMAND ${CMAKE_COMMAND}
-					-DNRI_SOURCE_DIR=${_oot3d_nri_existing_source}
 					-DNGX_VERSION=${THREE_DS_RECOMP_NGX_VERSION}
-					-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/oot3d_nri_ngx_version.cmake
-				COMMAND ${CMAKE_COMMAND}
-					-DNRI_SOURCE_DIR=${_oot3d_nri_existing_source}
-					-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/oot3d_nri_dlss_capability.cmake
-				COMMAND ${CMAKE_COMMAND}
-					-DNRI_SOURCE_DIR=${_oot3d_nri_existing_source}
-					-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/oot3d_nri_vulkan12_shaders.cmake
-				COMMAND ${CMAKE_COMMAND}
-					-DNRI_SOURCE_DIR=${_oot3d_nri_existing_source}
-					-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/oot3d_nri_vulkan12_depth_resolve.cmake
-				COMMAND ${CMAKE_COMMAND}
-					-DNRI_SOURCE_DIR=${_oot3d_nri_existing_source}
-					-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/nri_graphics_pipeline_libraries.cmake
-				COMMAND ${CMAKE_COMMAND}
-					-DNRI_SOURCE_DIR=${_oot3d_nri_existing_source}
-					-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/oot3d_nri_storage_view_sampled.cmake
-				COMMAND ${CMAKE_COMMAND}
-					-DNRI_SOURCE_DIR=${_oot3d_nri_existing_source}
-					-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/oot3d_nri_unbound_color_attachments.cmake
-				COMMAND ${CMAKE_COMMAND}
-					-DNRI_SOURCE_DIR=${_oot3d_nri_existing_source}
-					-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/nri_destroy_lifetime.cmake
+					-P "${_oot3d_nri_patch_script}"
 				COMMAND_ERROR_IS_FATAL ANY)
 		else()
 			FetchContent_Declare(nri
@@ -271,34 +248,11 @@ if(THREE_DS_RECOMP_ENABLE_VULKAN)
 				GIT_SHALLOW FALSE
 				PATCH_COMMAND ${CMAKE_COMMAND}
 					-DNRI_SOURCE_DIR=<SOURCE_DIR>
-					-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/nri_android_platform.cmake
-				COMMAND ${CMAKE_COMMAND}
-					-DNRI_SOURCE_DIR=<SOURCE_DIR>
 					-DNGX_VERSION=${THREE_DS_RECOMP_NGX_VERSION}
-					-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/oot3d_nri_ngx_version.cmake
-				COMMAND ${CMAKE_COMMAND}
-					-DNRI_SOURCE_DIR=<SOURCE_DIR>
-					-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/oot3d_nri_dlss_capability.cmake
-				COMMAND ${CMAKE_COMMAND}
-					-DNRI_SOURCE_DIR=<SOURCE_DIR>
-					-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/oot3d_nri_vulkan12_shaders.cmake
-				COMMAND ${CMAKE_COMMAND}
-					-DNRI_SOURCE_DIR=<SOURCE_DIR>
-					-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/oot3d_nri_vulkan12_depth_resolve.cmake
-				COMMAND ${CMAKE_COMMAND}
-					-DNRI_SOURCE_DIR=<SOURCE_DIR>
-					-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/nri_graphics_pipeline_libraries.cmake
-				COMMAND ${CMAKE_COMMAND}
-					-DNRI_SOURCE_DIR=<SOURCE_DIR>
-					-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/oot3d_nri_storage_view_sampled.cmake
-				COMMAND ${CMAKE_COMMAND}
-					-DNRI_SOURCE_DIR=<SOURCE_DIR>
-					-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/oot3d_nri_unbound_color_attachments.cmake
-				COMMAND ${CMAKE_COMMAND}
-					-DNRI_SOURCE_DIR=<SOURCE_DIR>
-					-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/nri_destroy_lifetime.cmake
+					-P "${_oot3d_nri_patch_script}"
 			)
 		endif()
+		unset(_oot3d_nri_patch_script)
 		if(ANDROID AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND
 		   CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$" AND THREE_DS_RECOMP_ENABLE_NRI_NIS)
 			# ShaderMake pinned by NRI picks the DXC archive by target OS.

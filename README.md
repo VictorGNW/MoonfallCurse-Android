@@ -54,7 +54,9 @@ The official APK includes **Turnip and PanVK**. Automatic selection depends on t
 | Mali-G57, G68 and G78 with 4 KiB pages | Experimental PanVK faux123 2.0.0 |
 | All others, including Xclipse and Mali-G615 | System driver |
 
-On the **Motorola Edge 60** with Mali-G615, choose **GPU driver → Import PanVK ZIP** to try PanVK manually. Only import packages you trust. A manual choice overrides automatic selection. You can switch back to the system driver in the same menu. Changing drivers may trigger another round of pipeline preparation. See the [driver compatibility guide](ports/android/MM3D.md#custom-vulkan-drivers-on-android-arm64).
+Builds from this revision also offer **Try bundled PanVK faux123 2.0.0 (experimental)** on Mali-G77, G610, G615 and G710 with 4 KiB pages. The system driver remains the default on those models.
+
+In the official 0.5.2 APK on the **Motorola Edge 60** with Mali-G615, choose **GPU driver → Import PanVK ZIP** to try PanVK manually. Only import packages you trust. A manual choice overrides automatic selection. You can switch back to the system driver in the same menu. Changing drivers may trigger another round of pipeline preparation. See the [driver compatibility guide](ports/android/MM3D.md#custom-vulkan-drivers-on-android-arm64).
 
 ## Translations and HD textures
 

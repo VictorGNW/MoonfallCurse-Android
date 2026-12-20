@@ -44,12 +44,30 @@ class MobileReportTests(unittest.TestCase):
         result = report("TRIAEVUM_PICA_PASS frame=240 reason=upload ends=7 reopens=2",
                         "TRIAEVUM_PICA_PASS frame=480 reason=upload ends=4 reopens=3",
                         "TRIAEVUM_PICA_PASS frame=480 reason=copy ends=1 reopens=2",
-                        "TRIAEVUM_HNR frame=480 descriptor_sets_saved=9 descriptor_sets_rebound=3",
+                        "TRIAEVUM_HNR frame=480 descriptor_sets_saved=9 descriptor_sets_rebound=3 "
+                        "descriptor_sets_cross_pipeline=2",
                         "TRIAEVUM_MOBILE_DRAW frame=480 nri_mip_batches=1 nri_barriers_saved=6")
         for row in ("pica_upload_ends 11", "pica_upload_reopens 5", "descriptor_sets_rebound 3",
-                    "descriptor_sets_saved 9", "nri_mip_batches 1", "nri_barriers_saved 6"):
+                    "descriptor_sets_saved 9", "descriptor_sets_cross_pipeline 2",
+                    "nri_mip_batches 1", "nri_barriers_saved 6"):
             self.assertIn(row, result)
         self.assertNotIn("pica_copy", result)
+
+    def test_panvk_cumulative_usage_and_no_timestamps(self):
+        result = report("TRIAEVUM_PANVK descriptors=1 astc_push=1 timestamp_bits=0 timestamp_period_ns=0",
+                        "TRIAEVUM_BCN_ASTC mode=available encoder=fp32",
+                        "TRIAEVUM_BCN_ASTC mode=active descriptors=pool",
+                        "TRIAEVUM_PANVK_DESCRIPTORS frame=240 peak_sets_per_slot=9 capacity_total=128 astc_mips=10",
+                        "TRIAEVUM_PANVK_DESCRIPTORS frame=480 peak_sets_per_slot=10 capacity_total=64 "
+                        "astc_mips=12 rgba_bytes=4096 astc_bytes=1024 sampler_hits=7 sampler_created=2",
+                        "TRIAEVUM_PANVK_DESCRIPTORS frame=500 peak_sets_per_slot=",
+                        "TRIAEVUM_PANVK timestamp_bits=99")
+        for row in ("panvk_timestamp_bits 0", "panvk_astc_push 1", "panvk_descriptors 1", "astc_encoder fp32",
+                    "astc_descriptors pool", "panvk_peak_sets_per_slot 10", "panvk_capacity_total 64",
+                    "panvk_astc_mips 12", "panvk_rgba_bytes 4096", "panvk_astc_bytes 1024",
+                    "panvk_sampler_hits 7", "panvk_sampler_created 2"):
+            self.assertIn(row, result)
+        self.assertNotIn("median_p95_ms", result)
 
     def test_resource_pressure(self):
         result = report("TRIAEVUM_RESOURCE_PRESSURE frame=5 thermal_limited=1",
