@@ -25,6 +25,7 @@ jobs:
           persist-credentials: false
       - name: Verify public source archives, A32 registry and desktop reference
         run: |
+          python3 -m unittest tools.android.test_mm3d_test_inputs
           python3 -m tools.android.mm3d_test_inputs "$RUNNER_TEMP/mm3d-inputs"
           df -h "$RUNNER_TEMP"
       - name: Set up JDK 17

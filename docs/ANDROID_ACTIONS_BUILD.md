@@ -19,9 +19,17 @@ O workflow usa `github.sha` por padrão. A execução automática acompanha alte
 
 ## Insumos do publisher
 
-O endereço da antiga beta Android passou a retornar HTTP 404. O [verificador](../tools/android/mm3d_test_inputs.py) usa a [referência desktop](https://github.com/coccofresco/TriAevum/releases/tag/moonfall-curse-v0.5.0-alpha.1) fixada por SHA-256. Procura nela as fontes traduzidas e o registro gerado completo. Se o ZIP A32 antigo estiver indisponível, procura uma cópia com o mesmo SHA-256 nas releases do projeto e do TriAevum. A preparação confere o catálogo e o inventário, e o CMake verifica os pontos de entrada exigidos pelo runtime. Um registro vazio impede a geração do APK.
+O endereço da antiga beta Android passou a retornar HTTP 404. O [verificador](../tools/android/mm3d_test_inputs.py) usa a [referência desktop](https://github.com/coccofresco/TriAevum/releases/tag/moonfall-curse-v0.5.0-alpha.1) fixada por SHA-256. As fontes traduzidas vêm do catálogo dessa referência. O verificador confere o hash de cada arquivo e exige a mesma identidade de tradução para todas as revisões. O registro A32 é uma entrada separada. Se o ZIP A32 antigo estiver indisponível, procura uma cópia com o mesmo SHA-256 nas releases do projeto e do TriAevum. A preparação confere o catálogo e o inventário, e o CMake verifica os pontos de entrada exigidos pelo runtime. Um registro vazio impede a geração do APK.
 
 Para restaurar o build público, o ZIP original `Moonfall-Curse-Android-a32-source.zip` pode ser anexado a uma release do projeto. O digest esperado é `73191c3e5364d51ed3e56b07af8e3122859e1aa7c5602239c7a43f7d1f56a3a8`. Não inclua ROM, chaves ou arquivos pessoais.
+
+Para preparar as entradas localmente com uma cópia do ZIP original, execute na raiz do projeto com uma pasta de saída nova.
+
+```sh
+python3 -m tools.android.mm3d_test_inputs build/mm3d-inputs --registry-zip /caminho/Moonfall-Curse-Android-a32-source.zip
+```
+
+O SHA-256 é verificado antes da extração. Para usar uma pasta já descompactada, siga o guia local e passe o diretório do registro a `--a32-registry`. O workflow isolado continua independente das credenciais do publisher.
 
 O ZIP privado tem preferência quando configurado e continua necessário para revisões anteriores sem o verificador. O [guia local](../ports/android/MM3D.md) explica a relação entre o código traduzido, o registro A32 e a referência desktop. Mantenha ROMs, chaves, saves e insumos privados fora dos artefatos.
 
