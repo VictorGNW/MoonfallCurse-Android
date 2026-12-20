@@ -224,6 +224,8 @@
     <string name="forge_panvk_use_bundled">Auto · bundled PanVK faux123 2.0.0 (experimental)</string>
     <string name="forge_panvk_try_bundled">Try bundled PanVK faux123 2.0.0 (experimental)</string>
     <string name="forge_panvk_use_imported">Use imported PanVK (experimental)</string>
+    <string name="forge_driver_import">Import driver ZIP</string>
+    <string name="forge_driver_incompatible">This GPU and driver are incompatible. Use PanVK on Mali or Immortalis, or Turnip on Adreno. Your previous selection is unchanged.</string>
     <string name="forge_panvk_import">Import PanVK ZIP</string>
     <string name="forge_panvk_imported">PanVK imported. The game will try it on the next launch. If startup stops before the first game frame after preparation, the next launch will use the system driver.</string>
     <string name="forge_driver_import_failed">Cannot import this ZIP. Check that the ARM64 package matches the GPU and Android version. Use PanVK on Mali and Turnip on Adreno.</string>

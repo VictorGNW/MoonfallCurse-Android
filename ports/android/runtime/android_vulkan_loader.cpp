@@ -34,7 +34,8 @@ Function VulkanEntry(const char* name) {
     return entry;
 }
 
-// JNI family codes: Mali < 0, unknown = 0, Adreno = positive series.
+// JNI codes: -1..-3 Mali, -4 known unsupported, 0 inconclusive, positive Adreno.
+constexpr int kOtherGpu = -4;
 constexpr int kMali = -1;
 constexpr int kMaliBundled = -2;
 constexpr int kMaliBundledManual = -3;
@@ -66,9 +67,17 @@ static_assert(MaliFamily("Mali-G52", 4096) == kMali && MaliFamily("Mali-G78AE", 
 
 int GpuFamily(const VkPhysicalDeviceProperties& gpu) {
     std::string_view name(gpu.deviceName);
-    if (gpu.vendorID == kArmVendorId && name.find("Mali") != std::string_view::npos)
+    if (gpu.vendorID == kArmVendorId)
         return MaliFamily(name, sysconf(_SC_PAGESIZE));
-    if (gpu.vendorID != kQualcommVendorId) return 0;
+    if (gpu.vendorID != kQualcommVendorId) {
+        // A name-only match enables ZIP import, never automatic driver selection.
+        if (name.find("Mali") != std::string_view::npos || name.find("Immortalis") != std::string_view::npos)
+            return kMali;
+        if (name.find("Adreno") != std::string_view::npos) return 1;
+        if (gpu.vendorID && (gpu.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ||
+                            gpu.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)) return kOtherGpu;
+        return 0;
+    }
     if (name.substr(0, 6) != "Adreno") return 1;
     name.remove_prefix(6);
     while (!name.empty() && name.front() == ' ') name.remove_prefix(1);
@@ -103,7 +112,9 @@ int ProbeSystemGpuFamily() {
                 VkPhysicalDeviceProperties gpu{};
                 properties(devices[i], &gpu);
                 const int candidate = GpuFamily(gpu);
-                if (candidate != 0) {
+                if (candidate == kOtherGpu) {
+                    family = candidate;
+                } else if (candidate != 0) {
                     family = candidate;
                     break;
                 }
@@ -120,11 +131,20 @@ int SystemGpuFamily() {
     return family;
 }
 
-bool AllowsDriver(int family, bool bundled, bool panvk) {
+constexpr bool AllowsDriver(int family, bool bundled, bool panvk) {
+    // The Java side also checks the GLES renderer when Vulkan was inconclusive.
+    // Imported candidates must still pass SupportsDriver before publication.
+    if (family == 0 || family == kOtherGpu) return !bundled;
     if (panvk)
         return family == kMaliBundled || family == kMaliBundledManual || (!bundled && family == kMali);
     return family > 0 && (!bundled || family == 6);
 }
+
+static_assert(AllowsDriver(0, false, true) && AllowsDriver(0, false, false));
+static_assert(!AllowsDriver(0, true, true) && !AllowsDriver(0, true, false));
+static_assert(AllowsDriver(kOtherGpu, false, true) && AllowsDriver(kOtherGpu, false, false));
+static_assert(!AllowsDriver(kOtherGpu, true, true) && !AllowsDriver(kOtherGpu, true, false));
+static_assert(!AllowsDriver(6, false, true) && !AllowsDriver(kMali, false, false));
 
 bool SupportsDriver(PFN_vkGetInstanceProcAddr getProc, VkDriverId expected) {
     if (!getProc)

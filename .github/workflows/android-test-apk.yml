@@ -10,6 +10,14 @@ on:
         description: "Rebuild launcher and Vulkan proxy only, using the signed 0.5.2 runtime and renderer"
         type: boolean
         default: false
+      launcher_update:
+        description: "Rebuild the driver menu and Vulkan proxy on the most recent optimized PanVK renderer test APK"
+        type: boolean
+        default: false
+      base_renderer_run:
+        description: "GitHub Actions run ID containing the verified optimized renderer APK"
+        type: string
+        default: "50613986803"
   push:
     branches: [MM3D-Android]
     paths:
@@ -17,6 +25,7 @@ on:
       - "tools/android/mm3d_test_inputs.py"
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -33,13 +42,62 @@ jobs:
         with:
           persist-credentials: false
       - name: Reject conflicting runtime choices
-        if: inputs.registry_provider && inputs.prebuilt_runtime
+        if: (inputs.registry_provider && inputs.prebuilt_runtime) || (inputs.launcher_update && (inputs.registry_provider || inputs.prebuilt_runtime))
         run: exit 1
-      - name: Verify public source archives, A32 registry and desktop reference
-        if: ${{ !inputs.prebuilt_runtime && !inputs.registry_provider }}
+      - name: Prepare verified public inputs or the configured test bundle
+        if: ${{ !inputs.prebuilt_runtime && !inputs.registry_provider && !inputs.launcher_update }}
+        env:
+          INPUT_URL: ${{ secrets.MM3D_PUBLISHER_BUNDLE_URL }}
+          INPUT_TOKEN: ${{ secrets.MM3D_PUBLISHER_BUNDLE_TOKEN }}
+          INPUT_SHA256: ${{ vars.MM3D_PUBLISHER_BUNDLE_SHA256 }}
         run: |
+          set -euo pipefail
           python3 -m unittest tools.android.test_mm3d_test_inputs
-          python3 -m tools.android.mm3d_test_inputs "$RUNNER_TEMP/mm3d-inputs"
+          root="$RUNNER_TEMP/mm3d-inputs"
+          if [[ -z "$INPUT_URL" ]]; then
+            python3 -m tools.android.mm3d_test_inputs "$root"
+            df -h "$RUNNER_TEMP"
+            exit 0
+          fi
+          archive="$RUNNER_TEMP/mm3d-publisher-inputs.zip"
+          if [[ -n "$INPUT_TOKEN" ]]; then
+            curl --proto '=https' --fail --silent --show-error --location --retry 2 \
+              -H "Authorization: Bearer $INPUT_TOKEN" -o "$archive" "$INPUT_URL"
+          else
+            curl --proto '=https' --fail --silent --show-error --location --retry 2 \
+              -o "$archive" "$INPUT_URL"
+          fi
+          if [[ -n "$INPUT_SHA256" ]]; then
+            [[ "$INPUT_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || { echo "Invalid bundle SHA-256" >&2; exit 1; }
+            echo "$INPUT_SHA256  $archive" | sha256sum --check --status
+          fi
+          python3 - "$archive" "$root" <<'PY'
+          from pathlib import Path
+          import stat
+          import sys
+          import zipfile
+
+          archive, destination = Path(sys.argv[1]), Path(sys.argv[2])
+          expected = {"translated-sources", "a32-registry", "desktop-reference"}
+          destination.mkdir(parents=True)
+          with zipfile.ZipFile(archive) as source:
+              for item in source.infolist():
+                  name = Path(item.filename)
+                  mode = item.external_attr >> 16
+                  if name.is_absolute() or ".." in name.parts or stat.S_ISLNK(mode):
+                      raise SystemExit(f"Unsafe publisher bundle member: {item.filename}")
+                  if name.parts and name.parts[0] not in expected:
+                      raise SystemExit(f"Unexpected publisher bundle directory: {item.filename}")
+              roots = {Path(item.filename).parts[0] for item in source.infolist()
+                       if Path(item.filename).parts}
+              if roots != expected:
+                  raise SystemExit(f"Expected these input directories: {', '.join(sorted(expected))}")
+              source.extractall(destination)
+          for name in expected:
+              if not any(path.is_file() for path in (destination / name).rglob("*")):
+                  raise SystemExit(f"Empty publisher bundle directory: {name}/")
+          PY
+          rm -f "$archive"
           df -h "$RUNNER_TEMP"
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -73,7 +131,7 @@ jobs:
           echo "$RUNNER_TEMP/build-venv/bin" >> "$GITHUB_PATH"
 
       - name: Compile the current native runtime, title and Forge, then assemble McDebug
-        if: ${{ !inputs.prebuilt_runtime }}
+        if: ${{ !inputs.prebuilt_runtime && !inputs.launcher_update }}
         run: |
           set -euo pipefail
           root="$RUNNER_TEMP/mm3d-inputs"
@@ -90,7 +148,7 @@ jobs:
           python3 -I tools/android/android_release.py "${args[@]}" --check
           python3 -u -I tools/android/android_release.py "${args[@]}" --run
       - uses: actions/checkout@v4
-        if: inputs.prebuilt_runtime
+        if: inputs.prebuilt_runtime || inputs.launcher_update
         with:
           repository: libsdl-org/SDL
           ref: 5d249570393f7a37e037abf22cd6012a4cc56a71 # release-2.32.10
@@ -118,6 +176,43 @@ jobs:
             -PtriaevumForgePackage="$work/assets"
           python3 -m tools.android.mm3d_prebuilt_test "$work" ports/android/app/build/outputs/apk/mc/debug/app-mc-debug.apk
           echo "Launcher and Vulkan proxy rebuilt. Signed runtime, renderer and title from 0.5.2." >> "$GITHUB_STEP_SUMMARY"
+      - name: Update the driver menu on the optimized PanVK renderer
+        if: inputs.launcher_update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_RENDERER_RUN: ${{ inputs.base_renderer_run }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/launcher-update"
+          mkdir -p "$work/input"
+          artifact_name="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BASE_RENDERER_RUN/artifacts" \
+            --jq '[.artifacts[] | select(.name | startswith("Moonfall-PanVK-Renderer-"))] | if length == 1 then .[0].name else error("Expected one PanVK renderer artifact") end')"
+          gh run download "$BASE_RENDERER_RUN" --repo "$GITHUB_REPOSITORY" --name "$artifact_name" --dir "$work/input"
+          (cd "$work/input" && sha256sum --check SHA256SUMS.txt)
+          base="$(find "$work/input" -maxdepth 1 -name '*.apk' -print -quit)"
+          test -n "$base"
+          base_commit="$(sed -n 's/^runtime_and_renderer_commit=//p' "$work/input/BUILD_INFO.txt")"
+          if [[ ! "$base_commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Renderer artifact has no full source commit" >&2
+            exit 1
+          fi
+          cmake -S ports/android/renderer -B "$work/proxy-build" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=Release -DTRIAEVUM_ANDROID_PROXY_ONLY=ON
+          cmake --build "$work/proxy-build" --target triaevum_vulkan
+          proxy="$work/proxy-build/turnip-libs/libtriaevum_vulkan.so"
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-all "$proxy"
+          python3 -m tools.android.mm3d_prebuilt_test "$work/stage" "$base" \
+            --source-commit "$base_commit" --verified-test-base --stage-with-proxy "$proxy"
+          gradle -p ports/android :app:assembleMcDebug --no-daemon --max-workers=2 \
+            -PtriaevumIsolatedTest=true \
+            -PtriaevumSdlSource="$PWD/.native-deps/sdl" -PtriaevumNativeStage="$work/stage/native" \
+            -PtriaevumForgePackage="$work/stage/assets"
+          python3 -m tools.android.mm3d_prebuilt_test "$work/stage" \
+            ports/android/app/build/outputs/apk/mc/debug/app-mc-debug.apk --source-commit "$base_commit"
+          echo "Updated GPU driver menu and Vulkan proxy. Preserved the verified optimized PanVK renderer." >> "$GITHUB_STEP_SUMMARY"
+          cp "$work/stage/provenance.txt" "$work/BUILD_INFO_EXTRA.txt"
       - name: Verify test package identity, ARM64 libraries and APK signature
         run: |
           set -euo pipefail
@@ -158,7 +253,7 @@ jobs:
           variant=Test
           if [[ "${{ inputs.prebuilt_runtime }}" == "true" ]]; then
             variant=PanVK-Loader-0.5.2
-          elif [[ "${{ inputs.registry_provider }}" == "true" ]]; then
+          elif [[ "${{ inputs.registry_provider }}" == "true" || "${{ inputs.launcher_update }}" == "true" ]]; then
             variant=PanVK-Renderer
             unzip -p "$apk" lib/arm64-v8a/libmm3d_registry_052.so | sha256sum |
               grep -F '7434016e8b28b35579b5e96aea1420637eb0a71d2ee1391ffc9f0de569f83b2f'
@@ -175,10 +270,14 @@ jobs:
           elif [[ "${{ inputs.registry_provider }}" == "true" ]]; then
             echo "registry_provider=Moonfall 0.5.2 ARM64" >> BUILD_INFO.txt
             echo "runtime_and_renderer_commit=$GITHUB_SHA" >> BUILD_INFO.txt
+          elif [[ "${{ inputs.launcher_update }}" == "true" ]]; then
+            cat "$RUNNER_TEMP/launcher-update/stage/provenance.txt" >> BUILD_INFO.txt
+            base_commit="$(sed -n 's/^base_renderer_test_commit=//p' "$RUNNER_TEMP/launcher-update/stage/provenance.txt")"
+            echo "runtime_and_renderer_commit=$base_commit" >> BUILD_INFO.txt
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Moonfall-${{ inputs.prebuilt_runtime && 'PanVK-Loader-0.5.2' || inputs.registry_provider && 'PanVK-Renderer' || 'Test' }}-${{ github.run_number }}-arm64
+          name: Moonfall-${{ inputs.prebuilt_runtime && 'PanVK-Loader-0.5.2' || inputs.registry_provider && 'PanVK-Renderer' || inputs.launcher_update && 'PanVK-Renderer-Menu-Fix' || 'Test' }}-${{ github.run_number }}-arm64
           path: ${{ runner.temp }}/mm3d-artifact/
           retention-days: 7
           if-no-files-found: error

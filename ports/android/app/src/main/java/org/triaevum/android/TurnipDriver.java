@@ -37,9 +37,13 @@ public final class TurnipDriver {
     // Keep IMPORTED and the original directory for existing Turnip installations.
     public enum Mode { BUNDLED, IMPORTED, PANVK, PANVK_BUNDLED, SYSTEM }
     public enum Gpu {
-        MALI, MALI_BUNDLED, MALI_BUNDLED_MANUAL, ADRENO_6XX, ADRENO, OTHER;
+        MALI, MALI_BUNDLED, MALI_BUNDLED_MANUAL, ADRENO_6XX, ADRENO, OTHER, UNKNOWN;
 
         public boolean allows(Mode mode) {
+            // A failed probe is different from a known unsupported GPU.
+            // Only explicitly imported drivers can be tried without a GPU ID.
+            if ((this == UNKNOWN || this == OTHER) &&
+                (mode == Mode.SYSTEM || mode == Mode.PANVK || mode == Mode.IMPORTED)) return true;
             switch (mode) {
                 case PANVK: return this == MALI || this == MALI_BUNDLED || this == MALI_BUNDLED_MANUAL;
                 case PANVK_BUNDLED: return this == MALI_BUNDLED || this == MALI_BUNDLED_MANUAL;
@@ -78,6 +82,7 @@ public final class TurnipDriver {
         try {
             System.loadLibrary("triaevum_vulkan");
             int family = systemGpuFamily();
+            if (family == 0) return fallbackGpu(org.triaevum.android.diagnostics.StartupDiagnostics.gpuName());
             if (family == -3) return Gpu.MALI_BUNDLED_MANUAL;
             if (family == -2) return Gpu.MALI_BUNDLED;
             if (family == -1) return Gpu.MALI;
@@ -89,14 +94,23 @@ public final class TurnipDriver {
         }
     }
 
+    static Gpu fallbackGpu(String description) {
+        if (description == null) return Gpu.UNKNOWN;
+        String renderer = description.toLowerCase(java.util.Locale.ROOT);
+        if (renderer.contains("mali") || renderer.contains("immortalis")) return Gpu.MALI;
+        if (renderer.contains("adreno")) return Gpu.ADRENO;
+        if (renderer.contains("xclipse") || renderer.contains("powervr")) return Gpu.OTHER;
+        return Gpu.UNKNOWN;
+    }
+
     public static boolean bundledAvailable(Context context) {
         return new File(context.getApplicationInfo().nativeLibraryDir, BUNDLED_DRIVER).isFile();
     }
 
-    public static Mode mode(Context context) {
+    public static Mode mode(Context context, Gpu gpu) {
         Mode configured = readMode(directory(context), imported(context));
         // BUNDLED is the historical default. Keep explicit System and ZIP selections.
-        return configured == Mode.BUNDLED ? automaticMode(systemGpu()) : configured;
+        return configured == Mode.BUNDLED ? automaticMode(gpu) : configured;
     }
 
     static Mode automaticMode(Gpu gpu) {
@@ -164,12 +178,13 @@ public final class TurnipDriver {
         if (selectedDiagnostic != null) return selectedDiagnostic;
         if (!available(context)) return "system_vulkan";
         File root = directory(context);
-        Mode mode = mode(context);
+        Gpu gpu = systemGpu();
+        Mode mode = mode(context, gpu);
         if (mode == Mode.SYSTEM ||
             (mode == Mode.IMPORTED && !imported(context)) ||
             (mode == Mode.PANVK && !panvkImported(context)) ||
             (mode == Mode.BUNDLED && !bundledAvailable(context))) return "system_vulkan";
-        if (!systemGpu().allows(mode)) return "system_vulkan";
+        if (!gpu.allows(mode)) return "system_vulkan";
         boolean panvk = mode == Mode.PANVK || mode == Mode.PANVK_BUNDLED;
         String kind = panvk ? "panvk" : "turnip";
         try {
@@ -208,6 +223,12 @@ public final class TurnipDriver {
     private static native boolean selectNative(String nativeDir, String driverDir, boolean bundled, boolean panvk);
     private static native int systemGpuFamily();
 
+    public static final class IncompatibleGpuException extends IOException {
+        IncompatibleGpuException(Gpu gpu, Mode mode) {
+            super("Driver " + mode + " does not match GPU " + gpu);
+        }
+    }
+
     public static Mode importZip(Context context, InputStream source) throws IOException, JSONException {
         if (!available(context)) throw new IOException("Custom Vulkan loader unavailable");
         return importZip(directory(context), source, systemGpu(), Build.VERSION.SDK_INT);
@@ -231,7 +252,12 @@ public final class TurnipDriver {
                 String path = entry.getName();
                 boolean panvk = path.substring(path.lastIndexOf('/') + 1).equals(PANVK_DRIVER);
                 Mode mode = panvk ? Mode.PANVK : Mode.IMPORTED;
-                if (!gpu.allows(mode)) throw new IOException("Driver package does not match the system GPU");
+                if (!gpu.allows(mode)) throw new IncompatibleGpuException(gpu, mode);
+                if ((gpu == Gpu.UNKNOWN || gpu == Gpu.OTHER) && !panvk) {
+                    String name = path.substring(path.lastIndexOf('/') + 1);
+                    if (!name.equals("libvulkan_freedreno.so") && !name.equals("vulkan.adreno.so") && !name.equals(DRIVER))
+                        throw new IOException("Cannot identify the Vulkan driver on an unknown GPU");
+                }
                 try (InputStream library = zip.getInputStream(entry)) {
                     install(root, library, panvk ? PANVK_DRIVER : DRIVER);
                 }

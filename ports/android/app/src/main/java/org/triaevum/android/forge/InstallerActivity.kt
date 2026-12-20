@@ -551,7 +551,6 @@ class InstallerActivity : Activity() {
     }
 
     private fun showGpuDrivers(gpu: TurnipDriver.Gpu) {
-        val mali = gpu.allows(TurnipDriver.Mode.PANVK)
         val modes = buildList {
             add(TurnipDriver.Mode.SYSTEM to R.string.forge_driver_use_system)
             if (gpu.allows(TurnipDriver.Mode.BUNDLED) && TurnipDriver.bundledAvailable(this@InstallerActivity))
@@ -563,10 +562,15 @@ class InstallerActivity : Activity() {
                     R.string.forge_panvk_try_bundled else R.string.forge_panvk_use_bundled
                 add(TurnipDriver.Mode.PANVK_BUNDLED to label)
             }
-            if (mali && TurnipDriver.panvkImported(this@InstallerActivity))
+            if (gpu.allows(TurnipDriver.Mode.PANVK) && TurnipDriver.panvkImported(this@InstallerActivity))
                 add(TurnipDriver.Mode.PANVK to R.string.forge_panvk_use_imported)
         }
-        val selectedMode = TurnipDriver.mode(this)
+        val selectedMode = TurnipDriver.mode(this, gpu)
+        val importLabel = when {
+            gpu == TurnipDriver.Gpu.UNKNOWN || gpu == TurnipDriver.Gpu.OTHER -> R.string.forge_driver_import
+            gpu.allows(TurnipDriver.Mode.PANVK) -> R.string.forge_panvk_import
+            else -> R.string.forge_turnip_import
+        }
         val builder = AlertDialog.Builder(this)
             .setTitle(R.string.forge_gpu_driver)
             .setSingleChoiceItems(modes.map { (mode, label) ->
@@ -586,16 +590,16 @@ class InstallerActivity : Activity() {
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
-        if (gpu != TurnipDriver.Gpu.OTHER) {
-            val label = if (mali) R.string.forge_panvk_import else R.string.forge_turnip_import
-            builder.setPositiveButton(label) { _, _ ->
-                val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("application/zip")
-                startActivityForResult(pick, PICK_GPU_DRIVER)
-            }
+        builder.setPositiveButton(importLabel) { _, _ ->
+            startActivityForResult(gpuDriverPickerIntent(), PICK_GPU_DRIVER)
         }
         builder.show()
     }
+
+    private fun gpuDriverPickerIntent() = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        .addCategory(Intent.CATEGORY_OPENABLE)
+        // A few document providers label .adpkg.zip as binary data.
+        .setType("*/*")
 
     private fun showGpuDriverResult(message: Int) {
         if (!isFinishing && !isDestroyed) {
@@ -621,6 +625,9 @@ class InstallerActivity : Activity() {
                     val input = contentResolver.openInputStream(uri) ?: error("No driver file")
                     val mode = input.use { TurnipDriver.importZip(this, it) }
                     if (mode == TurnipDriver.Mode.PANVK) R.string.forge_panvk_imported else R.string.forge_turnip_imported
+                } catch (error: TurnipDriver.IncompatibleGpuException) {
+                    Log.w(TAG, "Incompatible Vulkan driver", error)
+                    R.string.forge_driver_incompatible
                 } catch (error: Exception) {
                     Log.w(TAG, "Cannot import Vulkan driver", error)
                     R.string.forge_driver_import_failed

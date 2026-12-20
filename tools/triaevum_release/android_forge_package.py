@@ -391,7 +391,7 @@ def verify_packaged_apk(apk: Path, *, title: str, source_commit: str, signed: bo
     """
     if title_commit is None:
         title_commit = source_commit
-    elif not signed:
+    elif not signed and title_commit != source_commit:
         raise ValueError("A prebuilt title requires a signed Forge inventory")
     root = f"assets/{ASSET_ROOT}/"
     with zipfile.ZipFile(apk) as archive:
