@@ -90,6 +90,9 @@ Only import trusted packages. The selected library runs native code inside the g
   that release's test list. Kernel and window buffer compatibility vary.
   G52, G78AE, other Mali GPUs and 16 KiB systems default to system Vulkan.
   Explicit system and imported driver choices take precedence.
+- **Mali-G77, G610, G615 and G710** on 4 KiB systems can also choose
+  **Try bundled PanVK faux123 2.0.0 (experimental)** in builds from this revision.
+  Automatic selection still uses the system driver.
 - **Import PanVK ZIP** remains available on Mali. The bundled HAL is extracted
   to a versioned private code cache only when selected and checked against the
   upstream SHA-256 before loading. It never replaces an import or a system file.
@@ -101,7 +104,9 @@ Only import trusted packages. The selected library runs native code inside the g
 The ZIP must contain a single ARM64 library or a `meta.json` with
 `libraryName` beside the named library. The app checks `minApi` when present.
 The native loader verifies the requested Mesa driver ID, Vulkan 1.2 or newer,
-Android surface support and the swapchain extension. A rejected probe falls
+Android surface support and the swapchain extension. PanVK must also support
+the actual PICA image usages for RGBA8 color, R32_UINT shadow atomics and
+sampleable depth. A rejected probe falls
 back to system Vulkan. Turnip confirms the first queued frame. PanVK requires
 a successful PICA present after the preparation overlay ends. An interrupted
 trial uses system Vulkan on the next launch until explicitly retried.

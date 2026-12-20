@@ -145,10 +145,14 @@ public class TurnipDriverTest {
     @Test public void selectsOnlyTheEligibleBundledDriver() {
         assertEquals(Mode.PANVK_BUNDLED, TurnipDriver.automaticMode(Gpu.MALI_BUNDLED));
         assertEquals(Mode.BUNDLED, TurnipDriver.automaticMode(Gpu.ADRENO_6XX));
-        for (Gpu gpu : new Gpu[]{Gpu.MALI, Gpu.ADRENO, Gpu.OTHER})
+        for (Gpu gpu : new Gpu[]{Gpu.MALI, Gpu.MALI_BUNDLED_MANUAL, Gpu.ADRENO, Gpu.OTHER})
             assertEquals(Mode.SYSTEM, TurnipDriver.automaticMode(gpu));
         for (Gpu gpu : Gpu.values())
-            assertEquals(gpu == Gpu.MALI_BUNDLED, gpu.allows(Mode.PANVK_BUNDLED));
+            assertEquals(gpu == Gpu.MALI_BUNDLED || gpu == Gpu.MALI_BUNDLED_MANUAL, gpu.allows(Mode.PANVK_BUNDLED));
+        assertTrue(Gpu.MALI_BUNDLED_MANUAL.allows(Mode.PANVK));
+        assertTrue(Gpu.MALI_BUNDLED_MANUAL.allows(Mode.SYSTEM));
+        assertFalse(Gpu.MALI_BUNDLED_MANUAL.allows(Mode.IMPORTED));
+        assertFalse(Gpu.MALI_BUNDLED_MANUAL.allows(Mode.BUNDLED));
         assertTrue(Gpu.MALI_BUNDLED.allows(Mode.PANVK));
         assertFalse(Gpu.MALI_BUNDLED.allows(Mode.IMPORTED));
         assertFalse(Gpu.MALI_BUNDLED.allows(Mode.BUNDLED));

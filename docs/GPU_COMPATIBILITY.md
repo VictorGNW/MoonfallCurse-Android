@@ -15,6 +15,10 @@ No **Edge 60 com Mali-G615**, abra **Driver da GPU → Importar ZIP do PanVK** p
 
 Cada driver mantém seu próprio cache de pipelines. A primeira execução após uma troca pode demorar. Compare a mesma cena também na segunda sessão. Consulte os [detalhes do carregamento](../ports/android/MM3D.md#custom-vulkan-drivers-on-android-arm64).
 
+## Builds com a revisão de PanVK
+
+Em sistemas de **4 KiB** com Mali-G77, G610, G615 ou G710, o menu **Driver da GPU** também oferece **Testar PanVK faux123 2.0.0 integrado (experimental)**. A seleção automática continua no sistema. O pacote integrado permanece indisponível em sistemas de 16 KiB. Veja [como confirmar o driver e comparar resultados](renderer/PANVK.md).
+
 ## Evidência em aparelhos
 
 O caminho moderno solicita Vulkan 1.2. A [compatibilidade Vulkan 1.1](renderer/LEGACY_VULKAN_1_1.md) é experimental. A [matriz de testes](TEST_MATRIX.md) separa o que já foi observado das verificações pendentes.

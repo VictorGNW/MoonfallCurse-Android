@@ -11,6 +11,10 @@
 #include "fast/backends/startup_checkpoints.h"
 #include "ship/Context.h"
 
+#ifdef TRIAEVUM_MM3D_TEST_REGISTRY
+namespace Oot3dNativeGame { bool Mm3dRegistryProviderReady() noexcept; }
+#endif
+
 namespace {
 
 std::mutex installerPageMutex;
@@ -122,5 +126,9 @@ void InitializeAndroidGameHost() {
     }
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
+#ifdef TRIAEVUM_MM3D_TEST_REGISTRY
+    if (!Oot3dNativeGame::Mm3dRegistryProviderReady())
+        throw std::runtime_error("MM3D A32 registry failed its ABI or boundary checks");
+#endif
     SDL_Log("TriAevum game data: %s", root);
 }

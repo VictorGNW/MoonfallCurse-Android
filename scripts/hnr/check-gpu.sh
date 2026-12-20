@@ -10,6 +10,12 @@ flags=(-std=c++20 -Iinclude -Wall -Wextra -Werror -UNDEBUG -D_GLIBCXX_ASSERTIONS
 "$tmp/check"
 "${CXX:-g++}" "${flags[@]}" tests/gpu_copy_image_pool_tests.cpp -o "$tmp/pool"
 "$tmp/pool"
+"${CXX:-g++}" "${flags[@]}" ${VULKAN_INCLUDE:+-I"$VULKAN_INCLUDE"} \
+    tests/vulkan_frame_descriptors_tests.cpp -o "$tmp/descriptors"
+"$tmp/descriptors"
+"${CXX:-g++}" "${flags[@]}" -std=c++17 ${VULKAN_INCLUDE:+-I"$VULKAN_INCLUDE"} \
+    tests/panvk_target_tests.cpp -o "$tmp/targets"
+"$tmp/targets"
 
 # Compile the same selection policy for both platform contracts, without a driver.
 for platform in desktop android; do

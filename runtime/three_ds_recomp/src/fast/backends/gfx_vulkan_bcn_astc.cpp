@@ -17,6 +17,13 @@ alignas(uint32_t) const unsigned char kAstcEncoder[] = {
 #include "astc_encoder.spv.inc"
 #endif
 };
+alignas(uint32_t) const unsigned char kAstcEncoderFp32[] = {
+#if TRIAEVUM_SPIRV_PACK_EMBED
+#embed "../extension/third_party/bcn_layer/astc_encoder_fp32.spv"
+#else
+#include "astc_encoder_fp32.spv.inc"
+#endif
+};
 TRIAEVUM_SPIRV_PACK_EMBED_END
 
 constexpr uint32_t kMaxSetsPerFrame = 128;
@@ -39,13 +46,20 @@ bool GfxRenderingAPIVulkan::CreateBcnAstcPipeline() {
 
     VkShaderModule module = VK_NULL_HANDLE;
     try {
-        const std::array bindings{
-            VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT},
-            VkDescriptorSetLayoutBinding{1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT},
-        };
         VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        setInfo.bindingCount = static_cast<uint32_t>(bindings.size());
-        setInfo.pBindings = bindings.data();
+        setInfo.bindingCount = static_cast<uint32_t>(BcnAstc::kBindings.size());
+        setInfo.pBindings = BcnAstc::kBindings.data();
+        if (mBcnAstcPush) {
+            setInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+            VkDescriptorSetLayoutSupport support{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT};
+            const auto query = reinterpret_cast<PFN_vkGetDescriptorSetLayoutSupport>(
+                vkGetDeviceProcAddr(mDevice, "vkGetDescriptorSetLayoutSupport"));
+            if (query) query(mDevice, &setInfo, &support);
+            if (!support.supported) {
+                mBcnAstcPush = nullptr;
+                setInfo.flags = 0;
+            }
+        }
         CheckVk(vkCreateDescriptorSetLayout(mDevice, &setInfo, nullptr, &mBcnAstcSetLayout),
                 "vkCreateDescriptorSetLayout(BCn ASTC)");
         const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, 2 * sizeof(int32_t)};
@@ -57,10 +71,12 @@ bool GfxRenderingAPIVulkan::CreateBcnAstcPipeline() {
         CheckVk(vkCreatePipelineLayout(mDevice, &layout, nullptr, &mBcnAstcPipelineLayout),
                 "vkCreatePipelineLayout(BCn ASTC)");
 
-        std::array<uint32_t, sizeof(kAstcEncoder) / sizeof(uint32_t)> code;
-        std::memcpy(code.data(), kAstcEncoder, sizeof(kAstcEncoder));
+        const bool fp32 = mBcnAstcEncoder == BcnAstc::Encoder::Float32;
+        const auto size = fp32 ? sizeof(kAstcEncoderFp32) : sizeof(kAstcEncoder);
+        std::array<uint32_t, std::max(sizeof(kAstcEncoder), sizeof(kAstcEncoderFp32)) / sizeof(uint32_t)> code;
+        std::memcpy(code.data(), fp32 ? kAstcEncoderFp32 : kAstcEncoder, size);
         VkShaderModuleCreateInfo shader{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        shader.codeSize = sizeof(kAstcEncoder);
+        shader.codeSize = size;
         shader.pCode = code.data();
         CheckVk(vkCreateShaderModule(mDevice, &shader, nullptr, &module), "vkCreateShaderModule(BCn ASTC)");
         VkComputePipelineCreateInfo pipeline{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
@@ -69,7 +85,7 @@ bool GfxRenderingAPIVulkan::CreateBcnAstcPipeline() {
         pipeline.stage.module = module;
         pipeline.stage.pName = "main";
         pipeline.layout = mBcnAstcPipelineLayout;
-        CheckVk(vkCreateComputePipelines(mDevice, VK_NULL_HANDLE, 1, &pipeline, nullptr, &mBcnAstcPipeline),
+        CheckVk(vkCreateComputePipelines(mDevice, mPipelineCache, 1, &pipeline, nullptr, &mBcnAstcPipeline),
                 "vkCreateComputePipelines(BCn ASTC)");
     } catch (const std::exception& error) {
         DestroyBcnAstcPipeline();
@@ -78,7 +94,7 @@ bool GfxRenderingAPIVulkan::CreateBcnAstcPipeline() {
     if (module != VK_NULL_HANDLE)
         vkDestroyShaderModule(mDevice, module, nullptr);
     if (mBcnAstcPipeline != VK_NULL_HANDLE)
-        std::fprintf(stderr, "TRIAEVUM_BCN_ASTC mode=active\n");
+        std::fprintf(stderr, "TRIAEVUM_BCN_ASTC mode=active descriptors=%s\n", mBcnAstcPush ? "push" : "pool");
     return mBcnAstcPipeline != VK_NULL_HANDLE;
 }
 
@@ -106,6 +122,7 @@ void GfxRenderingAPIVulkan::ResetBcnAstcFrame(FrameResources& frame, bool shutdo
         frame.AstcIdleFrames = 0;
     }
     frame.AstcInputUsed = frame.AstcOutputUsed = 0;
+    frame.AstcMipCount = 0;
     if (frame.AstcDescriptorPool == VK_NULL_HANDLE)
         return;
     if (shutdown) {
@@ -121,7 +138,7 @@ bool GfxRenderingAPIVulkan::TryUploadBcnAsAstc(
     TextureRecord& texture, std::span<const uint8_t> pixels,
     std::span<const uint8_t> lowerLevels, uint32_t width, uint32_t height,
     uint32_t mipLevels, VkFormat rgbaFormat) {
-    if (!mBcnAstcEnabled || !mFrameActive || !mipLevels || mipLevels > kMaxMipLevels ||
+    if (mBcnAstcEncoder == BcnAstc::Encoder::None || !mFrameActive || !mipLevels || mipLevels > kMaxMipLevels ||
         !width || !height || width > 4096 || height > 4096 ||
         (rgbaFormat != VK_FORMAT_R8G8B8A8_UNORM && rgbaFormat != VK_FORMAT_R8G8B8A8_SRGB))
         return false;
@@ -164,6 +181,9 @@ bool GfxRenderingAPIVulkan::TryUploadBcnAsAstc(
         return false;
 
     auto& frame = mFrameResources[mCurrentFrame];
+    // Replacing the descriptor pool must not lift the per-slot upload limit.
+    if (mBcnAstcPush && frame.AstcMipCount + mipLevels > kMaxSetsPerFrame)
+        return false;
     std::array<VkDescriptorSet, kMaxMipLevels> sets{};
     BufferAllocation input;
     BufferAllocation output;
@@ -174,7 +194,7 @@ bool GfxRenderingAPIVulkan::TryUploadBcnAsAstc(
         Renderer3ds::FitsUpload(inputBudget, inputStart, inputSize) &&
         Renderer3ds::FitsUpload(outputBudget, outputStart, outputSize);
     try {
-        if (frame.AstcDescriptorPool == VK_NULL_HANDLE) {
+        if (!mBcnAstcPush && frame.AstcDescriptorPool == VK_NULL_HANDLE) {
             const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSetsPerFrame * 2};
             VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
             pool.maxSets = kMaxSetsPerFrame;
@@ -183,16 +203,18 @@ bool GfxRenderingAPIVulkan::TryUploadBcnAsAstc(
             CheckVk(vkCreateDescriptorPool(mDevice, &pool, nullptr, &frame.AstcDescriptorPool),
                     "vkCreateDescriptorPool(BCn ASTC)");
         }
-        std::array<VkDescriptorSetLayout, kMaxMipLevels> layouts;
-        layouts.fill(mBcnAstcSetLayout);
-        VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        allocation.descriptorPool = frame.AstcDescriptorPool;
-        allocation.descriptorSetCount = mipLevels;
-        allocation.pSetLayouts = layouts.data();
-        const VkResult allocated = vkAllocateDescriptorSets(mDevice, &allocation, sets.data());
-        if (allocated == VK_ERROR_OUT_OF_POOL_MEMORY || allocated == VK_ERROR_FRAGMENTED_POOL)
-            return false;
-        CheckVk(allocated, "vkAllocateDescriptorSets(BCn ASTC)");
+        if (!mBcnAstcPush) {
+            std::array<VkDescriptorSetLayout, kMaxMipLevels> layouts;
+            layouts.fill(mBcnAstcSetLayout);
+            VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            allocation.descriptorPool = frame.AstcDescriptorPool;
+            allocation.descriptorSetCount = mipLevels;
+            allocation.pSetLayouts = layouts.data();
+            const VkResult allocated = vkAllocateDescriptorSets(mDevice, &allocation, sets.data());
+            if (allocated == VK_ERROR_OUT_OF_POOL_MEMORY || allocated == VK_ERROR_FRAGMENTED_POOL)
+                return false;
+            CheckVk(allocated, "vkAllocateDescriptorSets(BCn ASTC)");
+        }
 
         if (pooled && frame.AstcInput.Buffer) {
             input = frame.AstcInput;
@@ -245,17 +267,6 @@ bool GfxRenderingAPIVulkan::TryUploadBcnAsAstc(
         std::memcpy(static_cast<uint8_t*>(input.Mapped) + mip.Input.offset, source.data(), source.size());
         mip.Input.buffer = input.Buffer;
         mip.Output.buffer = output.Buffer;
-        std::array<VkWriteDescriptorSet, 2> writes{};
-        const VkDescriptorBufferInfo* infos[] = {&mip.Input, &mip.Output};
-        for (uint32_t binding = 0; binding < writes.size(); ++binding) {
-            writes[binding] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            writes[binding].dstSet = sets[level];
-            writes[binding].dstBinding = binding;
-            writes[binding].descriptorCount = 1;
-            writes[binding].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            writes[binding].pBufferInfo = infos[binding];
-        }
-        vkUpdateDescriptorSets(mDevice, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
     }
 
     EndNativePicaRenderPass(PicaPassEnd::Upload);
@@ -269,8 +280,9 @@ bool GfxRenderingAPIVulkan::TryUploadBcnAsAstc(
     std::array<VkBufferImageCopy, kMaxMipLevels> copies{};
     for (uint32_t level = 0; level < mipLevels; ++level) {
         const auto& mip = mips[level];
-        vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, mBcnAstcPipelineLayout,
-                                0, 1, &sets[level], 0, nullptr);
+        BcnAstc::Bind(mDevice, command, mBcnAstcPipelineLayout, mBcnAstcPush, sets[level], mip.Input, mip.Output);
+        mAstcRgbaBytes += mip.Input.range;
+        mAstcBlockBytes += mip.Output.range;
         vkCmdPushConstants(command, mBcnAstcPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
                            sizeof(mip.Extent), mip.Extent.data());
         vkCmdDispatch(command, (mip.BlocksX + 7) / 8, (mip.BlocksY + 7) / 8, 1);
@@ -280,6 +292,8 @@ bool GfxRenderingAPIVulkan::TryUploadBcnAsAstc(
                                      static_cast<uint32_t>(mip.Extent[1]), 1};
     }
 
+    frame.AstcMipCount += mipLevels;
+    mAstcMips += mipLevels;
     VkBufferMemoryBarrier blocks{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     blocks.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     blocks.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;

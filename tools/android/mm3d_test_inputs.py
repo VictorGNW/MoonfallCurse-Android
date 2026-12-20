@@ -128,7 +128,32 @@ def translated_sources(work, root, titles):
     return out
 
 
-def prepare(work, registry_zip=None):
+def fetch_provider(work):
+    from tools.android import mm3d_prebuilt_test as base
+    from tools.android.android_elf_checks import dynamic_symbols
+    import re
+
+    apk = work / "base.apk"
+    download("https://github.com/VictorGNW/MoonfallCurse-Android/releases/download/v0.5.2/"
+             "Moonfall-Curse-0.5.2-arm64.apk", apk)
+    if sha256_file(apk) != base.BASE_SHA256:
+        raise ValueError("Unexpected 0.5.2 APK")
+    cert = (base.ROOT / "ports/android/signing/mm3d-apk-cert.sha256").read_text().strip()
+    base.verify_apk("apksigner", apk, cert)
+    base.verify_payload(apk)
+    provider = work / "libmm3d_registry_052.so"
+    with zipfile.ZipFile(apk) as source:
+        provider.write_bytes(source.read(base.LIB + "libTriAevum.so"))
+    apk.unlink()
+    exports, _ = dynamic_symbols(provider.read_bytes())
+    bridge = base.ROOT / "ports/android/runtime/mm3d_registry_provider.cpp"
+    required = set(re.findall(r'"(_ZN15Oot3dNativeGame\w+)"', bridge.read_text()))
+    if len(required) != 6 or not required <= exports:
+        raise ValueError(f"Unexpected 0.5.2 provider ABI: {required - exports}")
+    print("Verified 0.5.2 registry API", sha256_file(provider), flush=True)
+
+
+def prepare(work, registry_zip=None, use_provider=False):
     work.mkdir(parents=True, exist_ok=False)
     registry = None
     if registry_zip is not None:
@@ -145,6 +170,11 @@ def prepare(work, registry_zip=None):
     if forge.forbidden_data(data, forge.load_json_object(forge.DEFAULT_POLICY)):
         raise ValueError("Game content found in the reference data")
     translated = translated_sources(work, root, catalogue["titles"])
+    if use_provider:
+        fetch_provider(work)
+        (work / "translated-sources").symlink_to(translated.resolve(), target_is_directory=True)
+        (work / "desktop-reference").symlink_to(root.resolve(), target_is_directory=True)
+        return
     if registry is None:
         registry = embedded_registry(work, desktop) or unpack(work, "registry", desktop)
     registries = [p.parent for p in registry.rglob("registry.cpp")
@@ -161,9 +191,11 @@ def prepare(work, registry_zip=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work", type=Path)
-    parser.add_argument("--registry-zip", type=Path, help="Local copy of the original SHA-pinned A32 archive")
+    registry = parser.add_mutually_exclusive_group()
+    registry.add_argument("--test-registry-provider", action="store_true")
+    registry.add_argument("--registry-zip", type=Path, help="Local copy of the original SHA-pinned A32 archive")
     args = parser.parse_args()
     try:
-        prepare(args.work, args.registry_zip)
+        prepare(args.work, args.registry_zip, args.test_registry_provider)
     except ValueError as error:
         parser.error(str(error))

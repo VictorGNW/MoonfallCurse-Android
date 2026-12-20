@@ -93,6 +93,15 @@ run_verify("${WORK_DIR}" _result _output)
 if(NOT _result EQUAL 0)
     message(FATAL_ERROR "the re-patched copy is not fully patched:\n${_output}")
 endif()
+# A cached NRI must also handle a device without a timestamp clock.
+unpatch("Source/VK/DeviceVK.hpp"
+    "timestampFrequencyHz = nriTimestampFrequency(limits.timestampPeriod)"
+    "timestampFrequencyHz = uint64_t(1e9 / double(limits.timestampPeriod) + 0.5)")
+run_verify("${WORK_DIR}" _result _output)
+if(_result EQUAL 0 OR NOT _output MATCHES "nri_android_platform Vulkan timestamps not applied")
+    message(FATAL_ERROR "verification did not detect unsafe timestamp conversion: ${_output}")
+endif()
+
 # A cached NRI that still narrows the framebuffer limit directly must fail.
 unpatch("Source/VK/DeviceVK.hpp"
     "attachmentMaxDim = nriDimension(std::min(limits.maxFramebufferWidth, limits.maxFramebufferHeight))"

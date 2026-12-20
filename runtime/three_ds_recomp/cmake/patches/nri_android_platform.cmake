@@ -67,3 +67,24 @@ if(patched EQUAL -1)
     string(REPLACE "${old}" "${new}" source "${source}")
     file(WRITE "${path}" "${source}")
 endif()
+
+# PanVK on pre-v10 Mali can report timestampPeriod == 0 and no timestamp
+# bits. NRI computes the frequency even when no queue supports timestamps.
+# Avoid converting infinity to uint64_t. Keep the queue feature checks intact.
+set(old [=[        m_Desc.other.timestampFrequencyHz = uint64_t(1e9 / double(limits.timestampPeriod) + 0.5);]=])
+set(new [=[        constexpr auto nriTimestampFrequency = [](double period) -> uint64_t {
+            if (!(period > 0.0)) return 0;
+            const double hz = 1e9 / period + 0.5;
+            return hz < double(UINT64_MAX) ? uint64_t(hz) : 0;
+        };
+        static_assert(nriTimestampFrequency(0.0) == 0 && nriTimestampFrequency(2.5) == 400000000);
+        m_Desc.other.timestampFrequencyHz = nriTimestampFrequency(limits.timestampPeriod);]=])
+string(FIND "${source}" "${new}" patched)
+if(patched EQUAL -1)
+    string(FIND "${source}" "${old}" location)
+    if(location EQUAL -1)
+        message(FATAL_ERROR "Pinned NRI timestamp calculation changed; review the zero-period guard")
+    endif()
+    string(REPLACE "${old}" "${new}" source "${source}")
+    file(WRITE "${path}" "${source}")
+endif()

@@ -34,6 +34,8 @@ struct NativeDynamicState {
     }
 };
 
+enum class NativeSetScope { Reset, SamePipeline, SharedLayout };
+
 // Two immutable sets in the current recording scope. A/B/A needs a bind
 // but no update. The caller invalidates continuity on any layout, pool,
 // command buffer, rendering scope or frame change.
@@ -50,12 +52,13 @@ template <class Resource, class Set, size_t N> struct NativeSetHistory {
         bool Write, Bind;
     };
 
-    Result Select(bool continuous, const Key& key, Set unused, bool allowRebind = true) {
-        if (!continuous) {
+    Result Select(NativeSetScope scope, const Key& key, Set unused, bool allowRebind = true) {
+        const bool pipelineChanged = scope == NativeSetScope::SharedLayout;
+        if (scope == NativeSetScope::Reset || (pipelineChanged && !allowRebind)) {
             Entries[0].Handle = {};
             Entries[1].Handle = {};
         } else if (Entries[Current].Handle && Entries[Current].Resources == key) {
-            return { Entries[Current].Handle, false, false };
+            return { Entries[Current].Handle, false, pipelineChanged };
         }
         Current ^= 1U;
         auto& next = Entries[Current];

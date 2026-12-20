@@ -14,6 +14,11 @@
 #include <functional>
 #include <memory>
 #include "fast/backends/gpu_copy_image_pool.h"
+#include "fast/backends/vulkan_frame_descriptors.h"
+#include "fast/backends/vulkan_texture_samplers.h"
+#ifdef __ANDROID__
+#include "fast/backends/vulkan_bcn_astc.h"
+#endif
 #include "fast/backends/pica_mip_transfer.h"
 #include "fast/backends/pica_pass_stats.h"
 #include "fast/renderer3ds/mobile_memory.h"
@@ -477,8 +482,7 @@ public:
         // The last frame a draw resolved this record: the texture cache
         // releases records no draw samples (ReleaseIdleNativePicaTextures).
         uint64_t LastUsedFrame = 0;
-        // The sampler belongs to the permanent GPU-copy sampler cache, not to
-        // this record: DestroyTexture and RecreateSampler leave it alone.
+        // The device owns shared samplers until shutdown.
         bool SamplerShared = false;
     };
 
@@ -539,7 +543,7 @@ public:
         std::optional<VkDeviceSize> SurfaceLightingUniformOffset;
         Renderer3ds::PicaSurfaceLightingUniforms SurfaceLightingUniforms;
         Renderer3ds::PicaBalancedSurfaceUploadCache BalancedSurfaceUniforms;
-        VkDescriptorPool DescriptorPool = VK_NULL_HANDLE;
+        VulkanFrameDescriptors Descriptors;
         std::map<TextureDescriptorKey, VkDescriptorSet> TextureDescriptorSets;
         std::vector<uint64_t> NativePicaCompletionIds;
         std::vector<TextureRecord> RetiredTextures;
@@ -550,6 +554,7 @@ public:
         std::vector<BufferAllocation> RetiredVertexBuffers;
 #ifdef __ANDROID__
         VkDescriptorPool AstcDescriptorPool = VK_NULL_HANDLE;
+        uint32_t AstcMipCount = 0;
         std::vector<BufferAllocation> RetiredAstcBuffers;
         BufferAllocation AstcInput, AstcOutput;
         VkDeviceSize AstcInputUsed = 0, AstcOutputUsed = 0;
@@ -1090,6 +1095,7 @@ public:
     // native render scope, before the picture is drawn.
     void PaintNativePicaPictureBars(const Renderer3ds::PicaCanvasSurround& bars);
     void CreateFrameResources();
+    void ReportPanvkDescriptors() const;
     void EnsureFrameUniformCapacity(VkDeviceSize bytes, VkDeviceSize alignment);
     // Grows the current frame's vertex/upload arena so `bytes` fit at the
     // next 16-byte offset; returns that offset.
@@ -1399,13 +1405,16 @@ public:
     VkInstance mInstance = VK_NULL_HANDLE;
     VkSurfaceKHR mSurface = VK_NULL_HANDLE;
     VkPhysicalDevice mPhysicalDevice = VK_NULL_HANDLE;
+    VkDriverId mVulkanDriverId{};
     VkPhysicalDeviceMemoryProperties mMemoryProperties{};
     bool mMobileUma = false;
+    bool mPanvkDescriptors = false;
     bool mExactColorCapture = false;
     bool mBatchCopyRegions = false;
     uint64_t mSharedGeometryBytes = 0;
     uint64_t mSharedUniformBytes = 0;
     uint64_t mAstcArenaHits = 0;
+    uint64_t mAstcRgbaBytes = 0, mAstcBlockBytes = 0, mAstcMips = 0;
     uint64_t mArenaReclaimedBytes = 0;
     uint32_t mVulkanInstanceApiVersion = VK_API_VERSION_1_2;
     bool mVulkan11Compatibility = false;
@@ -1461,7 +1470,8 @@ public:
     NativePicaPreparationCounters mNativePicaPreparationCounters;
     bool mNativePicaPreparationSummaryLogged = false;
 #ifdef __ANDROID__
-    bool mBcnAstcEnabled = false;
+    BcnAstc::Encoder mBcnAstcEncoder = BcnAstc::Encoder::None;
+    PFN_vkCmdPushDescriptorSetKHR mBcnAstcPush = nullptr;
     bool mBcnAstcSrgbSupported = false;
     bool mBcnAstcPipelineAttempted = false;
     bool mBcnAstcUploadFailureLogged = false;
@@ -1947,8 +1957,9 @@ public:
     bool mGpuCopyImagePoolConfigured = false;
     std::atomic<bool> mGpuCopyImagePoolDeviceLost{false};
     std::mutex mGpuCopyImagePoolMutex;
-    std::unordered_map<Fast::GpuCopySamplerKey, VkSampler, Fast::GpuCopySamplerKeyHash>
-        mGpuCopySamplerCache;
+    VulkanTextureSamplers mTextureSamplers;
+    uint32_t mPanvkSamplerLimit = 0;
+    uint64_t mPanvkSamplerHits = 0, mPanvkSamplerCreations = 0;
     void ConfigureGpuCopyImagePool();
     bool AcquireGpuCopyImage(const Fast::GpuCopyImagePoolKey& key, PooledGpuCopyImage& image);
     void ReleaseGpuCopyImage(const Fast::GpuCopyImagePoolKey& key, const PooledGpuCopyImage& image);
@@ -1956,9 +1967,8 @@ public:
         std::vector<Fast::GpuCopyImagePool<PooledGpuCopyImage>::Evicted>&& evicted);
     void TrimGpuCopyImagePool();
     void ReleaseGpuCopyImagePool();
-    void ReleaseGpuCopySamplerCache();
     VkSamplerCreateInfo BuildTextureSamplerInfo(const TextureRecord& texture) const;
-    VkSampler AcquireSharedGpuCopySampler(const TextureRecord& texture);
+    VkSampler AcquireSharedSampler(const VkSamplerCreateInfo& info, bool gpuCopy);
     // Why a view that carries producer references cannot be served from the
     // immutable GPU copy. None of these is allowed to pass as a GPU result.
     enum class GpuTextureCopyFallback : uint8_t {

@@ -65,7 +65,8 @@ android {
         targetSdk = 35
         ndk { abiFilters += "arm64-v8a" }
         // Whether ForgePackage.prepare demands the publisher signature of the
-        // Forge package (A5). Only a signed release turns it on; the dev
+        // Forge package (A5). Signed releases and tests with a signed prebuilt
+        // require it. The dev
         // flavor and unsigned release candidates carry unsigned packages.
         buildConfigField("boolean", "VERIFY_FORGE_PACKAGE", "false")
     }
@@ -106,6 +107,9 @@ android {
             if (providers.gradleProperty("triaevumIsolatedTest").orNull == "true") {
                 applicationIdSuffix = ".test"
                 versionNameSuffix = "-test"
+                if (providers.gradleProperty("triaevumSignedPrebuilt").orNull == "true") {
+                    buildConfigField("boolean", "VERIFY_FORGE_PACKAGE", "true")
+                }
             }
         }
         getByName("release") {

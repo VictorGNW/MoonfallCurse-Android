@@ -43,6 +43,9 @@ endfunction()
 oot3d_nri_require("Source/VK/DeviceVK.hpp"
     "attachmentMaxDim = nriDimension(std::min(limits.maxFramebufferWidth, limits.maxFramebufferHeight))"
     "nri_android_platform Vulkan dimensions")
+oot3d_nri_require("Source/VK/DeviceVK.hpp"
+    "timestampFrequencyHz = nriTimestampFrequency(limits.timestampPeriod)"
+    "nri_android_platform Vulkan timestamps")
 oot3d_nri_require("CMakeLists.txt"
     "if(NOT (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL \"Linux\" OR APPLE OR ANDROID))"
     "nri_android_platform")

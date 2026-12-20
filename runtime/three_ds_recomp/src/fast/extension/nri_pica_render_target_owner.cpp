@@ -4,6 +4,7 @@
 
 #include "fast/extension/nri_interop_context.h"
 #include "fast/extension/pica_attachment_formats.h"
+#include "fast/renderer3ds/pica_vulkan_targets.h"
 
 #include <cstdlib>
 #include <string_view>
@@ -54,22 +55,14 @@ bool NriPicaRenderTargetOwner::Create(
         return image != VK_NULL_HANDLE;
     };
 
-    const VkImageUsageFlags colorUsage =
-        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-        VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-        VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-        VK_IMAGE_USAGE_SAMPLED_BIT;
+    using Targets = Renderer3ds::PicaVulkanTargets;
     const VkImageUsageFlags guideUsage =
         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
         VK_IMAGE_USAGE_TRANSFER_DST_BIT |
         VK_IMAGE_USAGE_SAMPLED_BIT;
-    const VkImageUsageFlags depthUsage =
-        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-        VK_IMAGE_USAGE_SAMPLED_BIT;
     const bool instrumented = !desc.Attachments.NativeColorOnly();
     const bool baseCreated =
-        create(VK_FORMAT_R8G8B8A8_UNORM, colorUsage, VK_SAMPLE_COUNT_1_BIT, images.Color) &&
+        create(VK_FORMAT_R8G8B8A8_UNORM, Targets::Color, VK_SAMPLE_COUNT_1_BIT, images.Color) &&
         (!instrumented ||
          (create(VK_FORMAT_R8G8B8A8_UNORM, guideUsage, VK_SAMPLE_COUNT_1_BIT, images.NormalGuide) &&
           create(VK_FORMAT_R8G8B8A8_UNORM, guideUsage, VK_SAMPLE_COUNT_1_BIT, images.MaterialGuide) &&
@@ -77,10 +70,8 @@ bool NriPicaRenderTargetOwner::Create(
           create(VK_FORMAT_R8G8B8A8_UNORM, guideUsage, VK_SAMPLE_COUNT_1_BIT, images.AmbientGuide) &&
           create(VK_FORMAT_R8G8B8A8_UNORM, guideUsage, VK_SAMPLE_COUNT_1_BIT, images.FogGuide) &&
           create(PicaGeometryGuideFormat(), guideUsage, VK_SAMPLE_COUNT_1_BIT, images.OutlineGeometryGuide))) &&
-        create(VK_FORMAT_R32_UINT,
-               VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-               VK_SAMPLE_COUNT_1_BIT, images.Shadow) &&
-        create(desc.DepthFormat, depthUsage, VK_SAMPLE_COUNT_1_BIT, images.Depth);
+        create(VK_FORMAT_R32_UINT, Targets::Shadow, VK_SAMPLE_COUNT_1_BIT, images.Shadow) &&
+        create(desc.DepthFormat, Targets::Depth, VK_SAMPLE_COUNT_1_BIT, images.Depth);
     if (!baseCreated) {
         Destroy(images);
         images = {};

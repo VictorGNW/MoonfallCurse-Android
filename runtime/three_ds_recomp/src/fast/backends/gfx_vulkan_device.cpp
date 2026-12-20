@@ -259,6 +259,7 @@ void GfxRenderingAPIVulkan::PickPhysicalDevice() {
     mPeakFrameVertexBytes = 0;
     mFrameVertexArenaGrowths = 0;
     mSharedGeometryBytes = mSharedUniformBytes = mAstcArenaHits = mArenaReclaimedBytes = 0;
+    mAstcRgbaBytes = mAstcBlockBytes = mAstcMips = 0;
 #ifdef __ANDROID__
     VkFormatProperties color{};
     vkGetPhysicalDeviceFormatProperties(mPhysicalDevice, VK_FORMAT_R8G8B8A8_UNORM, &color);
@@ -455,6 +456,15 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
     if (hasPipelineLibraryExtensions) {
         properties2.pNext = &libraryProperties;
     }
+#ifdef __ANDROID__
+    const bool hasPushDescriptors = hasVulkan12 && hasExtension(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+    VkPhysicalDevicePushDescriptorPropertiesKHR pushProperties{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
+    if (hasPushDescriptors) {
+        pushProperties.pNext = properties2.pNext;
+        properties2.pNext = &pushProperties;
+    }
+#endif
     if (hasVulkan12 || hasExtension(VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME)) {
         driverProperties.pNext = properties2.pNext;
         properties2.pNext = &driverProperties;
@@ -463,6 +473,7 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
         RequiredInstanceCommand<PFN_vkGetPhysicalDeviceProperties2>(mInstance, "vkGetPhysicalDeviceProperties2")(
             mPhysicalDevice, &properties2);
     }
+    mVulkanDriverId = driverProperties.driverID;
 #if defined(__ANDROID__)
     const uint32_t effectiveApi = std::min(deviceProperties.apiVersion, mVulkanInstanceApiVersion);
     mHudGpuInfo =
@@ -477,6 +488,11 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
         driverProperties.driverID, deviceProperties.deviceName);
 #if defined(__ANDROID__)
     startupPresentation.Configure(driverProperties.driverID == VK_DRIVER_ID_MESA_PANVK, driverProperties.driverInfo);
+    const char* panvkDescriptors = std::getenv("TRIAEVUM_PANVK_DESCRIPTORS");
+    mPanvkDescriptors = hasVulkan12 && driverProperties.driverID == VK_DRIVER_ID_MESA_PANVK &&
+                        (!panvkDescriptors || std::string_view(panvkDescriptors) != "0");
+    mPanvkSamplerLimit = mPanvkDescriptors ? std::min(256U, limits.maxSamplerAllocationCount / 8U) : 0U;
+    mPanvkSamplerHits = mPanvkSamplerCreations = 0;
     StartupCheckpointf("vulkan_startup gpl=%u panvk_guard=%u async_present=%u", unsigned(libraryPolicy.Enabled),
                        unsigned(startupPresentation.GuardStartup()), unsigned(queuePlan.AsynchronousPresent));
 #endif
@@ -679,27 +695,31 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
     mBcnAstcUploadFailureLogged = false;
     const char* bcnOptOut = std::getenv("TRIAEVUM_DISABLE_BCN_TRANSCODING");
     const bool bcnRequested = bcnOptOut == nullptr || std::string_view(bcnOptOut) != "1";
-    constexpr VkFormatFeatureFlags astcRequired = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
-        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
     VkFormatProperties astcProperties{};
     vkGetPhysicalDeviceFormatProperties(mPhysicalDevice, VK_FORMAT_ASTC_4x4_UNORM_BLOCK, &astcProperties);
-    mBcnAstcEnabled = bcnRequested && hasVulkan12 && mPicaTransferCaps.Compute &&
-                      supportedFeatures.features.textureCompressionASTC_LDR == VK_TRUE &&
-                      vulkan12.shaderFloat16 == VK_TRUE && vulkan12.shaderInt8 == VK_TRUE &&
-                      (astcProperties.optimalTilingFeatures & astcRequired) == astcRequired;
-    if (mBcnAstcEnabled) {
+    mBcnAstcEncoder = BcnAstc::SelectEncoder(bcnRequested, hasVulkan12, mPicaTransferCaps.Compute,
+        driverProperties.driverID, supportedFeatures.features, vulkan12, astcProperties.optimalTilingFeatures);
+    const bool bcnEnabled = mBcnAstcEncoder != BcnAstc::Encoder::None;
+    mBcnAstcSrgbSupported = false;
+    if (bcnEnabled) {
         features.textureCompressionASTC_LDR = VK_TRUE;
         vkGetPhysicalDeviceFormatProperties(mPhysicalDevice, VK_FORMAT_ASTC_4x4_SRGB_BLOCK, &astcProperties);
-        mBcnAstcSrgbSupported = (astcProperties.optimalTilingFeatures & astcRequired) == astcRequired;
+        mBcnAstcSrgbSupported = BcnAstc::Sampleable(astcProperties.optimalTilingFeatures);
         mBcnAstcBufferAlignment = std::max<VkDeviceSize>(16U, limits.minStorageBufferOffsetAlignment);
         mBcnAstcMaxBufferRange = limits.maxStorageBufferRange;
     }
-    std::fprintf(stderr, "TRIAEVUM_BCN_ASTC mode=%s\n",
-                 mBcnAstcEnabled ? "available" : (bcnRequested ? "unsupported" : "disabled"));
+    bool pushAstc = BcnAstc::CanPush(mPanvkDescriptors, mBcnAstcEncoder, hasPushDescriptors,
+                                     pushProperties.maxPushDescriptors);
+    const bool addPushExtension = pushAstc && std::none_of(extensions.begin(), extensions.end(),
+        [](const char* name) { return std::strcmp(name, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) == 0; });
+    if (addPushExtension) extensions.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+    std::fprintf(stderr, "TRIAEVUM_BCN_ASTC mode=%s encoder=%s\n",
+                 bcnEnabled ? "available" : (bcnRequested ? "unsupported" : "disabled"),
+                 !bcnEnabled ? "none" : (mBcnAstcEncoder == BcnAstc::Encoder::Float16 ? "fp16" : "fp32"));
 #endif
     vulkan12 = Renderer3ds::PicaVulkan12Features(vulkan12);
 #ifdef __ANDROID__
-    vulkan12.shaderInt8 = mBcnAstcEnabled ? VK_TRUE : VK_FALSE;
+    vulkan12.shaderInt8 = bcnEnabled ? VK_TRUE : VK_FALSE;
 #endif
     mNisVulkanFeaturesEnabled =
         features.shaderStorageImageWriteWithoutFormat == VK_TRUE &&
@@ -750,8 +770,24 @@ void GfxRenderingAPIVulkan::CreateLogicalDevice() {
         featureChain = &enabledShadingRate;
     }
     createInfo.pNext = featureChain;
-    CheckVk(vkCreateDevice(mPhysicalDevice, &createInfo, nullptr, &mDevice), "vkCreateDevice");
+    auto createResult = vkCreateDevice(mPhysicalDevice, &createInfo, nullptr, &mDevice);
 #ifdef __ANDROID__
+    if (createResult == VK_ERROR_EXTENSION_NOT_PRESENT && addPushExtension) {
+        pushAstc = false;
+        extensions.pop_back();
+        createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+        createResult = vkCreateDevice(mPhysicalDevice, &createInfo, nullptr, &mDevice);
+    }
+#endif
+    CheckVk(createResult, "vkCreateDevice");
+#ifdef __ANDROID__
+    mBcnAstcPush = pushAstc ? reinterpret_cast<PFN_vkCmdPushDescriptorSetKHR>(
+        vkGetDeviceProcAddr(mDevice, "vkCmdPushDescriptorSetKHR")) : nullptr;
+    if (driverProperties.driverID == VK_DRIVER_ID_MESA_PANVK) {
+        const auto bits = graphicsQueueCount ? queueFamilyProperties[mGraphicsQueueFamily].timestampValidBits : 0U;
+        std::fprintf(stderr, "TRIAEVUM_PANVK descriptors=%u astc_push=%u timestamp_bits=%u timestamp_period_ns=%g\n",
+                     unsigned(mPanvkDescriptors), unsigned(mBcnAstcPush != nullptr), bits, limits.timestampPeriod);
+    }
     std::fprintf(stderr, "TRIAEVUM_VULKAN_PROFILE mode=%s\n",
                  mVulkan11Compatibility ? "compatibility_1_1" : "modern");
 #endif
@@ -1843,7 +1879,7 @@ VkExtent2D GfxRenderingAPIVulkan::ChooseExtent(const VkSurfaceCapabilitiesKHR& c
 }
 
 VkFormat GfxRenderingAPIVulkan::FindDepthFormat() const {
-    const auto format = Extension::FindPicaDepthFormat(mPhysicalDevice);
+    const auto format = Extension::FindPicaDepthFormat(mPhysicalDevice, mVulkanDriverId);
     std::fprintf(stderr, "TRIAEVUM_VULKAN_DEPTH_FORMAT format=%u\n", unsigned(format));
     return format;
 }

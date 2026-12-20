@@ -1,8 +1,5 @@
 option(TRIAEVUM_ANDROID_TURNIP "Support imported Mesa Turnip and PanVK drivers on Android ARM64" ON)
-function(triaevum_enable_turnip runtime_target)
-    if(NOT TRIAEVUM_ANDROID_TURNIP)
-        return()
-    endif()
+function(triaevum_add_vulkan_proxy)
     include(FetchContent)
     block()
         set(BUILD_SHARED_LIBS OFF)
@@ -25,7 +22,8 @@ function(triaevum_enable_turnip runtime_target)
 
     add_library(triaevum_vulkan SHARED "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/android_vulkan_loader.cpp" "${dispatch}")
     target_compile_features(triaevum_vulkan PRIVATE cxx_std_17)
-    target_include_directories(triaevum_vulkan PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_include_directories(triaevum_vulkan PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../../runtime/three_ds_recomp/include")
     target_link_libraries(triaevum_vulkan PRIVATE adrenotools dl log)
     add_dependencies(triaevum_vulkan main_hook)
     set_target_properties(triaevum_vulkan main_hook hook_impl PROPERTIES
@@ -34,7 +32,14 @@ function(triaevum_enable_turnip runtime_target)
     foreach(turnip_library IN ITEMS triaevum_vulkan main_hook hook_impl)
         target_link_options(${turnip_library} PRIVATE "LINKER:-z,max-page-size=16384")
     endforeach()
+endfunction()
 
+function(triaevum_enable_turnip runtime_target)
+    if(NOT TRIAEVUM_ANDROID_TURNIP)
+        return()
+    endif()
+    triaevum_add_vulkan_proxy()
+    find_library(vulkan_stub NAMES vulkan REQUIRED)
     # The final runtime links the Vulkan users from the shared renderer and Forge.
     # Wrap their direct calls. SDL and NRI load the same proxy by its absolute path.
     target_link_libraries(${runtime_target} PRIVATE triaevum_vulkan)

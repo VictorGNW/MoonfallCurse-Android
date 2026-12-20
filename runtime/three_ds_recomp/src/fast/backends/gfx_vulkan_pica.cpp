@@ -14,6 +14,7 @@
 #include <string>
 #include "fast/extension/native_ui_overlay.h"
 #include "fast/renderer3ds/title_shader_preparation.h"
+#include "fast/renderer3ds/pica_vulkan_targets.h"
 
 namespace Fast {
 
@@ -688,11 +689,7 @@ GfxRenderingAPIVulkan::GetOrCreateNativePicaRenderTarget(
                 "vkBindImageMemory(native PICA target)");
         };
         createImage(
-            VK_FORMAT_R8G8B8A8_UNORM,
-            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_FORMAT_R8G8B8A8_UNORM, Renderer3ds::PicaVulkanTargets::Color,
             VK_SAMPLE_COUNT_1_BIT, target.ColorImage,
             target.ColorMemory);
         if (instrumented) {
@@ -734,17 +731,11 @@ GfxRenderingAPIVulkan::GetOrCreateNativePicaRenderTarget(
                         VK_SAMPLE_COUNT_1_BIT, target.OutlineGeometryGuideImage, target.OutlineGeometryGuideMemory);
         }
         createImage(
-            VK_FORMAT_R32_UINT,
-            VK_IMAGE_USAGE_STORAGE_BIT |
-                VK_IMAGE_USAGE_SAMPLED_BIT |
-                VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+            VK_FORMAT_R32_UINT, Renderer3ds::PicaVulkanTargets::Shadow,
             VK_SAMPLE_COUNT_1_BIT, target.ShadowImage,
             target.ShadowMemory);
         createImage(
-            mDepthFormat,
-            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-                VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                VK_IMAGE_USAGE_SAMPLED_BIT,
+            mDepthFormat, Renderer3ds::PicaVulkanTargets::Depth,
             VK_SAMPLE_COUNT_1_BIT, target.DepthImage,
             target.DepthMemory);
         if (mNativePicaSampleCount != VK_SAMPLE_COUNT_1_BIT) {
@@ -2794,26 +2785,18 @@ void GfxRenderingAPIVulkan::PaintNativePicaPictureBars(
 }
 
 VkDescriptorSet GfxRenderingAPIVulkan::AllocateNativePicaDescriptorSet() {
-    VkDescriptorSetAllocateInfo allocation{
-        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    allocation.descriptorPool = mFrameResources[mCurrentFrame].DescriptorPool;
-    allocation.descriptorSetCount = 1;
-    allocation.pSetLayouts = &mNativePicaDescriptorSetLayout;
     VkDescriptorSet descriptor = VK_NULL_HANDLE;
-    CheckNativeVk(vkAllocateDescriptorSets(mDevice, &allocation, &descriptor),
+    CheckNativeVk(mFrameResources[mCurrentFrame].Descriptors.Allocate(
+                      mDevice, mNativePicaDescriptorSetLayout, descriptor),
                   "vkAllocateDescriptorSets(native PICA)");
     return descriptor;
 }
 
 VkDescriptorSet
 GfxRenderingAPIVulkan::AllocateNativePicaScanoutDescriptorSet() {
-    VkDescriptorSetAllocateInfo allocation{
-        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    allocation.descriptorPool = mFrameResources[mCurrentFrame].DescriptorPool;
-    allocation.descriptorSetCount = 1;
-    allocation.pSetLayouts = &mNativePicaScanoutDescriptorSetLayout;
     VkDescriptorSet descriptor = VK_NULL_HANDLE;
-    CheckNativeVk(vkAllocateDescriptorSets(mDevice, &allocation, &descriptor),
+    CheckNativeVk(mFrameResources[mCurrentFrame].Descriptors.Allocate(
+                      mDevice, mNativePicaScanoutDescriptorSetLayout, descriptor),
                   "vkAllocateDescriptorSets(native PICA scanout)");
     return descriptor;
 }

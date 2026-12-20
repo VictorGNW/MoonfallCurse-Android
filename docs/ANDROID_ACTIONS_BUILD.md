@@ -8,6 +8,20 @@ O [workflow de teste](https://github.com/VictorGNW/MoonfallCurse-Android/actions
 
 O APK usa a assinatura de depuração do SDK. O certificado de teste pode mudar entre execuções. Preserve os dados de teste antes de substituir uma instalação com certificado diferente. O teste não usa as chaves do publisher e não deve ser distribuído como atualização. O artefato `Moonfall-Test-<número>-arm64` inclui o APK verificado pelo `apksigner`, certificado público, SHA-256 e identificação da revisão. O Actions retém o ZIP por sete dias.
 
+### Teste com o renderizador PanVK recompilado
+
+Para incluir as [otimizações internas do PanVK](renderer/PANVK.md), abra **Run workflow** no fluxo de teste, selecione a branch `panvk-compat-performance` e marque apenas `registry_provider`. Procure o artefato `Moonfall-PanVK-Renderer-<número>-arm64`. Em `BUILD_INFO.txt`, confira se `runtime_and_renderer_commit` corresponde a `source_commit`.
+
+O fluxo compila o runtime, o renderizador Vulkan/NRI, o carregador, o módulo do título, o Forge e o aplicativo. O módulo do título vem das fontes verificadas do catálogo desktop. O registro A32 vem da biblioteca ARM64 já compilada do APK oficial 0.5.2. O fluxo confere o certificado e o SHA-256 do APK, a assinatura e o inventário do Forge original, os seis símbolos necessários e o SHA-256 da biblioteca. A cópia extra, `libmm3d_registry_052.so`, aumenta o tamanho da instalação. A versão de teste utiliza o inventário do Forge gerado para o novo runtime e a assinatura de depuração do APK.
+
+Na inicialização, o runtime abre essa biblioteca por caminho absoluto, em escopo local. O código de compatibilidade verifica cada ponto de entrada e sua continuação e todos os locais obrigatórios de iluminação. Uma falha interrompe a inicialização. Confira a mensagem `MM3D A32 0.5.2: verified` no arquivo `data/logs/native-stderr.log` da instalação de teste. O funcionamento no aparelho depende do carregador do Android e da compatibilidade binária da versão 0.5.2. A opção fica restrita aos testes ARM64 isolados. Para a compilação de publicação, mantenha o registro em código-fonte.
+
+### Teste do carregador PanVK com o runtime da versão 0.5.2
+
+Na execução manual do workflow de teste, marque `prebuilt_runtime` para gerar `Moonfall-PanVK-Loader-0.5.2-<número>-arm64`. O Gradle compila a interface da revisão escolhida e o NDK compila o carregador Vulkan. O APK usa o mesmo identificador `.test` descrito acima. Essa opção dispensa o ZIP A32 porque reutiliza o runtime, o renderizador e o módulo do título da [versão 0.5.2](https://github.com/VictorGNW/MoonfallCurse-Android/releases/tag/v0.5.2). As alterações internas de renderização da branch só entram na compilação completa.
+
+O processo verifica o SHA-256 e o certificado do APK de origem, a assinatura do Forge, as revisões do runtime e do título e os símbolos exportados pelo carregador. O teste mantém a verificação do Forge no aparelho. Confira a origem de cada componente em `BUILD_INFO.txt`.
+
 ## Atualização assinada
 
 1. Abra [Actions → Moonfall Curse Android APK](https://github.com/VictorGNW/MoonfallCurse-Android/actions/workflows/android-apk-artifact.yml) e selecione **Run workflow**.

@@ -54,4 +54,9 @@ for mode in base sgsr pure combined; do
     done
 done
 "$shader/spirv-val" --target-env vulkan1.2 "$ext/third_party/bcn_layer/astc_encoder.spv"
+fp32="$ext/third_party/bcn_layer/astc_encoder_fp32.spv"
+"$shader/spirv-val" --target-env vulkan1.2 "$fp32"
+"$shader/spirv-dis" "$fp32" -o "$tmp/astc-fp32.spvasm"
+grep -q 'OpCapability Int8' "$tmp/astc-fp32.spvasm"
+if grep 'OpCapability' "$tmp/astc-fp32.spvasm" | grep -vE 'OpCapability (Shader|Int8)$'; then exit 1; fi
 echo 'Scanout, SGSR, BCn DDS and ASTC SPIR-V: ok'

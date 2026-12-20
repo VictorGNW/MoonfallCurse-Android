@@ -67,7 +67,7 @@ def host_llvm(ndk: Path) -> Path:
     return hosts[0]
 
 
-def stage(runtime: Path, title: Path, forge: Path, ndk: Path, output: Path) -> None:
+def stage(runtime: Path, title: Path, forge: Path, ndk: Path, output: Path, provider: Path | None = None) -> None:
     llvm = host_llvm(ndk)
     exe = ".exe" if (llvm / "bin/llvm-readelf.exe").is_file() else ""
     readelf, strip = llvm / f"bin/llvm-readelf{exe}", llvm / f"bin/llvm-strip{exe}"
@@ -124,6 +124,13 @@ def stage(runtime: Path, title: Path, forge: Path, ndk: Path, output: Path) -> N
         subprocess.run([strip, "--strip-all", target], check=True)
         print(f"{BUNDLED_TURNIP_LIBRARY}: {target.stat().st_size} bytes; dependencies {sorted(needed)}")
     stage_panvk(output, turnip[0] in source)
+    registry = destination / "libmm3d_registry_052.so"
+    if provider is not None:
+        shutil.copyfile(provider, registry)
+        if hashlib.sha256(registry.read_bytes()).hexdigest() != "7434016e8b28b35579b5e96aea1420637eb0a71d2ee1391ffc9f0de569f83b2f":
+            raise ValueError("Unexpected MM3D registry provider")
+    else:
+        registry.unlink(missing_ok=True)
     # 16 KiB LOAD alignment, one NDK for the project, and libc++ symbol closure.
     problems = check_stage(destination)
     if problems:
@@ -138,5 +145,6 @@ if __name__ == "__main__":
                         help="libtriaevum_forge.so from the Rust Forge (crates/forge-android)")
     parser.add_argument("--ndk", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--test-registry-provider", type=Path)
     args = parser.parse_args()
-    stage(args.runtime_build, args.title_module, args.forge_library, args.ndk, args.output)
+    stage(args.runtime_build, args.title_module, args.forge_library, args.ndk, args.output, args.test_registry_provider)

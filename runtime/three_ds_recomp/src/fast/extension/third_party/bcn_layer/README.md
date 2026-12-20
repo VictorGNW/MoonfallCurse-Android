@@ -15,7 +15,13 @@ slangc astc_encoder.slang -entry main -target glsl -line-directive-mode none \
     -D DISABLE_RECONSTRUCTION -o /tmp/moonfall-astc.comp
 glslc --target-env=vulkan1.2 -O /tmp/moonfall-astc.comp -o astc_encoder.spv
 spirv-val --target-env vulkan1.2 astc_encoder.spv
+slangc astc_encoder.slang -entry main -target glsl -line-directive-mode none \
+    -D DISABLE_RECONSTRUCTION -D ASTC_USE_FP32 -o /tmp/moonfall-astc-fp32.comp
+glslc --target-env=vulkan1.2 -O /tmp/moonfall-astc-fp32.comp -o astc_encoder_fp32.spv
+spirv-val --target-env vulkan1.2 astc_encoder_fp32.spv
 ```
 
-The SPIR-V declares Float16 and Int8. Both descriptor bindings are standard
-32-bit storage buffers and the push constant contains two 32-bit dimensions.
+The original SPIR-V declares Float16 and Int8. The PanVK variant uses 32-bit
+weights and requires only Int8 in addition to the core Shader capability.
+Both use the same 32-bit storage buffers, two 32-bit push constant dimensions
+and block packer. Rounding can change quantized weights between variants.

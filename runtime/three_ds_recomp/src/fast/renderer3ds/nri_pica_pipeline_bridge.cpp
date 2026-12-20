@@ -279,7 +279,7 @@ struct NriPicaPipelineBridge::Impl {
     struct {
         uint64_t Draws = 0, Native = 0, DirectMaterials = 0, ComplexMaterials = 0;
         uint64_t GeometryBindsSaved = 0, PoolBindsSaved = 0;
-        uint64_t BindsSaved = 0, SetsSaved = 0, SetsRebound = 0, ViewsSaved = 0;
+        uint64_t BindsSaved = 0, SetsSaved = 0, SetsRebound = 0, CrossPipelineSets = 0, ViewsSaved = 0;
         uint64_t DynamicSaved = 0, ImageLookupsSaved = 0;
         uint64_t Frame = 0;
     } Stats;
@@ -312,6 +312,7 @@ struct NriPicaPipelineBridge::Impl {
     bool OwnedDraws = false;
     bool PreferOwnedUploads = false;
     bool RebindSets = true;
+    bool ReuseSetsAcrossPipelines = false;
     bool PipelineLibrariesEnabled = false;
     bool PipelineLibrariesAvailable = false;
     bool PreferFastPipelineCompilation = false;
@@ -363,7 +364,7 @@ bool NriPicaPipelineBridge::Initialize(
 #else
     if (config.FrameSlotCount == 0U ||
         config.DescriptorSetsPerPool == 0U ||
-        config.DescriptorSetsPerPool > std::numeric_limits<uint32_t>::max() / 9U) {
+        config.DescriptorSetsPerPool > std::numeric_limits<uint32_t>::max() / kTextureSlotCount) {
         mImpl->Reason = "NRI PICA execution configuration is invalid";
         return false;
     }
@@ -431,6 +432,7 @@ bool NriPicaPipelineBridge::Initialize(
     mImpl->PreferOwnedUploads = config.PreferOwnedUploads;
     const char* rebind = std::getenv("TRIAEVUM_NRI_SET_REBIND");
     mImpl->RebindSets = !rebind || std::string_view(rebind) != "0";
+    mImpl->ReuseSetsAcrossPipelines = config.ReuseSetsAcrossPipelines;
     mImpl->PipelineLibrariesEnabled = config.PipelineLibrariesEnabled;
     mImpl->PipelineLibrariesAvailable =
         config.PipelineLibrariesEnabled || config.PipelineLibrariesAvailable;
@@ -1071,13 +1073,14 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
             stderr,
             "TRIAEVUM_HNR frame=%llu draws=%llu native_geometry=%llu pipeline_binds_saved=%llu "
             "descriptor_sets_saved=%llu descriptor_sets_rebound=%llu uniform_views_saved=%llu direct_materials=%llu "
-            "complex_materials=%llu "
+            "complex_materials=%llu descriptor_sets_cross_pipeline=%llu "
             "dynamic_commands_saved=%llu image_lookups_saved=%llu geometry_binds_saved=%llu pool_binds_saved=%llu\n",
             static_cast<unsigned long long>(desc.FrameId), static_cast<unsigned long long>(stats.Draws),
             static_cast<unsigned long long>(stats.Native), static_cast<unsigned long long>(stats.BindsSaved),
             static_cast<unsigned long long>(stats.SetsSaved), static_cast<unsigned long long>(stats.SetsRebound),
             static_cast<unsigned long long>(stats.ViewsSaved), static_cast<unsigned long long>(stats.DirectMaterials),
             static_cast<unsigned long long>(stats.ComplexMaterials),
+            static_cast<unsigned long long>(stats.CrossPipelineSets),
             static_cast<unsigned long long>(stats.DynamicSaved),
             static_cast<unsigned long long>(stats.ImageLookupsSaved),
             static_cast<unsigned long long>(stats.GeometryBindsSaved),
@@ -1333,59 +1336,40 @@ bool NriPicaPipelineBridge::BindOwnedDraw(
 
     nri::DescriptorSet* set =
         descriptorPool.Sets[frame.Used % mImpl->DescriptorSetsPerPool];
-    const std::array<nri::UpdateDescriptorRangeDesc, kPicaNriDescriptorBindings.size()> updates{{
-        {set, 0, 0, &constantBuffers[0], 1},
-        {set, 1, 0, &textures[0], 1},
-        {set, 2, 0, &textures[1], 1},
-        {set, 3, 0, &textures[2], 1},
-        {set, 4, 0, &constantBuffers[1], 1},
-        {set, 5, 0, &storage, 1},
-        {set, 6, 0, &constantBuffers[2], 1},
-        {set, 7, 0, &samplers[0], 1},
-        {set, 8, 0, &samplers[1], 1},
-        {set, 9, 0, &samplers[2], 1},
-        {set, 10, 0, &textures[3], 1},
-        {set, 11, 0, &samplers[3], 1},
-        {set, 12, 0, &constantBuffers[3], 1},
-        {set, 13, 0, &textures[4], 1},
-        {set, 14, 0, &samplers[4], 1},
-        {set, 15, 0, &constantBuffers[4], 1},
-        {set, 16, 0, &constantBuffers[5], 1},
-        {set, 17, 0, &constantBuffers[6], 1},
-        {set, 18, 0, &textures[5], 1},
-        {set, 19, 0, &textures[6], 1},
-        {set, 20, 0, &textures[7], 1},
-        {set, 21, 0, &samplers[5], 1},
-        {set, 22, 0, &samplers[6], 1},
-        {set, 23, 0, &samplers[7], 1},
-        {set, 24, 0, &textures[8], 1},
-        {set, 25, 0, &samplers[8], 1},
-        {set, 27, 0, &textures[9], 1},
-        {set, 28, 0, &samplers[9], 1},
-        {set, 29, 0, &textures[10], 1},
-        {set, 30, 0, &samplers[10], 1},
-        // The draw's seam data, or the frame's fallback view.
-        {set, 26, 0, &seamBuffer, 1},
-    }};
     auto& last = mImpl->Last;
-    const bool samePipeline = desc.NativeGeometry && last.Command == command &&
-                              last.Pipeline == pipeline->second.get();
-    // Include storage and seam views. Only the unused set may be written.
-    decltype(last.Sets)::Key resources;
-    for (size_t i = 0; i < updates.size(); ++i)
-        resources[i] = updates[i].descriptors[0];
-    const auto selected =
-        last.Sets.Select(samePipeline && last.Pool == descriptorPool.Pool, resources, set, mImpl->RebindSets);
+    const bool sameRecording = desc.NativeGeometry && last.Command == command;
+    const bool samePipeline = sameRecording && last.Pipeline == pipeline->second.get();
+    // All owned pipelines use DescriptorLayout. Rebind the immutable set on
+    // a switch, while restoring the pipeline, root constants and dynamic state.
+    auto scope = NativeSetScope::Reset;
+    if (sameRecording && last.Pool == descriptorPool.Pool) {
+        if (samePipeline) scope = NativeSetScope::SamePipeline;
+        else if (mImpl->ReuseSetsAcrossPipelines) scope = NativeSetScope::SharedLayout;
+    }
+    // Key by shader binding, including the storage image and seam view.
+    // Build the 31 range writes only on a miss. Never write into a live set.
+    const auto resources = std::to_array<const nri::Descriptor*>({
+        constantBuffers[0], textures[0], textures[1], textures[2], constantBuffers[1], storage, constantBuffers[2],
+        samplers[0], samplers[1], samplers[2], textures[3], samplers[3], constantBuffers[3], textures[4], samplers[4],
+        constantBuffers[4], constantBuffers[5], constantBuffers[6], textures[5], textures[6], textures[7],
+        samplers[5], samplers[6], samplers[7], textures[8], samplers[8], seamBuffer,
+        textures[9], samplers[9], textures[10], samplers[10],
+    });
+    const auto selected = last.Sets.Select(scope, resources, set, mImpl->RebindSets);
     if (selected.Write) {
+        std::array<nri::UpdateDescriptorRangeDesc, kPicaNriDescriptorBindings.size()> updates;
+        for (uint32_t range = 0; range < updates.size(); ++range)
+            updates[range] = {set, range, 0, &resources[kPicaNriDescriptorBindings[range].Binding], 1};
         ++frame.Used;
         core->UpdateDescriptorRanges(updates.data(), static_cast<uint32_t>(updates.size()));
-        if (!samePipeline || last.Pool != descriptorPool.Pool)
-            core->CmdSetDescriptorPool(*command, *descriptorPool.Pool);
-        else ++stats.PoolBindsSaved;
     } else {
         ++stats.SetsSaved;
         stats.SetsRebound += selected.Bind;
+        stats.CrossPipelineSets += !samePipeline;
     }
+    if (!samePipeline || last.Pool != descriptorPool.Pool)
+        core->CmdSetDescriptorPool(*command, *descriptorPool.Pool);
+    else if (selected.Write) ++stats.PoolBindsSaved;
     if (!samePipeline) {
         core->CmdSetPipelineLayout(*command, nri::BindPoint::GRAPHICS, *mImpl->DescriptorLayout);
         core->CmdSetPipeline(*command, *pipeline->second);

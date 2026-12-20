@@ -35,6 +35,19 @@ class AndroidReleaseRecipeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             recipe("oot3d", environ={}, isolated_test=True, **ARGS)
 
+    def test_prebuilt_registry_only_allowed_in_isolated_mm3d(self):
+        provider = Path("/test/libmm3d_registry_052.so")
+        args = dict(ARGS, a32_registry=None, test_registry_provider=provider)
+        plan = {step: command for step, command, _ in recipe("mm3d", environ={}, isolated_test=True, **args)}
+        self.assertIn(f"-DTRIAEVUM_MM3D_TEST_REGISTRY={provider}", plan["runtime configure"])
+        self.assertIn("oot3d_native_game", plan["runtime build"])
+        self.assertIn(str(provider), plan["stage"])
+        self.assertIn(":app:assembleMcDebug", plan["apk"])
+        with self.assertRaises(ValueError):
+            recipe("mm3d", environ={}, **args)
+        with self.assertRaises(ValueError):
+            recipe("mm3d", environ={}, isolated_test=True, test_registry_provider=provider, **ARGS)
+
     def test_mc_recipe(self):
         result = steps("mm3d")
         self.assertIn("-DTRIAEVUM_ANDROID_TITLE=mm3d", result["title configure"][0])
