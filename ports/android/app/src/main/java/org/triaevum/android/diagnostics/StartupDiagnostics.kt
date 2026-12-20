@@ -236,7 +236,8 @@ object StartupDiagnostics {
     }
 
     /** The GPU's vendor, renderer and driver version string, from a throwaway 1x1 GLES context. */
-    private fun gpuName(): String? = try {
+    @JvmStatic
+    fun gpuName(): String? = try {
         val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
         val version = IntArray(2)
         if (display == EGL14.EGL_NO_DISPLAY || !EGL14.eglInitialize(display, version, 0, version, 1)) {

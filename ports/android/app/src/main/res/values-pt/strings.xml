@@ -94,6 +94,8 @@
     <string name="forge_panvk_use_bundled">Automático · PanVK faux123 2.0.0 integrado (experimental)</string>
     <string name="forge_panvk_try_bundled">Testar PanVK faux123 2.0.0 integrado (experimental)</string>
     <string name="forge_panvk_use_imported">Usar PanVK importado (experimental)</string>
+    <string name="forge_driver_import">Importar driver (ZIP)</string>
+    <string name="forge_driver_incompatible">O driver não é compatível com esta GPU. Use PanVK em Mali ou Immortalis e Turnip em Adreno. A seleção anterior foi mantida.</string>
     <string name="forge_panvk_import">Importar ZIP do PanVK</string>
     <string name="forge_panvk_imported">PanVK importado. O jogo vai testar o driver na próxima abertura. Se a inicialização parar antes do primeiro quadro do jogo após a preparação, a próxima abertura usará o driver do sistema.</string>
     <string name="forge_driver_import_failed">Não foi possível importar o ZIP. Confira se o pacote ARM64 corresponde à GPU e à versão do Android. Use PanVK em Mali e Turnip em Adreno.</string>

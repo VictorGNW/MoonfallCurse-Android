@@ -10,9 +10,11 @@ O APK usa a assinatura de depuração do SDK. O certificado de teste pode mudar 
 
 ### Teste com o renderizador PanVK recompilado
 
-Para incluir as [otimizações internas do PanVK](renderer/PANVK.md), abra **Run workflow** no fluxo de teste, selecione a branch `panvk-compat-performance` e marque apenas `registry_provider`. Procure o artefato `Moonfall-PanVK-Renderer-<número>-arm64`. Em `BUILD_INFO.txt`, confira se `runtime_and_renderer_commit` corresponde a `source_commit`.
+Para compilar o renderizador com o registro A32 r18 de fontes verificadas, abra **Run workflow** no fluxo de teste, selecione a branch `panvk-compat-performance` e mantenha `registry_provider`, `prebuilt_runtime` e `launcher_update` desmarcados. Sem um bundle configurado, o Actions baixa e valida por SHA-256 o registro r18 publicado, depois recompila runtime, título, Forge e renderizador a partir do código-fonte. Procure o artefato `Moonfall-Test-<número>-arm64`. Em `BUILD_INFO.txt`, confira `source_commit` e `runtime_and_renderer_commit`.
 
-O fluxo compila o runtime, o renderizador Vulkan/NRI, o carregador, o módulo do título, o Forge e o aplicativo. O módulo do título vem das fontes verificadas do catálogo desktop. O registro A32 vem da biblioteca ARM64 já compilada do APK oficial 0.5.2. O fluxo confere o certificado e o SHA-256 do APK, a assinatura e o inventário do Forge original, os seis símbolos necessários e o SHA-256 da biblioteca. A cópia extra, `libmm3d_registry_052.so`, aumenta o tamanho da instalação. A versão de teste utiliza o inventário do Forge gerado para o novo runtime e a assinatura de depuração do APK.
+Esse APK de teste usa assinatura debug e não consulta as chaves privadas do publisher nem a chave Ed25519 do pacote Forge. O workflow verifica o inventário Forge junto com os binários ARM64 antes de publicar o artefato. `registry_provider` é outro modo de teste: ele substitui o A32 de fontes pela biblioteca de compatibilidade extraída e verificada do APK 0.5.2, portanto não gera nem recompila o r18.
+
+Para usar o modo `registry_provider`, marque essa opção e deixe as outras desmarcadas. Ele compila o runtime, renderizador Vulkan/NRI, carregador, título e Forge, mas usa a API A32 compilada do APK oficial 0.5.2. O workflow confere o certificado e o SHA-256 do APK, a assinatura e o inventário Forge original, os seis símbolos necessários e o hash da biblioteca. A cópia extra `libmm3d_registry_052.so` aumenta a instalação. Esse caminho testa as otimizações PanVK com o provedor anterior e não gera nem recompila o r18.
 
 Na inicialização, o runtime abre essa biblioteca por caminho absoluto, em escopo local. O código de compatibilidade verifica cada ponto de entrada e sua continuação e todos os locais obrigatórios de iluminação. Uma falha interrompe a inicialização. Confira a mensagem `MM3D A32 0.5.2: verified` no arquivo `data/logs/native-stderr.log` da instalação de teste. O funcionamento no aparelho depende do carregador do Android e da compatibilidade binária da versão 0.5.2. A opção fica restrita aos testes ARM64 isolados. Para a compilação de publicação, mantenha o registro em código-fonte.
 
@@ -21,6 +23,10 @@ Na inicialização, o runtime abre essa biblioteca por caminho absoluto, em esco
 Na execução manual do workflow de teste, marque `prebuilt_runtime` para gerar `Moonfall-PanVK-Loader-0.5.2-<número>-arm64`. O Gradle compila a interface da revisão escolhida e o NDK compila o carregador Vulkan. O APK usa o mesmo identificador `.test` descrito acima. Essa opção dispensa o ZIP A32 porque reutiliza o runtime, o renderizador e o módulo do título da [versão 0.5.2](https://github.com/VictorGNW/MoonfallCurse-Android/releases/tag/v0.5.2). As alterações internas de renderização da branch só entram na compilação completa.
 
 O processo verifica o SHA-256 e o certificado do APK de origem, a assinatura do Forge, as revisões do runtime e do título e os símbolos exportados pelo carregador. O teste mantém a verificação do Forge no aparelho. Confira a origem de cada componente em `BUILD_INFO.txt`.
+
+### Atualizar o menu de driver sobre o renderizador já compilado
+
+Para uma correção pequena da interface de driver sem recompilar os módulos A32, abra **Run workflow**, marque apenas `launcher_update` e deixe `base_renderer_run` no valor padrão `50613986803` (execução verificada que gerou o renderizador PanVK atual). O workflow confere o APK-base, recompila o menu e o carregador Vulkan, preserva o renderizador e o título, e verifica novamente o inventário Forge. Procure `Moonfall-PanVK-Renderer-Menu-Fix-<número>-arm64`; o APK é de teste com assinatura debug e não exige chaves privadas.
 
 ## Atualização assinada
 
@@ -58,6 +64,21 @@ desktop-reference/  # pacote de release desktop correto, com manifesto e fontes 
 ```
 
 A distribuição de material de jogo protegido deve respeitar os direitos aplicáveis. Não armazenar ROMs nem credenciais nesse ZIP. Se os diretórios estiverem ausentes, o build termina antes de qualquer APK ser publicado.
+
+Para gerar de novo o A32 r18 com título próprio, siga a seção [Pipeline](MOONFALL_CURSE.md#pipeline-reproducible-outside-the-repository): extraia ExHeader, `code.bin` e RomFS da sua cópia, monte o manifesto e inventário de funções, combine os limites de patch com as entradas suplementares e rode `generate_aot.py`. A geração precisa desses dados específicos do título, mas não precisa de chave de assinatura. Depois passe as três pastas ao comando local abaixo. `a32-registry` deve conter o diretório gerado `a32_generated_overlay_r18` e os arquivos de registro exigidos pelo runtime.
+
+```sh
+args=(python3 -I tools/android/android_release.py --title mm3d --isolated-test \
+  --work /tmp/mm3d-test --ndk "$ANDROID_NDK_HOME" \
+  --source-commit "$(git rev-parse HEAD)" \
+  --a32-registry /caminho/a32_generated_overlay_r18 \
+  --translated-sources /caminho/translated-sources \
+  --reference-package /caminho/desktop-reference)
+"${args[@]}" --check
+"${args[@]}" --run
+```
+
+O APK resultante usa assinatura debug e passa pela validação Forge de teste. Para deixar o Actions usar esse r18 recém-gerado, publique um ZIP contendo `translated-sources/`, `a32-registry/` e `desktop-reference/` num endpoint HTTPS acessível ao workflow. Configure `MM3D_PUBLISHER_BUNDLE_URL`; `MM3D_PUBLISHER_BUNDLE_TOKEN` e `MM3D_PUBLISHER_BUNDLE_SHA256` são opcionais conforme o endpoint e a política local. Essas variáveis só entregam os insumos e não são chaves de assinatura.
 
 ### Assinatura permanente (APK)
 
