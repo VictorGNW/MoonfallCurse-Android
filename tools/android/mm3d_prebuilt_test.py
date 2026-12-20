@@ -20,6 +20,7 @@ TITLE = "1b2647d9d3259576aadc010c21144298fd54ca93"
 PROXY = "libtriaevum_vulkan.so"
 LIB = "lib/arm64-v8a/"
 ASSETS = ("assets/forge-package/", "assets/notices/")
+APP_MAIN = ROOT / "ports/android/app/src/main"
 
 
 def verify_payload(apk):
@@ -49,6 +50,12 @@ def stage(base, work, proxy):
             elif name.startswith("assets/drivers/") and not name.endswith("/"):
                 target = work / "native/driver-assets" / name.removeprefix("assets/")
             elif name.startswith(ASSETS) and not name.endswith("/"):
+                # Gradle already merges the driver's license notices from src/main.
+                local = APP_MAIN / name
+                if local.is_file():
+                    if local.read_bytes() != z.read(name):
+                        raise ValueError(f"Conflicting app asset: {name}")
+                    continue
                 target = work / "assets" / name.removeprefix("assets/")
             else:
                 continue
@@ -69,6 +76,7 @@ def verify_final(apk, work):
     with zipfile.ZipFile(apk) as z:
         for root, prefix in ((work / "native/arm64-v8a", LIB),
                              (work / "native/driver-assets", "assets/"),
+                             (APP_MAIN / "assets", "assets/"),
                              (work / "assets", "assets/")):
             for path in root.rglob("*"):
                 if path.is_file():
