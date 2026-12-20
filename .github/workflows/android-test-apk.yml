@@ -186,8 +186,7 @@ jobs:
           work="$RUNNER_TEMP/launcher-update"
           mkdir -p "$work/input"
           artifact_name="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BASE_RENDERER_RUN/artifacts" \
-            --jq '[.artifacts[] | select(.name | startswith("Moonfall-PanVK-Renderer-"))] | \
-            if length == 1 then .[0].name else error("Expected one PanVK renderer artifact") end')"
+            --jq '[.artifacts[] | select(.name | startswith("Moonfall-PanVK-Renderer-"))] | if length == 1 then .[0].name else error("Expected one PanVK renderer artifact") end')"
           gh run download "$BASE_RENDERER_RUN" --repo "$GITHUB_REPOSITORY" --name "$artifact_name" --dir "$work/input"
           (cd "$work/input" && sha256sum --check SHA256SUMS.txt)
           base="$(find "$work/input" -maxdepth 1 -name '*.apk' -print -quit)"
