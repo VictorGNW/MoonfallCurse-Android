@@ -1,6 +1,11 @@
 name: Moonfall Curse isolated ARM64 test APK
 on:
   workflow_dispatch:
+    inputs:
+      prebuilt_runtime:
+        description: "Rebuild launcher and Vulkan proxy only, using the signed 0.5.2 runtime and renderer"
+        type: boolean
+        default: false
   push:
     branches: [MM3D-Android]
     paths:
@@ -24,6 +29,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify public source archives, A32 registry and desktop reference
+        if: ${{ !inputs.prebuilt_runtime }}
         run: |
           python3 -m unittest tools.android.test_mm3d_test_inputs
           python3 -m tools.android.mm3d_test_inputs "$RUNNER_TEMP/mm3d-inputs"
@@ -60,6 +66,7 @@ jobs:
           echo "$RUNNER_TEMP/build-venv/bin" >> "$GITHUB_PATH"
 
       - name: Compile the current native runtime, title and Forge, then assemble McDebug
+        if: ${{ !inputs.prebuilt_runtime }}
         run: |
           set -euo pipefail
           root="$RUNNER_TEMP/mm3d-inputs"
@@ -69,6 +76,35 @@ jobs:
                 --a32-registry "$root/a32-registry" --reference-package "$root/desktop-reference")
           python3 -I tools/android/android_release.py "${args[@]}" --check
           python3 -u -I tools/android/android_release.py "${args[@]}" --run
+      - uses: actions/checkout@v4
+        if: inputs.prebuilt_runtime
+        with:
+          repository: libsdl-org/SDL
+          ref: 5d249570393f7a37e037abf22cd6012a4cc56a71 # release-2.32.10
+          path: .native-deps/sdl
+          sparse-checkout: android-project/app/src/main/java
+          persist-credentials: false
+      - name: Build McDebug launcher and ARM64 proxy with signed 0.5.2 runtime
+        if: inputs.prebuilt_runtime
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/prebuilt"
+          cmake -S ports/android/renderer -B "$work/build" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=Release -DTRIAEVUM_ANDROID_PROXY_ONLY=ON
+          cmake --build "$work/build" --target triaevum_vulkan
+          proxy="$work/build/turnip-libs/libtriaevum_vulkan.so"
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-all "$proxy"
+          curl --proto '=https' --fail --location --retry 3 -o "$work/base.apk" \
+            https://github.com/VictorGNW/MoonfallCurse-Android/releases/download/v0.5.2/Moonfall-Curse-0.5.2-arm64.apk
+          python3 -m tools.android.mm3d_prebuilt_test "$work" "$work/base.apk" --stage-with-proxy "$proxy"
+          gradle -p ports/android :app:assembleMcDebug --no-daemon --max-workers=2 \
+            -PtriaevumIsolatedTest=true -PtriaevumSignedPrebuilt=true \
+            -PtriaevumSdlSource="$PWD/.native-deps/sdl" -PtriaevumNativeStage="$work/native" \
+            -PtriaevumForgePackage="$work/assets"
+          python3 -m tools.android.mm3d_prebuilt_test "$work" ports/android/app/build/outputs/apk/mc/debug/app-mc-debug.apk
+          echo "Launcher and Vulkan proxy rebuilt. Signed runtime, renderer and title from 0.5.2." >> "$GITHUB_STEP_SUMMARY"
       - name: Verify test package identity, ARM64 libraries and APK signature
         run: |
           set -euo pipefail
@@ -106,13 +142,20 @@ jobs:
             grep -Fx "lib/arm64-v8a/lib$name.so" "$RUNNER_TEMP/files.txt"
           done
           grep -Fx "assets/forge-package/forge-package.json" "$RUNNER_TEMP/files.txt"
-          cp "$apk" "$out/Moonfall-Test-${GITHUB_SHA:0:8}-arm64.apk"
+          variant=Test
+          if [[ "${{ inputs.prebuilt_runtime }}" == "true" ]]; then
+            variant=PanVK-Loader-0.5.2
+          fi
+          cp "$apk" "$out/Moonfall-$variant-${GITHUB_SHA:0:8}-arm64.apk"
           cd "$out"
           sha256sum *.apk > SHA256SUMS.txt
           printf 'source_commit=%s\npackage=org.triaevum.moonfallcurse.test\nsigning=debug\npublisher=false\n' "$GITHUB_SHA" > BUILD_INFO.txt
+          if [[ "${{ inputs.prebuilt_runtime }}" == "true" ]]; then
+            cat "$RUNNER_TEMP/prebuilt/provenance.txt" >> BUILD_INFO.txt
+          fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Moonfall-Test-${{ github.run_number }}-arm64
+          name: Moonfall-${{ inputs.prebuilt_runtime && 'PanVK-Loader-0.5.2' || 'Test' }}-${{ github.run_number }}-arm64
           path: ${{ runner.temp }}/mm3d-artifact/
           retention-days: 7
           if-no-files-found: error

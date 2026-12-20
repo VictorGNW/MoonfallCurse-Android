@@ -342,12 +342,12 @@ class AndroidForgePackageSignatureTests(unittest.TestCase):
             files.update({"lib/" + p.relative_to(stage).as_posix(): p.read_bytes()
                           for p in stage.rglob("*.so")})
 
-            def check(signed=True, **changes):
+            def check(signed=True, title_commit=None, **changes):
                 with zipfile.ZipFile(apk, "w") as archive:
                     for path, data in {**files, **changes}.items():
                         archive.writestr(path, data)
                 return verify_packaged_apk(apk, title="oot3d", source_commit="8" * 40,
-                                           signed=signed, keys_path=keys)
+                                           signed=signed, keys_path=keys, title_commit=title_commit)
 
             self.assertGreater(check()[1], 1)
             self.assertEqual(check(signed=False), check())
@@ -357,6 +357,16 @@ class AndroidForgePackageSignatureTests(unittest.TestCase):
                 check(**{"assets/forge-package/forge/shader-corpus/portable.o3ps": b"partial"})
             name = f"assets/{ASSET_ROOT}/{CATALOG}"
             catalog = json.loads(files[name])
+            split = json.loads(files[name])
+            for title in split["titles"]:
+                title["platform_build"]["source_commit"] = "9" * 40
+            with self.assertRaisesRegex(ValueError, "Unexpected module or revision"):
+                check(**{name: json.dumps(split)})
+            with self.assertRaisesRegex(ValueError, "Unexpected module or revision"):
+                check(title_commit="7" * 40, **{name: json.dumps(split)})
+            with self.assertRaisesRegex(ValueError, "signed Forge inventory"):
+                check(signed=False, title_commit="9" * 40, **{name: json.dumps(split)})
+            self.assertEqual(check(title_commit="9" * 40, **{name: json.dumps(split)}), check())
             catalog["titles"][0]["shader_preparation"]["compiler"]["sha256"] = "0" * 64
             with self.assertRaisesRegex(ValueError, "catalog differs"):
                 check(signed=False, **{name: json.dumps(catalog)})

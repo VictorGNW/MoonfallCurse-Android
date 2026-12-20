@@ -44,7 +44,7 @@ jobs:
             "$llvm/sysroot/usr/lib/aarch64-linux-android/29/libvulkan.so" \
             "$llvm/sysroot/usr/include/vulkan" "$RUNNER_TEMP/android_vulkan_dispatch.inc"
           "$llvm/bin/aarch64-linux-android29-clang++" -std=c++17 -Werror=format \
-            -I.native-deps/adrenotools/include -I"$RUNNER_TEMP" -c "$runtime/android_vulkan_loader.cpp" \
+            -I.native-deps/adrenotools/include -Iruntime/three_ds_recomp/include -I"$RUNNER_TEMP" -c "$runtime/android_vulkan_loader.cpp" \
             -o "$RUNNER_TEMP/android_vulkan_loader.o"
       - uses: actions/checkout@v4
         with:

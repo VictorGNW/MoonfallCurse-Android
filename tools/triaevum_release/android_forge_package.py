@@ -382,8 +382,17 @@ def verify_android_package(package_dir: Path, keys_path: Path = release_signatur
 
 
 def verify_packaged_apk(apk: Path, *, title: str, source_commit: str, signed: bool,
-                        staged: Path | None = None, keys_path: Path = release_signature.KEYS) -> tuple[int, int]:
-    """Check the final ZIP after Gradle. Read each large payload only once."""
+                        staged: Path | None = None, keys_path: Path = release_signature.KEYS,
+                        title_commit: str | None = None) -> tuple[int, int]:
+    """Check the final ZIP after Gradle. Read each large payload only once.
+
+    Source builds require one revision. A signed prebuilt can pin a separate
+    revision for its already compiled title module.
+    """
+    if title_commit is None:
+        title_commit = source_commit
+    elif not signed:
+        raise ValueError("A prebuilt title requires a signed Forge inventory")
     root = f"assets/{ASSET_ROOT}/"
     with zipfile.ZipFile(apk) as archive:
         if len(archive.namelist()) != len(set(archive.namelist())):
@@ -431,7 +440,7 @@ def verify_packaged_apk(apk: Path, *, title: str, source_commit: str, signed: bo
         entries = [catalog["runtime"]]
         for item in catalog["titles"]:
             if (item["target"] != ANDROID.target or item["plugin"]["path"] != LIBRARIES + ANDROID.title_module
-                    or item["platform_build"]["source_commit"] != source_commit):
+                    or item["platform_build"]["source_commit"] != title_commit):
                 raise ValueError("Unexpected module or revision in Forge catalog")
             # Corresponding source archives are distributed alongside the APK.
             entries.append({k: v for k, v in item.items() if k != "sources"})

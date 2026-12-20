@@ -3,6 +3,12 @@ project(TriAevumAndroidRenderer LANGUAGES C CXX)
 if(NOT ANDROID OR NOT CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
     message(FATAL_ERROR "Use the Android NDK arm64-v8a toolchain")
 endif()
+include(../runtime/turnip.cmake)
+option(TRIAEVUM_ANDROID_PROXY_ONLY "Build only the Vulkan driver proxy for an isolated test APK" OFF)
+if(TRIAEVUM_ANDROID_PROXY_ONLY)
+    triaevum_add_vulkan_proxy()
+    return()
+endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
@@ -26,5 +32,4 @@ target_link_options(triaevum_android_renderer_link_probe PRIVATE -Wl,--no-undefi
 
 # The link probe uses the same Vulkan forwarding as the product. This checks
 # Turnip's wrappers and hook libraries without building an APK or title assets.
-include(../runtime/turnip.cmake)
 triaevum_enable_turnip(triaevum_android_renderer_link_probe)
