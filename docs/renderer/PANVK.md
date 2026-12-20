@@ -2,6 +2,8 @@
 
 Esta revisão do [MoonfallCurse-Android](https://github.com/VictorGNW/MoonfallCurse-Android/tree/d958b91c9115e4cbc65e1b6550db69d93c632df7) mantém o pacote faux123 2.0.0 já integrado. As mudanças estão no carregador, no renderizador Vulkan/NRI e na seleção do Forge. As opções novas exigem uma build com a revisão.
 
+Para testar as mudanças internas, use o [APK de teste com o renderizador recompilado](../ANDROID_ACTIONS_BUILD.md#teste-com-o-renderizador-panvk-recompilado) identificado por `PanVK-Renderer`. O artefato `PanVK-Loader` preserva o renderizador da versão 0.5.2. Ambos usam `org.triaevum.moonfallcurse.test` e podem ter certificados de depuração diferentes. Preserve os dados de teste antes de trocar de APK.
+
 ## Seleção e recuperação
 
 | Mali detectada pelo sistema | Páginas do Android | Seleção automática | PanVK integrado |
@@ -35,10 +37,10 @@ Uma recusa registra `panvk_unavailable_using_system`. Uma inicialização interr
 
 1. Registre aparelho, Android, GPU, driver ativo, páginas, resolução, modo de apresentação, pacote de texturas e temperatura inicial. Compare sistema e PanVK. Para isolar o código, compare também as duas revisões usando o mesmo PanVK.
 2. Repita o mesmo trecho e duração, separando primeira abertura e cache aquecido. Verifique tela inicial, sombras, transparências, vegetação, texturas distantes, retomada após suspensão e sessões prolongadas. O README do faux123 registra falhas intermitentes num teste de desenho indireto. O efeito no jogo ainda é desconhecido.
-3. Guarde o log de cada sessão antes da próxima abertura. Em um aparelho autorizado com ADB, execute na raiz do projeto.
+3. Guarde o log de cada sessão antes da próxima abertura. Em um aparelho autorizado com ADB, execute na raiz do projeto para o pacote de teste. Para o aplicativo oficial, remova o sufixo `.test` do identificador.
 
 ```sh
-adb pull /sdcard/Android/data/org.triaevum.moonfallcurse/files/data/logs/native-stderr.log sessao.log
+adb pull /sdcard/Android/data/org.triaevum.moonfallcurse.test/files/data/logs/native-stderr.log sessao.log
 python3 scripts/hnr/frame_report.py sessao.log
 ```
 
