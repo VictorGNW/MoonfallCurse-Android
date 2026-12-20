@@ -62,7 +62,7 @@ def forge_rustflags() -> str:
 
 
 def recipe(title: str, *, ndk: Path, work: Path, translated_sources: Path, reference_package: Path,
-           a32_registry: Path | None = None,
+           a32_registry: Path | None = None, test_registry_provider: Path | None = None,
            source_commit: str, gradle: str = "gradle", windows: bool = os.name == "nt",
            environ: dict | None = None, rustflags: str | None = None,
            isolated_test: bool = False) -> list[tuple[str, list[str], dict]]:
@@ -76,9 +76,14 @@ def recipe(title: str, *, ndk: Path, work: Path, translated_sources: Path, refer
         raise ValueError("--source-commit must be a full Git commit ID")
     # Rule D8: the MM3D runtime compiles the A32 registry a32_generated_overlay_r18 (its
     # guest-patch and lighting-hook blocks); without it the game stops at start.
-    if title == "mm3d" and a32_registry is None:
+    if test_registry_provider is not None:
+        if not isolated_test or a32_registry is not None:
+            raise ValueError("The registry provider is exclusive to isolated tests without registry sources")
+        registry = [f"-DTRIAEVUM_MM3D_TEST_REGISTRY={test_registry_provider}"]
+    elif title == "mm3d" and a32_registry is None:
         raise ValueError("the MM3D runtime needs --a32-registry (a32_generated_overlay_r18, rule D8)")
-    registry = [f"-DOOT3D_A32_AOT_GENERATED_DIR={a32_registry}"] if title == "mm3d" else []
+    else:
+        registry = [f"-DOOT3D_A32_AOT_GENERATED_DIR={a32_registry}"] if title == "mm3d" else []
     flavor = facts["flavor"][0].upper() + facts["flavor"][1:]
     # Runtime and Forge are per title: the runtime's adapters (runtime_titles)
     # and the Forge's features differ between the products.
@@ -108,7 +113,8 @@ def recipe(title: str, *, ndk: Path, work: Path, translated_sources: Path, refer
         ("stage", [sys.executable, "-I", str(ROOT / "tools/android/stage_native_app.py"),
                    "--runtime-build", str(runtime), "--title-module", str(title_build / "libtriaevum_title_aot.so"),
                    "--forge-library", str(forge / TARGET / "release/libtriaevum_forge.so"),
-                   "--ndk", str(ndk), "--output", str(stage)], {}),
+                   "--ndk", str(ndk), "--output", str(stage),
+                   *(["--test-registry-provider", str(test_registry_provider)] if test_registry_provider else [])], {}),
         # A package module (relative imports): run with -m from the repository root.
         ("forge package", [sys.executable, "-m", "tools.triaevum_release.android_forge_package",
                            "--title", title, "--reference-package", str(reference_package),
@@ -148,7 +154,10 @@ def missing_inputs(args, environ: dict) -> list[str]:
         missing.append("--translated-sources (TITLE_SOURCE_MANIFEST.json)")
     if not release_manifest_path(args.reference_package).is_file():
         missing.append("--reference-package (release-manifest.json)")
-    if args.title == "mm3d":
+    if args.test_registry_provider:
+        if not args.test_registry_provider.is_file():
+            missing.append("--test-registry-provider")
+    elif args.title == "mm3d":
         registry_files = ("registry.cpp", "oot3d_a32_generated.h",
                           "oot3d_a32_true_aot_generated.h", "oot3d_a32_true_aot_generated.cpp")
         if not args.a32_registry or not all((args.a32_registry / name).is_file() for name in registry_files):
@@ -178,7 +187,9 @@ def main(argv=None) -> int:
     parser.add_argument("--ndk", type=Path, required=True)
     parser.add_argument("--work", type=Path, required=True, help="build directory (outside the repository)")
     parser.add_argument("--translated-sources", type=Path, required=True)
-    parser.add_argument("--a32-registry", type=Path,
+    registry = parser.add_mutually_exclusive_group()
+    registry.add_argument("--test-registry-provider", type=Path)
+    registry.add_argument("--a32-registry", type=Path,
                         help="MM3D: the A32 registry directory a32_generated_overlay_r18 (rule D8)")
     parser.add_argument("--reference-package", type=Path, required=True)
     parser.add_argument("--source-commit", required=True)
@@ -191,6 +202,8 @@ def main(argv=None) -> int:
     mode.add_argument("--check", action="store_true", help="check local prerequisites without building")
     mode.add_argument("--run", action="store_true", help="execute the steps (default: print them)")
     args = parser.parse_args(argv)
+    if args.test_registry_provider and not args.isolated_test:
+        parser.error("a registry provider requires --isolated-test")
     if args.isolated_test:
         if args.title != "mm3d" or any(os.environ.get(k) for k in (*SIGNING_VARIABLES, "TRIAEVUM_RELEASE_SIGNING_KEY")):
             parser.error("isolated tests require mm3d and no publisher credentials")
@@ -227,7 +240,7 @@ def main(argv=None) -> int:
         for name in SIGNING_VARIABLES:
             environ.pop(name, None)
     steps = recipe(args.title, ndk=args.ndk, work=args.work, translated_sources=args.translated_sources,
-                   a32_registry=args.a32_registry,
+                   a32_registry=args.a32_registry, test_registry_provider=args.test_registry_provider,
                    reference_package=args.reference_package, source_commit=args.source_commit, gradle=args.gradle,
                    environ=environ, isolated_test=args.isolated_test)
     for step, command, extra in steps:

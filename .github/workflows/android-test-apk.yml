@@ -2,6 +2,10 @@ name: Moonfall Curse isolated ARM64 test APK
 on:
   workflow_dispatch:
     inputs:
+      registry_provider:
+        description: "Build the full renderer and runtime with the verified A32 API from 0.5.2"
+        type: boolean
+        default: false
       prebuilt_runtime:
         description: "Rebuild launcher and Vulkan proxy only, using the signed 0.5.2 runtime and renderer"
         type: boolean
@@ -28,8 +32,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Reject conflicting runtime choices
+        if: inputs.registry_provider && inputs.prebuilt_runtime
+        run: exit 1
       - name: Verify public source archives, A32 registry and desktop reference
-        if: ${{ !inputs.prebuilt_runtime }}
+        if: ${{ !inputs.prebuilt_runtime && !inputs.registry_provider }}
         run: |
           python3 -m unittest tools.android.test_mm3d_test_inputs
           python3 -m tools.android.mm3d_test_inputs "$RUNNER_TEMP/mm3d-inputs"
@@ -70,10 +77,16 @@ jobs:
         run: |
           set -euo pipefail
           root="$RUNNER_TEMP/mm3d-inputs"
+          registry=(--a32-registry "$root/a32-registry")
+          if [[ "${{ inputs.registry_provider }}" == "true" ]]; then
+            python3 -m unittest tools.android.test_android_release tools.android.test_mm3d_test_inputs
+            python3 -m tools.android.mm3d_test_inputs "$root" --test-registry-provider
+            registry=(--test-registry-provider "$root/libmm3d_registry_052.so")
+          fi
           args=(--title mm3d --isolated-test --work "$RUNNER_TEMP/test-build"
                 --ndk "$ANDROID_NDK_HOME" --source-commit "$GITHUB_SHA"
                 --translated-sources "$root/translated-sources"
-                --a32-registry "$root/a32-registry" --reference-package "$root/desktop-reference")
+                "${registry[@]}" --reference-package "$root/desktop-reference")
           python3 -I tools/android/android_release.py "${args[@]}" --check
           python3 -u -I tools/android/android_release.py "${args[@]}" --run
       - uses: actions/checkout@v4
@@ -145,6 +158,13 @@ jobs:
           variant=Test
           if [[ "${{ inputs.prebuilt_runtime }}" == "true" ]]; then
             variant=PanVK-Loader-0.5.2
+          elif [[ "${{ inputs.registry_provider }}" == "true" ]]; then
+            variant=PanVK-Renderer
+            unzip -p "$apk" lib/arm64-v8a/libmm3d_registry_052.so | sha256sum |
+              grep -F '7434016e8b28b35579b5e96aea1420637eb0a71d2ee1391ffc9f0de569f83b2f'
+            unzip -p "$apk" lib/arm64-v8a/libTriAevum.so > "$RUNNER_TEMP/renderer.so"
+            grep -aqF 'TRIAEVUM_PANVK_DESCRIPTORS' "$RUNNER_TEMP/renderer.so"
+            grep -aqF 'MM3D A32 0.5.2: verified' "$RUNNER_TEMP/renderer.so"
           fi
           cp "$apk" "$out/Moonfall-$variant-${GITHUB_SHA:0:8}-arm64.apk"
           cd "$out"
@@ -152,10 +172,13 @@ jobs:
           printf 'source_commit=%s\npackage=org.triaevum.moonfallcurse.test\nsigning=debug\npublisher=false\n' "$GITHUB_SHA" > BUILD_INFO.txt
           if [[ "${{ inputs.prebuilt_runtime }}" == "true" ]]; then
             cat "$RUNNER_TEMP/prebuilt/provenance.txt" >> BUILD_INFO.txt
+          elif [[ "${{ inputs.registry_provider }}" == "true" ]]; then
+            echo "registry_provider=Moonfall 0.5.2 ARM64" >> BUILD_INFO.txt
+            echo "runtime_and_renderer_commit=$GITHUB_SHA" >> BUILD_INFO.txt
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: Moonfall-${{ inputs.prebuilt_runtime && 'PanVK-Loader-0.5.2' || 'Test' }}-${{ github.run_number }}-arm64
+          name: Moonfall-${{ inputs.prebuilt_runtime && 'PanVK-Loader-0.5.2' || inputs.registry_provider && 'PanVK-Renderer' || 'Test' }}-${{ github.run_number }}-arm64
           path: ${{ runner.temp }}/mm3d-artifact/
           retention-days: 7
           if-no-files-found: error

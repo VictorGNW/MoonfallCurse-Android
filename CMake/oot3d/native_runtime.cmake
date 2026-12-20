@@ -157,7 +157,17 @@ set(_oot3d_a32_generated_true_aot_header
     "${OOT3D_A32_AOT_GENERATED_DIR}/oot3d_a32_true_aot_generated.h")
 set(_oot3d_a32_generated_true_aot_source
     "${OOT3D_A32_AOT_GENERATED_DIR}/oot3d_a32_true_aot_generated.cpp")
-if (EXISTS "${_oot3d_a32_generated_header}" AND
+if (TRIAEVUM_MM3D_TEST_REGISTRY)
+    if (NOT ANDROID OR NOT TRIAEVUM_PRODUCT_TITLE STREQUAL "mm3d" OR
+        NOT OOT3D_DIRECT_AOT_PLUGIN OR NOT OOT3D_WHOLE_AOT_PRODUCT_MODE OR TRIAEVUM_DEVELOPER_TOOLS)
+        message(FATAL_ERROR "The 0.5.2 registry provider requires the Android MM3D direct plugin")
+    endif()
+    file(SHA256 "${TRIAEVUM_MM3D_TEST_REGISTRY}" _provider_hash)
+    if (NOT _provider_hash STREQUAL "7434016e8b28b35579b5e96aea1420637eb0a71d2ee1391ffc9f0de569f83b2f")
+        message(FATAL_ERROR "MM3D registry provider is not the verified 0.5.2 runtime")
+    endif()
+    message(STATUS "MM3D isolated test: verified 0.5.2 registry provider, D8 checked at startup")
+elseif (EXISTS "${_oot3d_a32_generated_header}" AND
     EXISTS "${_oot3d_a32_generated_registry}" AND
     EXISTS "${_oot3d_a32_generated_true_aot_header}" AND
     EXISTS "${_oot3d_a32_generated_true_aot_source}")
@@ -301,7 +311,6 @@ oot3d_target_defaults(oot3d_gameplay_time_tests NO_WARNING_OVERRIDE FOLDER Tests
 add_library(oot3d_native_a32_process STATIC EXCLUDE_FROM_ALL
     tools/oot3d/native_game_runtime/oot3d_native_a32_memory.cpp
     tools/oot3d/native_game_runtime/oot3d_native_a32_process.cpp
-    tools/oot3d/native_game_runtime/oot3d_native_a32_registry.cpp
     tools/oot3d/native_game_runtime/oot3d_native_owner_call_adapter.cpp
     tools/oot3d/native_game_runtime/oot3d_native_compiled_functions.cpp
     tools/oot3d/native_game_runtime/oot3d_native_mass_aot.cpp
@@ -314,9 +323,16 @@ add_library(oot3d_native_a32_process STATIC EXCLUDE_FROM_ALL
     titles/oot3d/gameplay/oot3d_typed_player_lock_on.cpp
     titles/oot3d/gameplay/oot3d_typed_record_initializer.cpp
     titles/oot3d/gameplay/oot3d_typed_gameplay_bridge.cpp
-    tools/oot3d/native_game_runtime/oot3d_native_true_aot_blocks.cpp
     tools/oot3d/native_game_runtime/oot3d_native_whole_aot_runtime.cpp
 )
+if (TRIAEVUM_MM3D_TEST_REGISTRY)
+    target_sources(oot3d_native_a32_process PRIVATE ports/android/runtime/mm3d_registry_provider.cpp)
+    target_include_directories(oot3d_native_a32_process PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+else()
+    target_sources(oot3d_native_a32_process PRIVATE
+        tools/oot3d/native_game_runtime/oot3d_native_a32_registry.cpp
+        tools/oot3d/native_game_runtime/oot3d_native_true_aot_blocks.cpp)
+endif()
 target_include_directories(oot3d_native_a32_process PUBLIC
     tools/oot3d/native_game_runtime
     titles/oot3d/topscreen
